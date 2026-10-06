@@ -15,6 +15,7 @@
 """Compile the home pages' entity store and the relay cards' backend against fakes."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -24,6 +25,14 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MUSE = ROOT / "components/muse"
 HOME = ROOT / "components/muse_home"
+
+# The room-panel simulator's P4 rules (`make lint` in ~/muse-sdk/lvgl-sim-p4, SPEC section 2): names banned
+# everywhere, then techniques its ONLY/LAB_ONLY lists allow in a few of its own files, none of them glue.
+LINT_BANNED = (r"lv_style_set_blur|transform_|skew|lv_screen_load_anim|lv_tileview|lv_obj_add_flag|lv_obj_remove_flag|"
+               r"LV_COLOR_DEPTH|lv_subject_init_|lv_tiny_ttf_set_size|opa_layered|LV_COLOR_FORMAT_NATIVE|"
+               r"lv_grad_linear_init|clip_corner|LV_STYLE_TRANSFORM|LV_STYLE_CLIP_CORNER|LV_STYLE_OPA_LAYERED")
+LINT_ALLOWED_ELSEWHERE = (r"lv_obj_set_style_blur|LV_STYLE_BLUR|_drop_shadow|DROP_SHADOW|lv_grad_radial_init|"
+                          r"lv_grad_conical_init|lv_draw_blur|lv_image_set_rotation|lv_image_set_scale|theme_icon_svg\(")
 
 FAKE_HEADERS = {
     "esp_err.h": r'''
@@ -449,6 +458,14 @@ class MuseHome(unittest.TestCase):
 
     def test_no_relay_backend_without_relays(self):
         self.run_case(self.relays, 4)
+
+    def test_glue_keeps_the_simulators_p4_rules(self):
+        glue = [*HOME.glob("*.[ch]"), *HOME.glob("include/*.h"), *HOME.glob("port/*")]
+        self.assertTrue(any(f.name == "pace_device.c" for f in glue))
+        rule = re.compile(f"{LINT_BANNED}|{LINT_ALLOWED_ELSEWHERE}")
+        hits = [f"{f.relative_to(HOME)}:{n}: {line.strip()}" for f in glue
+                for n, line in enumerate(f.read_text().splitlines(), 1) if rule.search(line)]
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":

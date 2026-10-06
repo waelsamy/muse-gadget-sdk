@@ -645,10 +645,12 @@ static void claim_add(lv_obj_t * obj, claim_t kind)
     LV_LOG_WARN("nav: claim table full");
 }
 
+/* A press on another screen or layer (an overlay above the pages) is never a page swipe. */
 static void indev_pressed_cb(lv_event_t * e)
 {
     if(!is_active) return;
-    g.claim = claim_of(lv_event_get_param(e));
+    lv_obj_t * target = lv_event_get_param(e);
+    g.claim = target && lv_obj_get_screen(target) != lv_obj_get_screen(root) ? CLAIM_ALL : claim_of(target);
     if(g.claim == CLAIM_ALL && g.mode == G_PENDING) g.mode = G_NONE;
 }
 

@@ -65,8 +65,9 @@ void muse_home_set_edge_cb(muse_home_edge_cb_t cb);
 void muse_home_show(muse_home_page_t page, bool anim);
 muse_home_page_t muse_home_page(void);
 
-/* Muse's settings shown on the Settings page: screen brightness (percent) and
- * the Wi-Fi signal (dBm, ignored when 0). Cheap when nothing changed. */
+/* Muse's settings shown on the Settings page: screen brightness (percent, -1
+ * to leave it) and the Wi-Fi signal (dBm, 0 when not connected). Cheap when
+ * nothing changed. */
 void muse_home_set_status(int brightness, int rssi);
 /* Minutes since midnight for the Home header's clock. */
 void muse_home_set_clock(int minutes);

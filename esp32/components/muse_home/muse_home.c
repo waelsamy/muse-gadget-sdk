@@ -150,7 +150,7 @@ void muse_home_set_status(int brightness, int rssi)
         s_shown_brightness = brightness;
         lv_subject_set_int(model_brightness, brightness);
     }
-    if (rssi != 0 && rssi != lv_subject_get_int(model_wifi_rssi)) {
+    if (rssi != lv_subject_get_int(model_wifi_rssi)) {
         lv_subject_set_int(model_wifi_rssi, rssi);
     }
 }

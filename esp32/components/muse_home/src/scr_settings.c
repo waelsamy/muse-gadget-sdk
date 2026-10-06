@@ -119,9 +119,10 @@ static void rssi_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
     int32_t rssi = lv_subject_get_int(s);
     char buf[64];
-    lv_snprintf(buf, sizeof(buf), "Home-5G \xc2\xb7 connected \xc2\xb7 %d dBm", (int)rssi);
+    if(rssi == 0) lv_snprintf(buf, sizeof(buf), "Not connected");
+    else lv_snprintf(buf, sizeof(buf), "Home-5G \xc2\xb7 connected \xc2\xb7 %d dBm", (int)rssi);
     label_mark_set(lbl_wifi, buf);
-    int32_t level = rssi > -55 ? 4 : rssi > -62 ? 3 : rssi > -68 ? 2 : 1;
+    int32_t level = rssi == 0 ? 0 : rssi > -55 ? 4 : rssi > -62 ? 3 : rssi > -68 ? 2 : 1;
     if(level == bars_level) return;
     bars_level = level;
     for(int i = 0; i < 4; i++) lv_obj_set_style_bg_opa(bars[i], i < level ? LV_OPA_COVER : 60, 0);

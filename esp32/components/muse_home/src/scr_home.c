@@ -279,7 +279,7 @@ static void card_state_text(const card_t * c, bool on, int32_t level, char * buf
             lv_snprintf(buf, len, "%d%% open", (int)level);
             break;
         case ENT_SWITCH:
-            lv_snprintf(buf, len, on ? "Brewing" : "Off");
+            lv_snprintf(buf, len, "%s", on ? (c->entity->on_text ? c->entity->on_text : "On") : "Off");
             break;
     }
 }

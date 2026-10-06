@@ -229,7 +229,7 @@ void model_backend_init(void)
     lv_subject_set_int(model_temp_x10, 203);
     lv_subject_set_int(model_setpoint_x10, 215);
     lv_subject_set_int(model_humidity, 44);
-    lv_subject_set_int(model_wifi_rssi, -54);
+    lv_subject_set_int(model_wifi_rssi, 0);   /* not connected until Muse says so */
     lv_subject_set_int(model_power_w, 0);
     lv_subject_set_int(model_clock_min, 12 * 60);
     lv_subject_set_int(model_local_ctrl, 1);

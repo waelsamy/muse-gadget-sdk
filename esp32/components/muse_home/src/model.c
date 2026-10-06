@@ -23,7 +23,7 @@ entity_t model_entities[MODEL_ENTITY_COUNT] = {
     { .id = "light.kitchen", .name = "Kitchen", .kind = ENT_LIGHT },
     { .id = "light.hallway", .name = "Hallway", .kind = ENT_LIGHT },
     { .id = "light.desk_lamp", .name = "Desk lamp", .kind = ENT_LIGHT },
-    { .id = "switch.coffee", .name = "Coffee", .kind = ENT_SWITCH },
+    { .id = "switch.coffee", .name = "Coffee", .kind = ENT_SWITCH, .on_text = "Brewing" },
     { .id = "fan.fan", .name = "Fan", .kind = ENT_FAN },
     { .id = "fan.purifier", .name = "Purifier", .kind = ENT_FAN },
     { .id = "cover.blinds", .name = "Blinds", .kind = ENT_COVER },

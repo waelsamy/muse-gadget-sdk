@@ -39,6 +39,7 @@ typedef struct {
     entity_kind_t kind;
     lv_subject_t * on;    /* int: 0/1 */
     lv_subject_t * level; /* int: 0..100 (brightness, speed, position) */
+    const char * on_text; /* a switch card's state while on; NULL: "On" */
 } entity_t;
 
 /* A device build can append entities (e.g. the panel's relays) with a model_extra.h on its include path that
@@ -57,7 +58,7 @@ extern entity_t model_entities[MODEL_ENTITY_COUNT];
 extern lv_subject_t * model_temp_x10;     /* room temperature, 0.1 C */
 extern lv_subject_t * model_setpoint_x10; /* thermostat setpoint, 0.1 C, 160..300 */
 extern lv_subject_t * model_humidity;     /* % */
-extern lv_subject_t * model_wifi_rssi;    /* dBm, -71..-46, 1 Hz random walk */
+extern lv_subject_t * model_wifi_rssi;    /* dBm, -71..-46, 1 Hz random walk; 0: not connected */
 extern lv_subject_t * model_power_w;      /* W */
 extern lv_subject_t * model_clock_min;    /* minutes since midnight */
 extern lv_subject_t * model_local_ctrl;   /* int 0/1 */

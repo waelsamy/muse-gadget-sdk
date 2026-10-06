@@ -74,7 +74,7 @@ void pace_copy_account(size_t bytes, uint64_t desktop_ns)
 
 const char *pace_depth_name(void)
 {
-    return LV_COLOR_DEPTH == 16 ? "RGB565" : "RGB888";
+    return LV_COLOR_FORMAT_DEFAULT == LV_COLOR_FORMAT_RGB565 ? "RGB565" : "RGB888";
 }
 
 const char *pace_board_name(void)
