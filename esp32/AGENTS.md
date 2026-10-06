@@ -58,6 +58,7 @@ before adding a feature to one.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c` | manual (below) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175` | manual (below) |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-4b` | `tools/muse/board.sh build p4-4b` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO (relays: read "The 86 panel's relays" first) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-86` | `tools/muse/board.sh build p4-86` |
 | Espressif ESP32-S3-BOX-3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3` | `tools/muse/board.sh build box3` |
 | AIPI Lite | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-aipi` | manual |
 | Waveshare ESP32-C6-Touch-AMOLED-1.8 | `esp32c6` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-c6-18` | manual |
@@ -126,7 +127,7 @@ voice note that Muse answers in the app, and the dial sets the speaker volume
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3n|aipi|box3|c6|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|jc3248w535> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3n|aipi|box3|c6|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|p4-4b|p4-86> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/`, logs to
 `/tmp/muse_build_<board>.log`, and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -160,7 +161,34 @@ which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
 more, except the StickS3, StickC Plus2 and Cardputer ADV, which have 8 MB and use
-`partitions_muse_8mb.csv`.
+`partitions_muse_8mb.csv`, and the two Waveshare P4 panels, which use
+`partitions_muse_p4.csv` (12 MB app slots). A P4 panel flashed with an older
+table needs `idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT erase-flash`
+before its first flash with this one, which also wipes pairing and Wi-Fi.
+
+### The 86 panel's relays
+
+The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
+`devices/README.md` has the details; these rules are for agents:
+
+- Never flash, power or test it with anything wired to the relays. Bench work
+  is on 12 to 24 V DC or USB-C with the relay terminals empty. Mains wiring is
+  for a qualified electrician, once the relays' contact rating is confirmed.
+- Every relay starts open. `board_waveshare_p4_4b.c` sets each relay pin's
+  level before making it an output, first thing in `init()`. Keep that order,
+  and don't add pulls.
+- Only a person closes a relay: the Relays page in settings, or "Restore after
+  power loss", which is off by default and never restores after a panic,
+  watchdog, brownout or restart (`muse_relays.c`). Don't add a code path that
+  closes one on its own, such as on boot, a timer or a command, without the
+  user asking for it.
+- Keep the 500 ms minimum between changes of one relay, and the log line for
+  each change (`board: relay N closed`).
+- No deep sleep on this board: it would let go of the relays. Power off only
+  turns the screen off.
+- The relays' active level is unconfirmed
+  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1 by default). The user checks it
+  with no load connected.
 
 All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board
@@ -210,6 +238,7 @@ flash size and status backend.
    | Espressif `303a:1001`, "USB JTAG/serial debug unit" | the chip's own USB: C5, C6, S3 and the S3 boards with the full UI. Its serial number is the MAC |
    | CH340 (`1a86:7523`) | ideaspark, SenseCAP Indicator, reTerminal E1001 and E1002 |
    | CH9102 | M5Stack StickC Plus2 |
+   | CH343 (`1a86:55d3`) | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B or ESP32-P4-86-Panel-ETH-2RO (unconfirmed on hardware; `tools/muse/ports.py` also takes a CH9102). Tell them apart by the `muse: board:` line |
    | CH342, two `usbmodem` ports | SenseCAP Watcher: the S3 console is the one ending in `3`, the other is the Himax camera |
 
 3. **Ask the chip.** When you can write to the port (this resets the board):
@@ -219,7 +248,8 @@ flash size and status backend.
    ```
 
    The target narrows it a long way: `esp32c5` is the DevKitC-1, `esp32c6` the
-   Waveshare C6 or a C6 devkit, `esp32` the ideaspark or the StickC Plus2.
+   Waveshare C6 or a C6 devkit, `esp32` the ideaspark or the StickC Plus2,
+   `esp32p4` one of the two Waveshare P4 panels.
 
 4. **Fall back to a read-only capture.** If the board is mid-run and you can't
    write to the port, the `## Monitor` recipe below reads it without resetting,
@@ -234,6 +264,7 @@ flash size and status backend.
    | `top` | Waveshare ESP32-S3-Touch-AMOLED-1.75C |
    | `bottom right` | AIPI Lite |
    | `wheel` | Seeed SenseCAP Watcher |
+   | `talk` | Waveshare ESP32-P4-86-Panel-ETH-2RO (its BOOT button; the on-screen talk button can't wake it) |
    | `boot` | Waveshare ESP32-C6-Touch-AMOLED-1.8, the ESP32-S3-Touch-AMOLED-1.75 or the Guition JC3248W535 — tell the C6 by its target (`esp32c6`), and the two S3 boards by the `muse: board:` line a reset logs |
 
 Ask the user only when these come up empty or contradict each other, and say
