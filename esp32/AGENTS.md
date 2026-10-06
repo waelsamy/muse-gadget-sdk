@@ -266,7 +266,7 @@ flash size and status backend.
    | Espressif `303a:1001`, "USB JTAG/serial debug unit" | the chip's own USB: C5, C6, S3 and the S3 boards with the full UI. Its serial number is the MAC |
    | CH340 (`1a86:7523`) | ideaspark, SenseCAP Indicator, reTerminal E1001 and E1002 |
    | CH9102 | M5Stack StickC Plus2 |
-   | CH343 (`1a86:55d3`) | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B or ESP32-P4-86-Panel-ETH-2RO (unconfirmed on hardware; `tools/muse/ports.py` also takes a CH9102). Tell them apart by the `muse: board:` line |
+   | CH343 (`1a86:55d3`) | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B or ESP32-P4-86-Panel-ETH-2RO (unconfirmed on hardware; `tools/muse/ports.py` also takes a CH9102). Tell them apart by the `muse: board:` line; `board.sh flash` asks the running firmware (`chat.py --status`) and stops on the wrong panel unless `MUSE_FORCE=1` |
    | CH342, two `usbmodem` ports | SenseCAP Watcher: the S3 console is the one ending in `3`, the other is the Himax camera |
 
 3. **Ask the chip.** When you can write to the port (this resets the board):

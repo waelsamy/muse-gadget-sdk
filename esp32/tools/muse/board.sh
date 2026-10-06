@@ -21,7 +21,8 @@
 # sandboxed agent needs the sandbox disabled (serial port access).
 # MUSE_BENCH=1 adds devices/sdkconfig.muse-bench (screenshots) and builds and
 # flashes in build-muse-<profile>-bench/, so neither build's sdkconfig hides
-# the other's.
+# the other's. Flashing a P4 panel first checks that its running firmware is
+# for that panel (MUSE_FORCE=1 skips the check).
 set -uo pipefail
 cmd=${1:?build|flash}; board=${2:?s3|s3n|aipi|box3|c6|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|p4-4b|p4-86}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -81,6 +82,24 @@ if [ "$cmd" = build ]; then
     exit $rc
 fi
 port=$(python "$root/tools/muse/ports.py" $board ${3:-}) || exit 1
+# The two P4 panels share a USB bridge: ask the running firmware which one
+# this is, and don't put one's firmware on the other (the 86 panel's drives
+# GPIO32/46 for its relays). MUSE_FORCE=1 flashes anyway.
+case $board in
+    p4-4b) want="Waveshare ESP32-P4-WIFI6-Touch-LCD-4B" ;;
+    p4-86) want="Waveshare ESP32-P4-86-Panel-ETH-2RO" ;;
+    *) want= ;;
+esac
+if [ -n "$want" ]; then
+    have=$(python "$root/tools/muse/chat.py" --port "$port" --status 2>/dev/null \
+        | python -c 'import json, sys; print(json.load(sys.stdin).get("board", ""))' 2>/dev/null)
+    if [ -z "$have" ]; then
+        echo "warning: the board on $port didn't say which P4 panel it is (blank or other firmware): p4-4b and p4-86 look alike on USB, so check it's the $board" >&2
+    elif [ "$have" != "$want" ] && [ -z "${MUSE_FORCE:-}" ]; then
+        echo "the board on $port runs firmware for the $have, not the $board: set MUSE_FORCE=1 to flash it anyway" >&2
+        exit 1
+    fi
+fi
 esptool="-m esptool"
 [ -n "${paced:-}" ] && esptool="$root/tools/muse/paced_esptool.py"
 cd $B && python $esptool --chip $target -p $port -b $baud --before default-reset --after hard-reset write-flash "@flash_args" 2>&1 | tail -3
