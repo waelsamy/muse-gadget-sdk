@@ -32,7 +32,8 @@
 /* After muse_settings_init() and the display. */
 void muse_relays_init(void);
 /* muse_board->relay_set, saved for a restore; ESP_ERR_INVALID_STATE within
- * 500 ms of the relay's last change. */
+ * 500 ms of the relay's last change, ESP_ERR_NOT_ALLOWED when closing it
+ * would break CONFIG_MUSE_RELAYS_INTERLOCK. */
 esp_err_t muse_relays_set(int ch, bool on);
 bool muse_relays_restore(void);
 void muse_relays_set_restore(bool on);

@@ -168,6 +168,16 @@ menu "Muse"
             the other level before their pins become outputs, so they start
             open.
 
+    config MUSE_RELAYS_INTERLOCK
+        bool "86 panel: never close both relays at once"
+        depends on MUSE_RELAYS
+        default n
+        help
+            Refuse to close one relay while the other is closed, from the
+            Relays page, a Home card or a restore after power loss, for
+            loads that mustn't run together (the two directions of a blind
+            motor, for example). Open the closed one first.
+
     choice MUSE_P4_TEAR_MODE
         prompt "P4 panels: how the screen is buffered"
         depends on MUSE_BOARD_WAVESHARE_P4_4B || MUSE_BOARD_WAVESHARE_P4_86

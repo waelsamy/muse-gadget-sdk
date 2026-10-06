@@ -35,6 +35,7 @@ typedef int esp_err_t;
 #define ESP_ERR_NOT_SUPPORTED 0x106
 #define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_NOT_ALLOWED 0x10D
 static void fake_log(const char *tag, const char *fmt, ...) { (void)tag; (void)fmt; }
 #define ESP_LOGI fake_log
 #define ESP_LOGW fake_log
@@ -194,6 +195,27 @@ static void saves_while_on(void) {
     int w = writes;
     assert(muse_relays_set(1, false) == ESP_OK && writes == w && nvs_on == 3);
 }
+/* CONFIG_MUSE_RELAYS_INTERLOCK: one relay closes only while the other is open. */
+static void interlock(void) {
+    muse_relays_init();
+    assert(muse_relays_set(0, true) == ESP_OK && relay[0]);
+#if CONFIG_MUSE_RELAYS_INTERLOCK
+    assert(muse_relays_set(1, true) == ESP_ERR_NOT_ALLOWED && !relay[1] && relay_sets == 1);
+    assert(muse_relays_set(1, false) == ESP_OK);   /* opening is never refused */
+    assert(muse_relays_set(0, false) == ESP_OK && muse_relays_set(1, true) == ESP_OK && relay[1]);
+#else
+    assert(muse_relays_set(1, true) == ESP_OK && relay[1]);
+#endif
+}
+static void interlock_restore(void) {
+    nvs_restore = 1; nvs_on = 3;
+    muse_relays_init();
+#if CONFIG_MUSE_RELAYS_INTERLOCK
+    assert(relay[0] && !relay[1] && relay_sets == 1);
+#else
+    assert(relay[0] && relay[1] && relay_sets == 2);
+#endif
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     int t = atoi(argv[1]);
@@ -201,6 +223,8 @@ int main(int argc, char **argv) {
     case 0: off_by_default(); break;
     case 1: power_on_restores(); break;
     case 2: saves_while_on(); break;
+    case 3: interlock(); break;
+    case 4: interlock_restore(); break;
     default:
         if (t >= 100) { crash_stays_open(t - 100); break; }
         return 2;
@@ -240,6 +264,7 @@ class P4_86Relays(unittest.TestCase):
         restore = (RESTORE_FAKES + without_includes((MUSE / "muse_relays.h").read_text())
                    + without_includes((MUSE / "muse_relays.c").read_text()) + RESTORE_TESTS)
         cls.restore = build(cls.tmp.name, "restore", restore)
+        cls.interlocked = build(cls.tmp.name, "interlocked", restore, "-DCONFIG_MUSE_RELAYS_INTERLOCK=1")
 
     @classmethod
     def tearDownClass(cls):
@@ -267,6 +292,12 @@ class P4_86Relays(unittest.TestCase):
 
     def test_states_are_saved_only_while_restore_is_on(self):
         subprocess.run([str(self.restore), "2"], check=True)
+
+    def test_interlock_keeps_one_relay_open(self):
+        for binary in (self.restore, self.interlocked):
+            for case in (3, 4):
+                with self.subTest(binary=binary.name, case=case):
+                    subprocess.run([str(binary), str(case)], check=True)
 
     def test_no_restore_after_crash_watchdog_brownout_or_restart(self):
         # esp_reset_reason_t values in the fake: SW, PANIC, INT_WDT, TASK_WDT, WDT, BROWNOUT, EXT.

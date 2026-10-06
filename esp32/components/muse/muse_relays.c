@@ -38,6 +38,21 @@ static int count(void)
     return n < MUSE_RELAYS_MAX ? n : MUSE_RELAYS_MAX;
 }
 
+/* With CONFIG_MUSE_RELAYS_INTERLOCK, `ch` stays open while another is closed. */
+static bool interlocked(int ch, bool on)
+{
+#if CONFIG_MUSE_RELAYS_INTERLOCK
+    for (int i = 0; on && i < count(); i++) {
+        if (i != ch && muse_board->relay_get(i)) {
+            return true;
+        }
+    }
+#endif
+    (void)ch;
+    (void)on;
+    return false;
+}
+
 static void save_states(void)
 {
     uint8_t on = 0;
@@ -85,7 +100,7 @@ void muse_relays_init(void)
     nvs_get_u8(s_nvs, "on", &on);
     ESP_LOGI(TAG, "restoring after power loss: 0x%02x", on);
     for (int i = 0; i < count(); i++) {
-        if (on & (1u << i)) {
+        if ((on & (1u << i)) && !interlocked(i, true)) {
             muse_board->relay_set(i, true);
         }
     }
@@ -95,6 +110,10 @@ esp_err_t muse_relays_set(int ch, bool on)
 {
     if (!count()) {
         return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (interlocked(ch, on)) {
+        ESP_LOGW(TAG, "relay %d: close refused, another relay is closed (interlock)", ch + 1);
+        return ESP_ERR_NOT_ALLOWED;
     }
     esp_err_t err = muse_board->relay_set(ch, on);
     if (err == ESP_OK && s_open && s_restore) {

@@ -1136,11 +1136,13 @@ static void on_relay_sw(lv_event_t *e)
         if (sw != s_relay_sw[i]) {
             continue;
         }
-        bool ok = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED)) == ESP_OK;
-        if (!ok) {
+        esp_err_t err = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED));
+        if (err != ESP_OK) {
             lv_obj_set_state(sw, LV_STATE_CHECKED, muse_board->relay_get(i));
         }
-        set_text(s_relay_status, ok ? "" : "Too quick: wait half a second between switches.");
+        set_text(s_relay_status, err == ESP_OK ? ""
+                 : err == ESP_ERR_NOT_ALLOWED ? "Open the other relay first."
+                 : "Too quick: wait half a second between switches.");
     }
 }
 

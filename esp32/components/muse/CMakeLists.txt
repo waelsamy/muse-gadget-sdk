@@ -51,6 +51,9 @@ if(CONFIG_MUSE_ENABLED)
     list(APPEND srcs "muse_chat_text.c")
     if(CONFIG_MUSE_RELAYS)
         list(APPEND srcs "muse_relays.c")
+        if(CONFIG_MUSE_HOME_PANEL)
+            list(APPEND srcs "muse_home_relays.c")   # the relays as Home cards
+        endif()
     endif()
     if(CONFIG_MUSE_CJK_FONT)
         list(APPEND srcs "fonts/muse_font_cjk_16.c")   # captions' CJK fallback
