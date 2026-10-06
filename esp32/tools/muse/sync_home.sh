@@ -20,8 +20,10 @@
 # ~/muse-sdk/lvgl-sim-p4). --check only shows the differences and exits 1 if
 # there are any. main.c, pace.c, pace.h and fake_backend.c are the desktop's
 # and stay behind: muse_home brings its own clock (port/pace_device.c) and
-# entity store (muse_home_store.c).
-set -uo pipefail
+# entity store (muse_home_store.c). Nothing is copied unless every file is
+# there, src/ has no file the simulator lacks, and the simulator's `make lint`
+# passes.
+set -euo pipefail
 check=0
 if [ "${1:-}" = "--check" ]; then
     check=1
@@ -32,24 +34,36 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 dst=$root/components/muse_home/src
 files="cache.c cache.h model.c model.h motion.c motion.h nav.c nav.h pace_api.h
        scr_dimmer.c scr_home.c scr_lab.c scr_settings.c scr_thermo.c theme.c theme.h ui.c ui.h"
+desktop="main.c pace.c pace.h fake_backend.c"
+listed() { case " $(echo $2) " in *" $1 "*) return 0 ;; esac; return 1; }
 [ -d "$sim/src" ] || { echo "no simulator sources in $sim/src" >&2; exit 2; }
-mkdir -p "$dst"
-changed=0
 for f in $files; do
     [ -f "$sim/src/$f" ] || { echo "missing $sim/src/$f" >&2; exit 2; }
+done
+for f in "$sim"/src/*.[ch]; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    listed "$name" "$files $desktop" || echo "warning: $name is in the simulator but not in sync_home.sh's lists" >&2
+done
+stray=0
+for f in "$dst"/*; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    listed "$name" "$files" || { stray=1; echo "not in the simulator: $name (remove it, or add it there)"; }
+done
+if [ $check = 0 ]; then
+    [ $stray = 0 ] || { echo "nothing copied" >&2; exit 1; }
+    make -s -C "$sim" lint || { echo "the simulator's lint fails: nothing copied" >&2; exit 1; }
+fi
+mkdir -p "$dst"
+changed=$stray
+for f in $files; do
     if ! cmp -s "$sim/src/$f" "$dst/$f"; then
         changed=1
         diff -u --label "muse_home/src/$f" --label "sim/src/$f" "$dst/$f" "$sim/src/$f" 2>/dev/null \
             || [ -f "$dst/$f" ] || echo "new: $f"
         [ $check = 1 ] || cp "$sim/src/$f" "$dst/$f"
     fi
-done
-for f in "$dst"/*; do
-    name=$(basename "$f")
-    case " $(echo $files) " in
-        *" $name "*) ;;
-        *) changed=1; echo "not in the simulator: $name" ;;
-    esac
 done
 if [ $changed = 0 ]; then
     echo "muse_home/src matches $sim/src"
