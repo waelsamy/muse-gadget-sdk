@@ -17,12 +17,17 @@
 #include "sim_board.h"
 #include "sim_platform.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "src/drivers/sdl/lv_sdl_mouse.h"
 #include "src/drivers/sdl/lv_sdl_window.h"
 
 #define WATCHER_RESOLUTION 412
+#define P4_4B_RESOLUTION 720
 
 static lv_display_t *s_display;
+static const muse_board_t *s_selected;
 
 /* muse_ui.c reads the selected board through this production global. */
 const muse_board_t *muse_board;
@@ -34,14 +39,17 @@ static esp_err_t sim_init(void)
 
 static lv_display_t *sim_display_start(lv_indev_t **touch)
 {
-    s_display = lv_sdl_window_create(WATCHER_RESOLUTION, WATCHER_RESOLUTION);
+    const muse_board_t *board = s_selected;
+    s_display = lv_sdl_window_create(board->width, board->height);
     if (!s_display) {
         return NULL;
     }
     /* The SDL driver installs SDL_GetTicks. Use the simulator clock instead so
      * scripted runs can advance time without sleeping and render repeatably. */
     lv_tick_set_cb(sim_time_tick_ms);
-    lv_sdl_window_set_title(s_display, "Muse Gadget Simulator");
+    char title[64];
+    snprintf(title, sizeof(title), "Muse Gadget Simulator (%s)", board->name);
+    lv_sdl_window_set_title(s_display, title);
     lv_sdl_window_set_resizeable(s_display, false);
     if (touch) {
         *touch = lv_sdl_mouse_create();
@@ -74,29 +82,66 @@ static esp_err_t sim_power_off(void)
     return ESP_FAIL;
 }
 
-static const muse_board_t s_sim_board = {
-    .name = "SenseCAP Watcher Simulator",
-    .width = WATCHER_RESOLUTION,
-    .height = WATCHER_RESOLUTION,
-    .round = true,
-    .touch = true,
-    .diagonal_in = 1.45f,
-    .talk_button = "wheel",
-    .aux_button = "scroll",
-    .talk_hint = { LV_ALIGN_CENTER, 100, -143 },
-    .frame_ms = 40,
-    .init = sim_init,
-    .display_start = sim_display_start,
-    .display_lock = sim_display_lock,
-    .display_unlock = sim_display_unlock,
-    .set_brightness = sim_set_brightness,
-    .panel_sleep = sim_panel_sleep,
-    .power_off = sim_power_off,
+static const muse_board_t s_sim_boards[] = {
+    {
+        .name = "watcher",
+        .width = WATCHER_RESOLUTION,
+        .height = WATCHER_RESOLUTION,
+        .round = true,
+        .touch = true,
+        .diagonal_in = 1.45f,
+        .talk_button = "wheel",
+        .aux_button = "scroll",
+        .talk_hint = { LV_ALIGN_CENTER, 100, -143 },
+        .frame_ms = 40,
+        .init = sim_init,
+        .display_start = sim_display_start,
+        .display_lock = sim_display_lock,
+        .display_unlock = sim_display_unlock,
+        .set_brightness = sim_set_brightness,
+        .panel_sleep = sim_panel_sleep,
+        .power_off = sim_power_off,
+    },
+    {
+        /* Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: square 720x720 touch panel,
+         * no physical buttons; pairing confirms on screen. */
+        .name = "p4-4b",
+        .width = P4_4B_RESOLUTION,
+        .height = P4_4B_RESOLUTION,
+        .round = false,
+        .touch = true,
+        .diagonal_in = 4.0f,
+        .talk_button = "on-screen",
+        .aux_button = "on-screen",
+        .talk_hint = { LV_ALIGN_BOTTOM_MID, 0, -24 },
+        .frame_ms = 40,
+        .init = sim_init,
+        .display_start = sim_display_start,
+        .display_lock = sim_display_lock,
+        .display_unlock = sim_display_unlock,
+        .set_brightness = sim_set_brightness,
+        .panel_sleep = sim_panel_sleep,
+        .power_off = sim_power_off,
+    },
 };
+
+bool sim_board_select(const char *name)
+{
+    for (size_t i = 0; i < sizeof(s_sim_boards) / sizeof(s_sim_boards[0]); i++) {
+        if (!strcmp(name, s_sim_boards[i].name)) {
+            s_selected = &s_sim_boards[i];
+            return true;
+        }
+    }
+    return false;
+}
 
 const muse_board_t *sim_board_get(void)
 {
-    return &s_sim_board;
+    if (!s_selected) {
+        s_selected = &s_sim_boards[0];
+    }
+    return s_selected;
 }
 
 lv_display_t *sim_board_display(void)

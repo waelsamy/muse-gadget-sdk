@@ -35,6 +35,10 @@ menu "Muse"
             bool "Waveshare ESP32-S3-Touch-AMOLED-1.75 (not the 1.75C)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_WAVESHARE_P4_4B
+            bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720 touch LCD)"
+            depends on IDF_TARGET_ESP32P4
+
         config MUSE_BOARD_AIPI
             bool "AIPI Lite (ESP32-S3, two buttons, no touch)"
             depends on IDF_TARGET_ESP32S3
@@ -92,6 +96,7 @@ menu "Muse"
         string
         default "waveshare_s3_175c" if MUSE_BOARD_WAVESHARE_S3_175C
         default "waveshare_s3_175" if MUSE_BOARD_WAVESHARE_S3_175
+        default "waveshare_p4_4b" if MUSE_BOARD_WAVESHARE_P4_4B
         default "aipi" if MUSE_BOARD_AIPI
         default "espressif_box_3" if MUSE_BOARD_ESPRESSIF_BOX_3
         default "waveshare_c6_18" if MUSE_BOARD_WAVESHARE_C6_18
@@ -141,6 +146,18 @@ menu "Muse"
             one 16 px line at a time. Takes about 850 KB of flash and no RAM.
             Without it those characters show as boxes. Hangul isn't
             included.
+
+    config MUSE_VECTOR_AVATAR
+        bool "Smooth LVGL-native character instead of the pixel avatar"
+        depends on MUSE_ENABLED
+        default n
+        help
+            Draws Muse from anti-aliased LVGL circles, arcs and rounded
+            rectangles at the display's own resolution instead of rendering
+            the 128-grid pixel avatar. Same poses, same palette, finer
+            curves. Costs extra CPU per frame (a few dozen widgets to pose
+            and redraw) and suits S3 boards with PSRAM, such as the
+            Waveshare AMOLEDs. The desktop simulator always enables it.
 
     config MUSE_JC3248W535_MIC_GPIO
         int "JC3248W535: GPIO for an external I2S mic's data (SD) line"

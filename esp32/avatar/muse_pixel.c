@@ -109,7 +109,7 @@ static const uint8_t BAYER4[4][4] = {
 /*
  * The per-pixel work is fixed point (Q12: ONE = 1.0), with tables for the
  * powers and roots: chips without an FPU (ESP32-C6) emulate float in
- * software, which made a frame take 250 ms. At 64 px the quantisation is
+ * software, which made a frame take 250 ms. At 128 px the quantisation is
  * invisible.
  */
 #define Q 12
@@ -265,16 +265,26 @@ static float frand(void)
     return (float)(s_rng & 0xffffff) / (float)0x1000000;
 }
 
-/* Draw a small bitmap given as rows of '.'/'#'/'o' characters. */
+/* One doubled stamp pixel. */
+static inline void blot(int x, int y, uint8_t c)
+{
+    px(x, y, c);
+    px(x + 1, y, c);
+    px(x, y + 1, c);
+    px(x + 1, y + 1, c);
+}
+
+/* Draw a small bitmap given as rows of '.'/'#'/'o' characters, each source
+ * pixel doubled: the stamps are authored for the look of the old 64-grid. */
 static void stamp(const char *const *rows, int nrows, int x0, int y0, uint8_t fill, uint8_t alt)
 {
     for (int r = 0; r < nrows; r++) {
         for (int c = 0; rows[r][c]; c++) {
             char ch = rows[r][c];
             if (ch == '#') {
-                px(x0 + c, y0 + r, fill);
+                blot(x0 + c * 2, y0 + r * 2, fill);
             } else if (ch == 'o') {
-                px(x0 + c, y0 + r, alt);
+                blot(x0 + c * 2, y0 + r * 2, alt);
             }
         }
     }
@@ -385,7 +395,7 @@ static void draw_rings(float cx, float cy, float t, float level, float speed)
 {
     for (int k = 0; k < 2; k++) {
         float ph = fracf(t * speed + k * 0.5f);
-        float r = 20 + ph * 11;
+        float r = 40 + ph * 22;
         float fade = (1 - ph) * (0.35f + level);
         int n = (int)(r * 2.2f);
         for (int i = 0; i < n; i++) {
@@ -403,8 +413,8 @@ static void draw_rings(float cx, float cy, float t, float level, float speed)
 
 static void draw_shadow(float cx, float y, float half_w)
 {
-    for (int row = 0; row < 3; row++) {
-        float hw = half_w * (row == 1 ? 1.0f : 0.72f);
+    for (int row = 0; row < 6; row++) {
+        float hw = half_w * (row == 2 || row == 3 ? 1.0f : 0.72f);
         for (int x = iround(cx - hw); x <= iround(cx + hw); x++) {
             float edge = fabsf(x + 0.5f - cx) / hw;
             if (bayer(x, (int)y + row) > edge * 0.8f) {
@@ -525,12 +535,12 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
     memset(s_mask, 0, sizeof(s_mask));
     limb_q_t arm_q[2], foot_q[2];
     for (int i = 0; i < 2; i++) {
-        limb_setup(&arms[i], 2.9f, 5.2f, &arm_q[i]);
-        limb_setup(&feet[i], 4.4f, 2.6f, &foot_q[i]);
+        limb_setup(&arms[i], 5.8f, 10.4f, &arm_q[i]);
+        limb_setup(&feet[i], 8.8f, 5.2f, &foot_q[i]);
     }
     /* Only rows/columns that can hold the avatar are shaded. */
-    int x0 = (int)(j->cx - j->a * 1.1f - 8), x1 = (int)(j->cx + j->a * 1.1f + 8);
-    int y0 = (int)(j->cy - j->b - 8), y1 = (int)(j->cy + j->b + 5);
+    int x0 = (int)(j->cx - j->a * 1.1f - 16), x1 = (int)(j->cx + j->a * 1.1f + 16);
+    int y0 = (int)(j->cy - j->b - 16), y1 = (int)(j->cy + j->b + 10);
     x0 = x0 < 0 ? 0 : x0;
     y0 = y0 < 0 ? 0 : y0;
     x1 = x1 >= W ? W - 1 : x1;
@@ -634,21 +644,21 @@ typedef enum {
 /* The eyes are small glossy black beads. */
 static void draw_eye(float ex, float ey, float openness, eye_style_t style, float gx, float gy)
 {
-    int cx = iround(ex + gx * 0.8f), cy = iround(ey + gy * 0.7f);
+    int cx = iround(ex + gx * 1.6f), cy = iround(ey + gy * 1.4f);
 
     if (style == EYES_HAPPY) {
         static const char *const HAPPY[] = { ".##.", "#..#" };
-        stamp(HAPPY, 2, iround(ex) - 2, iround(ey), C_IRIS, C_IRIS);
+        stamp(HAPPY, 2, iround(ex) - 4, iround(ey), C_IRIS, C_IRIS);
         return;
     }
     if (style == EYES_X) {
         static const char *const XS[] = { "#..#", ".##.", ".##.", "#..#" };
-        stamp(XS, 4, iround(ex) - 2, iround(ey) - 1, C_IRIS, C_IRIS);
+        stamp(XS, 4, iround(ex) - 4, iround(ey) - 2, C_IRIS, C_IRIS);
         return;
     }
     if (openness < 0.3f) {
         static const char *const SHUT[] = { "#..#", ".##." };
-        stamp(SHUT, 2, iround(ex) - 2, iround(ey) + 1, C_IRIS, C_IRIS);
+        stamp(SHUT, 2, iround(ex) - 4, iround(ey) + 2, C_IRIS, C_IRIS);
         return;
     }
 
@@ -658,20 +668,20 @@ static void draw_eye(float ex, float ey, float openness, eye_style_t style, floa
     int n = style == EYES_WIDE ? 5 : 4;
     /* Lids close from the top: skip the upper rows as openness drops. */
     int skip = iround((1 - openness) * (n - 1));
-    stamp(rows + skip, n - skip, cx - 2, cy - 2 + skip, C_IRIS, skip ? C_IRIS : C_SHINE);
+    stamp(rows + skip, n - skip, cx - 4, cy - 4 + skip * 2, C_IRIS, skip ? C_IRIS : C_SHINE);
 }
 
 static void draw_blush(int x, int y, float strength)
 {
     static const char *const CHEEK[] = { ".##.", "####", ".##." };
-    for (int j = 0; j < 3; j++) {
-        for (int i = 0; i < 4; i++) {
-            if (CHEEK[j][i] != '#') {
+    for (int j = 0; j < 6; j++) {
+        for (int i = 0; i < 8; i++) {
+            if (CHEEK[j / 2][i / 2] != '#') {
                 continue;
             }
             float b = bayer(x + i, y + j);
             if (b < strength) {
-                px(x - 2 + i, y + j, (j == 1 && b < strength * 0.5f) ? C_BLUSHD : C_BLUSH);
+                px(x - 4 + i, y + j, (j / 2 == 1 && b < strength * 0.5f) ? C_BLUSHD : C_BLUSH);
             }
         }
     }
@@ -691,22 +701,22 @@ static void draw_mouth(int x, int y, mouth_t m, float open)
     switch (m) {
     case MOUTH_SMILE: {
         static const char *const S[] = { "#..#", ".##." };
-        stamp(S, 2, x - 2, y, C_MOUTH, C_MOUTH);
+        stamp(S, 2, x - 4, y, C_MOUTH, C_MOUTH);
         break;
     }
     case MOUTH_O: {
         static const char *const S[] = { ".##.", "#oo#", ".##." };
-        stamp(S, 3, x - 2, y - 1, C_MOUTH, C_TONGUE);
+        stamp(S, 3, x - 4, y - 2, C_MOUTH, C_TONGUE);
         break;
     }
     case MOUTH_HMM: {
         static const char *const S[] = { "..#", "##." };
-        stamp(S, 2, x - 1, y, C_MOUTH, C_MOUTH);
+        stamp(S, 2, x - 2, y, C_MOUTH, C_MOUTH);
         break;
     }
     case MOUTH_TALK: {
-        int h = 1 + iround(clampf(open, 0, 1) * 3.0f);
-        int w = h > 2 ? 4 : 3;
+        int h = 2 + iround(clampf(open, 0, 1) * 6.0f);
+        int w = h > 4 ? 8 : 6;
         for (int j = 0; j < h; j++) {
             int inset = (j == 0 || j == h - 1) && h > 2 ? 1 : 0;
             for (int i = inset; i < w - inset; i++) {
@@ -718,12 +728,12 @@ static void draw_mouth(int x, int y, mouth_t m, float open)
     }
     case MOUTH_GRIN: {
         static const char *const S[] = { "#####", ".#o#.", "..#.." };
-        stamp(S, 3, x - 2, y, C_MOUTH, C_TONGUE);
+        stamp(S, 3, x - 4, y, C_MOUTH, C_TONGUE);
         break;
     }
     case MOUTH_FLAT: {
         static const char *const S[] = { "##" };
-        stamp(S, 1, x - 1, y + 1, C_MOUTH, C_MOUTH);
+        stamp(S, 1, x - 2, y + 2, C_MOUTH, C_MOUTH);
         break;
     }
     }
@@ -761,9 +771,9 @@ static void draw_sparkles(const muse_pose_t *p, float cx, float cy, bool front, 
         if ((s > 0) != front) {
             continue;
         }
-        float rr = 25.0f + 2.0f * sinf(i * 1.9f + p->t * 0.7f);
+        float rr = 50.0f + 4.0f * sinf(i * 1.9f + p->t * 0.7f);
         int x = iround(cx + cosf(a) * rr);
-        int y = iround(cy - 3 + s * rr * 0.42f);
+        int y = iround(cy - 6 + s * rr * 0.42f);
         float tw = 0.5f + 0.5f * sinf(p->t * 5.0f + i * 1.7f);
         draw_sparkle(x, y, tw, front);
     }
@@ -777,14 +787,14 @@ static void draw_waves(float cx, float cy, float body_rx, float level, float t)
         n = 3;
     }
     for (int k = 0; k < n; k++) {
-        float r = body_rx + 5.0f + k * 3.0f;
-        int span = 2 + k;
+        float r = body_rx + 10.0f + k * 6.0f;
+        int span = 4 + 2 * k;
         float flick = 0.5f + 0.5f * sinf(t * 12.0f - k * 1.4f);
         for (int side = -1; side <= 1; side += 2) {
             for (int j = -span; j <= span; j++) {
-                float xo = r - (float)(j * j) / (2.0f * r) * 3.0f;
+                float xo = r - (float)(j * j) / (2.0f * r) * 6.0f;
                 int x = iround(cx + side * xo);
-                int y = iround(cy - 2 + j);
+                int y = iround(cy - 4 + j);
                 if (k == 0 || bayer(x, y) < 0.35f + flick * 0.65f) {
                     px(x, y, k == 0 ? C_ACC : (k == 1 ? C_G1 : C_G2));
                 }
@@ -795,15 +805,14 @@ static void draw_waves(float cx, float cy, float body_rx, float level, float t)
 
 static void draw_thought_dots(float x, float y, float t)
 {
+    static const char *const DOT[] = { "##", "##" };
     int active = (int)(fracf(t * 1.6f) * 3.0f);
     for (int i = 0; i < 3; i++) {
-        int bx = iround(x + i * 4);
-        int by = iround(y - i * 3) - (i == active ? 1 : 0);
+        int bx = iround(x + i * 8);
+        int by = iround(y - i * 6) - (i == active ? 2 : 0);
         uint8_t c = i == active ? C_G0 : C_ACC;
-        px(bx, by, c);
-        px(bx + 1, by, c);
-        px(bx, by + 1, c);
-        px(bx + 1, by + 1, i == active ? C_G1 : C_G2);
+        stamp(DOT, 2, bx, by, c, c);
+        blot(bx + 2, by + 2, i == active ? C_G1 : C_G2);
     }
 }
 
@@ -815,8 +824,8 @@ static void draw_hearts(float cx, float top, float t, float amount)
         if (ph > amount) {
             continue;
         }
-        int hx = iround(cx + (i ? 13 : -18) + sinf(ph * TAU + i) * 2);
-        int hy = iround(top - ph * 10);
+        int hx = iround(cx + (i ? 26 : -36) + sinf(ph * TAU + i) * 4);
+        int hy = iround(top - ph * 20);
         stamp(HEART, 5, hx, hy, C_HEART, C_WHITE);
     }
 }
@@ -824,7 +833,7 @@ static void draw_hearts(float cx, float top, float t, float amount)
 static void draw_alert(int x, int y)
 {
     static const char *const BANG[] = { ".##.", ".##.", ".##.", ".##.", "....", ".##." };
-    stamp(BANG, 6, x - 2, y, C_ACC, C_ACC);
+    stamp(BANG, 6, x - 4, y, C_ACC, C_ACC);
 }
 
 /* ---------------------------------------------------------------------------
@@ -905,25 +914,25 @@ void muse_pixel_render(const muse_pose_t *p)
     float bob, breathe_rate = 2.0f, lean = 0, hop = 0;
     switch (mode) {
     case MUSE_MODE_LISTENING:
-        bob = sinf(t * 3.0f) * 0.6f;
+        bob = sinf(t * 3.0f) * 1.2f;
         break;
     case MUSE_MODE_THINKING:
-        bob = sinf(t * 2.4f) * 0.8f;
-        lean = sinf(t * 1.3f) * 1.2f;
+        bob = sinf(t * 2.4f) * 1.6f;
+        lean = sinf(t * 1.3f) * 2.4f;
         break;
     case MUSE_MODE_SPEAKING:
-        bob = sinf(t * 5.0f) * 0.6f - level * 1.5f;
+        bob = sinf(t * 5.0f) * 1.2f - level * 3.0f;
         break;
     case MUSE_MODE_ERROR:
-        bob = 1.0f;
-        lean = sinf(t * 18.0f) * (p->mode_t < 0.6f ? 1.0f : 0.0f);
+        bob = 2.0f;
+        lean = sinf(t * 18.0f) * (p->mode_t < 0.6f ? 2.0f : 0.0f);
         break;
     default:
-        bob = sinf(t * 1.8f) * 1.0f;
+        bob = sinf(t * 1.8f) * 2.0f;
         break;
     }
     if (happy > 0) {
-        hop = fabsf(sinf(t * 9.0f)) * 3.0f * happy;
+        hop = fabsf(sinf(t * 9.0f)) * 6.0f * happy;
     }
 
     /* Boot: the avatar pops up from a squash, then opens their eyes. */
@@ -933,25 +942,25 @@ void muse_pixel_render(const muse_pose_t *p)
 
     float breathe = sinf(t * breathe_rate + 1.0f) * 0.03f;
     avatar_t j;
-    j.a = 16.0f * (1 + breathe) * (2.0f - squash) + level * 0.8f;
-    j.b = 23.0f * (1 - breathe) * squash;
-    j.cx = 32.0f + lean;
-    j.cy = 56.5f - j.b + bob * 0.5f - hop;   /* feet stay near the ground */
+    j.a = 32.0f * (1 + breathe) * (2.0f - squash) + level * 1.6f;
+    j.b = 46.0f * (1 - breathe) * squash;
+    j.cx = 64.0f + lean;
+    j.cy = 113.0f - j.b + bob * 0.5f - hop;   /* feet stay near the ground */
     j.fa = j.a * 0.66f;
-    j.fb = 7.4f * squash;
+    j.fb = 14.8f * squash;
     j.fx = j.cx + lean * 0.3f;
     j.fy = j.cy - j.b * 0.30f + bob * 0.3f;
 
     /* ---- background layers ---- */
-    float aura_r = 29.0f + level * 4.0f + sinf(t * 1.5f) * 1.0f;
+    float aura_r = 58.0f + level * 8.0f + sinf(t * 1.5f) * 2.0f;
     float aura_s = (0.75f * boot + level * 0.4f) * fade;
-    draw_aura(j.cx, j.cy - 3, aura_r, aura_s);
+    draw_aura(j.cx, j.cy - 6, aura_r, aura_s);
     if (mode == MUSE_MODE_LISTENING) {
-        draw_rings(j.cx, j.fy + 2, t, level, 0.9f);
+        draw_rings(j.cx, j.fy + 4, t, level, 0.9f);
     } else if (mode == MUSE_MODE_SPEAKING) {
-        draw_rings(j.cx, j.fy + 2, t, level, 0.6f);
+        draw_rings(j.cx, j.fy + 4, t, level, 0.6f);
     }
-    draw_shadow(j.cx, 58.5f, 13.0f - hop * 0.8f);
+    draw_shadow(j.cx, 117.0f, 26.0f - hop * 0.8f);
 
     float spk_speed = mode == MUSE_MODE_THINKING ? 2.8f : mode == MUSE_MODE_LISTENING ? 1.2f
                     : mode == MUSE_MODE_SPEAKING ? 1.5f : 0.6f;
@@ -961,34 +970,34 @@ void muse_pixel_render(const muse_pose_t *p)
     /* ---- limbs ---- */
     float base = j.cy + j.b;
     limb_t feet[2];
-    float step = mode == MUSE_MODE_SPEAKING ? sinf(t * 5.0f) * 0.6f : 0.0f;
-    feet[0] = (limb_t){ j.cx - 7.0f, base - 0.5f + (happy > 0 ? hop * 0.3f : step), -0.15f };
-    feet[1] = (limb_t){ j.cx + 7.0f, base - 0.5f + (happy > 0 ? hop * 0.3f : -step), 0.15f };
+    float step = mode == MUSE_MODE_SPEAKING ? sinf(t * 5.0f) * 1.2f : 0.0f;
+    feet[0] = (limb_t){ j.cx - 14.0f, base - 1.0f + (happy > 0 ? hop * 0.3f : step), -0.15f };
+    feet[1] = (limb_t){ j.cx + 14.0f, base - 1.0f + (happy > 0 ? hop * 0.3f : -step), 0.15f };
 
     limb_t arms[2];
-    float adx = j.a + 0.3f;
-    float ay = j.cy + 4.0f;
+    float adx = j.a + 0.6f;
+    float ay = j.cy + 8.0f;
     switch (mode) {
     case MUSE_MODE_LISTENING:
         /* Hands raised beside the face, like cupping an ear. */
-        arms[0] = (limb_t){ j.cx - adx + 1.0f, j.fy + 5.0f, 0.55f };
-        arms[1] = (limb_t){ j.cx + adx - 1.0f, j.fy + 5.0f, -0.55f };
+        arms[0] = (limb_t){ j.cx - adx + 2.0f, j.fy + 10.0f, 0.55f };
+        arms[1] = (limb_t){ j.cx + adx - 2.0f, j.fy + 10.0f, -0.55f };
         break;
     case MUSE_MODE_THINKING:
         /* One paw up to the chin. */
         arms[0] = (limb_t){ j.cx - adx, ay, -0.35f };
-        arms[1] = (limb_t){ j.cx + 7.5f, j.fy + j.fb + 3.5f, -1.1f };
+        arms[1] = (limb_t){ j.cx + 15.0f, j.fy + j.fb + 7.0f, -1.1f };
         break;
     case MUSE_MODE_OFF: {
         float w = sinf(t * 12.0f) * 0.35f * fade;
         arms[0] = (limb_t){ j.cx - adx, ay, -0.3f };
-        arms[1] = (limb_t){ j.cx + adx + 1.0f, j.cy - 4.0f, -2.3f - w };
+        arms[1] = (limb_t){ j.cx + adx + 2.0f, j.cy - 8.0f, -2.3f - w };
         break;
     }
     case MUSE_MODE_SPEAKING: {
         float w = sinf(t * 7.0f) * (0.25f + level * 0.45f);
-        arms[0] = (limb_t){ j.cx - adx, ay - 1.0f, -0.4f - w };
-        arms[1] = (limb_t){ j.cx + adx, ay - 1.0f, 0.4f - w };
+        arms[0] = (limb_t){ j.cx - adx, ay - 2.0f, -0.4f - w };
+        arms[1] = (limb_t){ j.cx + adx, ay - 2.0f, 0.4f - w };
         break;
     }
     default: {
@@ -996,8 +1005,8 @@ void muse_pixel_render(const muse_pose_t *p)
         if (happy > 0) {
             /* Arms up and wiggling. */
             float wig = sinf(t * 14.0f) * 0.25f;
-            arms[0] = (limb_t){ j.cx - adx - 1.0f, j.cy - 4.0f, 2.4f + wig };
-            arms[1] = (limb_t){ j.cx + adx + 1.0f, j.cy - 4.0f, -2.4f - wig };
+            arms[0] = (limb_t){ j.cx - adx - 2.0f, j.cy - 8.0f, 2.4f + wig };
+            arms[1] = (limb_t){ j.cx + adx + 2.0f, j.cy - 8.0f, -2.4f - wig };
         } else {
             arms[0] = (limb_t){ j.cx - adx, ay, -0.3f + sway };
             arms[1] = (limb_t){ j.cx + adx, ay, 0.3f - sway };
@@ -1008,7 +1017,7 @@ void muse_pixel_render(const muse_pose_t *p)
     draw_avatar(&j, arms, feet);
 
     /* ---- face ---- */
-    float eye_y = j.fy - 0.5f;
+    float eye_y = j.fy - 1.0f;
     float eye_dx = j.fa * 0.48f;
     eye_style_t style = EYES_NORMAL;
     float open = 1.0f - blink;
@@ -1051,36 +1060,36 @@ void muse_pixel_render(const muse_pose_t *p)
     draw_eye(j.fx + eye_dx, eye_y, open, style, s_eyes.gx, s_eyes.gy);
 
     /* Tiny brows for the expressive states. */
-    int bl = iround(j.fx - eye_dx), br = iround(j.fx + eye_dx), by = iround(eye_y) - 4;
+    int bl = iround(j.fx - eye_dx), br = iround(j.fx + eye_dx), by = iround(eye_y) - 8;
     if (mode == MUSE_MODE_THINKING) {
-        px(bl - 1, by + 1, C_BROW); px(bl, by + 1, C_BROW);
-        px(br - 1, by, C_BROW); px(br, by - 1, C_BROW);
+        blot(bl - 2, by + 2, C_BROW); blot(bl, by + 2, C_BROW);
+        blot(br - 2, by, C_BROW); blot(br, by - 2, C_BROW);
     } else if (mode == MUSE_MODE_LISTENING) {
-        px(bl - 1, by - 1, C_BROW); px(bl, by - 1, C_BROW);
-        px(br - 1, by - 1, C_BROW); px(br, by - 1, C_BROW);
+        blot(bl - 2, by - 2, C_BROW); blot(bl, by - 2, C_BROW);
+        blot(br - 2, by - 2, C_BROW); blot(br, by - 2, C_BROW);
     }
 
     float blush = 0.55f + happy * 0.45f + (mode == MUSE_MODE_SPEAKING ? 0.15f : 0.0f);
-    draw_blush(iround(j.fx - j.fa * 0.72f), iround(eye_y + 2), blush);
-    draw_blush(iround(j.fx + j.fa * 0.72f), iround(eye_y + 2), blush);
+    draw_blush(iround(j.fx - j.fa * 0.72f), iround(eye_y + 4), blush);
+    draw_blush(iround(j.fx + j.fa * 0.72f), iround(eye_y + 4), blush);
 
-    draw_mouth(iround(j.fx), iround(eye_y + 3), mouth, mouth_open);
+    draw_mouth(iround(j.fx), iround(eye_y + 6), mouth, mouth_open);
 
     /* ---- foreground ---- */
     draw_sparkles(p, j.cx, j.cy, true, spk_speed, spk_count);
 
     float top = j.cy - j.b;
     if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING) {
-        draw_waves(j.cx, j.fy + 2, j.a, level, t);
+        draw_waves(j.cx, j.fy + 4, j.a, level, t);
     }
     if (mode == MUSE_MODE_THINKING) {
-        draw_thought_dots(j.cx + 14, top + 2, t);
+        draw_thought_dots(j.cx + 28, top + 4, t);
     }
     if (happy > 0) {
-        draw_hearts(j.cx, top + 1, t, happy);
+        draw_hearts(j.cx, top + 2, t, happy);
     }
     if (mode == MUSE_MODE_ERROR) {
-        draw_alert(iround(j.cx + 18), iround(top - 1));
+        draw_alert(iround(j.cx + 36), iround(top - 2));
     }
 
 }

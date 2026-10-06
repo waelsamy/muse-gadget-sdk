@@ -16,9 +16,12 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #include "lvgl.h"
 #include "muse_board.h"
 
 /* The desktop board profile and the SDL display it creates. */
+bool sim_board_select(const char *name);
 const muse_board_t *sim_board_get(void);
 lv_display_t *sim_board_display(void);

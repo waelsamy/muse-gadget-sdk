@@ -34,7 +34,12 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+// The P4 ROM has no JPEG decoder; the muse component compiles a copy in.
+#include "tjpgd/tjpgd.h"
+#else
 #include "rom/tjpgd.h"
+#endif
 
 static const char *TAG = "link.image";
 
@@ -209,25 +214,37 @@ static const char *draw_raw(fetch_t *f, int *rows_drawn) {
 
 // ---- JPEG --------------------------------------------------------------------
 
-static UINT jpeg_in(JDEC *jd, BYTE *buf, UINT len) {
+// The ROM decoder (S3/C3/H2) is TJpgDec R0.01 with UINT/BYTE callbacks; the
+// copy compiled in for P4 is R0.03 with size_t/uint8_t callbacks.
+#if CONFIG_IDF_TARGET_ESP32P4
+typedef size_t jd_count_t;
+typedef uint8_t jd_byte_t;
+typedef int jd_out_t;
+#else
+typedef UINT jd_count_t;
+typedef BYTE jd_byte_t;
+typedef UINT jd_out_t;
+#endif
+
+static jd_count_t jpeg_in(JDEC *jd, jd_byte_t *buf, jd_count_t len) {
     fetch_t *f = jd->device;
     if (buf) {
         int n = fetch_read(f, buf, len);
-        return n < 0 ? 0 : (UINT)n;
+        return n < 0 ? 0 : (jd_count_t)n;
     }
     // Skip: read into the MCU buffer, which is free between output calls.
-    UINT skipped = 0;
+    jd_count_t skipped = 0;
     while (skipped < len) {
-        UINT chunk = len - skipped;
+        jd_count_t chunk = len - skipped;
         if (chunk > sizeof(f->mcu)) chunk = sizeof(f->mcu);
         int n = fetch_read(f, (uint8_t *)f->mcu, chunk);
         if (n <= 0) break;
-        skipped += (UINT)n;
+        skipped += (jd_count_t)n;
     }
     return skipped;
 }
 
-static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
+static jd_out_t jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
     fetch_t *f = jd->device;
     int w = rect->right - rect->left + 1;
     int h = rect->bottom - rect->top + 1;

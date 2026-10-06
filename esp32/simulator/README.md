@@ -103,6 +103,10 @@ Run this from a terminal in a logged-in Linux or macOS desktop session:
 ./esp32/simulator/build/muse_simulator
 ```
 
+Pass `--board p4-4b` for the 720 x 720 Waveshare ESP32-P4-WIFI6-Touch-LCD-4B
+instead of the default 412 x 412 SenseCAP Watcher window. The flag works for
+headless and scripted runs too.
+
 Mouse input acts as touch. The keyboard controls the common UI states:
 
 | Key | Action |

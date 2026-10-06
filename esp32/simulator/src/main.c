@@ -57,7 +57,10 @@ static void usage(FILE *out, const char *argv0)
 {
     fprintf(out,
             "Usage: %s [--headless] [--scenario FILE] [--run-ms N] "
-            "[--screenshot FILE.ppm]\n"
+            "[--screenshot FILE.ppm] [--board watcher|p4-4b]\n"
+            "\n"
+            "Boards: watcher is the 412x412 SenseCAP Watcher (default), p4-4b\n"
+            "is the 720x720 Waveshare ESP32-P4-WIFI6-Touch-LCD-4B.\n"
             "\n"
             "Scenario lines are key=value. Supported keys:\n"
             "  face=boot|idle|listening|thinking|speaking|error|off|happy\n"
@@ -487,6 +490,11 @@ int main(int argc, char **argv)
                 return 2;
             }
             run_ms = (uint32_t)value;
+        } else if (!strcmp(argv[i], "--board") && i + 1 < argc) {
+            if (!sim_board_select(argv[++i])) {
+                fprintf(stderr, "unknown board: %s\n", argv[i]);
+                return 2;
+            }
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(stdout, argv[0]);
             return 0;

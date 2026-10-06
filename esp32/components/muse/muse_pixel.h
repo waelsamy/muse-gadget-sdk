@@ -26,11 +26,11 @@
  *
  * Muse is drawn on a coarse MUSE_PX_W x MUSE_PX_H grid with a small palette,
  * ordered dithering and hard outlines, then blown up to the screen with
- * nearest-neighbour blocks so the pixels stay chunky.
+ * nearest-neighbour blocks. All of the renderer's geometry is in grid cells.
  */
 
-#define MUSE_PX_W 64
-#define MUSE_PX_H 64
+#define MUSE_PX_W 128
+#define MUSE_PX_H 128
 
 typedef struct {
     muse_mode_t mode;

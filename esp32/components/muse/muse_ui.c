@@ -39,6 +39,9 @@
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_pixel.h"
+#if CONFIG_MUSE_VECTOR_AVATAR
+#include "muse_vector.h"
+#endif
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
@@ -56,8 +59,8 @@ static const char *TAG = "muse_ui";
 #define RING_RANGE 1000
 #define CAPTION_W 256           /* 16 columns of unscii_16, the width reply captions wrap to */
 #define CAPTION_LINE_SPACE 2
-#define ART_BLANK_ROWS 3        /* Muse's art never reaches the grid's bottom rows */
-#define MINI_CELL_PX 2          /* Muse's grid cells over a reply that's read */
+#define ART_BLANK_ROWS 6        /* Muse's art never reaches the grid's bottom rows */
+#define MINI_CELL_PX 1          /* screen px per grid cell over a reply that's read */
 #define ANSWER_MS 300           /* Muse making room for a reply, and back */
 #define SPEAKER_PX 64
 #define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
@@ -192,6 +195,7 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
 #define DIRTY_RECTS_MAX 8       /* with the meter and labels, well inside LVGL's 32 areas */
 #define DIRTY_MERGE_PX 2048     /* pixels that cost about one walk of the widget tree */
 
+#if !CONFIG_MUSE_VECTOR_AVATAR
 static lv_image_dsc_t s_muse_src;
 static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
@@ -367,6 +371,7 @@ static void invalidate_muse(void)
         lv_obj_invalidate_area(s_canvas, &a);
     }
 }
+#endif   /* !CONFIG_MUSE_VECTOR_AVATAR */
 
 static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color);
 
@@ -557,6 +562,12 @@ static void build_speaker(lv_obj_t *face, int x, int y)
 
 static void set_canvas_px(int px)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    if (lv_obj_get_width(s_canvas) == px) {
+        return;
+    }
+    lv_obj_set_size(s_canvas, px, px);   /* the next update re-poses to fit */
+#else
     if ((int)s_muse_src.header.w == px) {
         return;
     }
@@ -565,6 +576,7 @@ static void set_canvas_px(int px)
     s_muse_src.header.stride = px * sizeof(uint16_t);
     muse_pixel_set_size(px);
     lv_image_set_src(s_canvas, &s_muse_src);   /* picks up the new size */
+#endif
 }
 
 static void move_muse_t(void *obj, int32_t t)
@@ -578,7 +590,11 @@ static void move_muse_t(void *obj, int32_t t)
 /* Eases Muse to `px` centred at `y`, from wherever it is now. */
 static void move_muse(int px, int y)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    s_from_px = lv_obj_get_width(s_canvas);
+#else
     s_from_px = s_muse_src.header.w;
+#endif
     s_from_y = s_muse_y;
     s_to_px = px;
     s_to_y = y;
@@ -841,15 +857,28 @@ static void build_screen(void)
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
     }
+    if (!muse_board->round && s_h > 480) {
+        /* Taller than the tallest shipped rectangle: pin the captions near
+         * the bottom instead of stranding them mid-screen. */
+        cap_bottom = s_h / 2 - 54;
+    }
     int cap_top = cap_bottom - cap_h;
     int meter_y = cap_top - 6 - METER_SEG_PX / 2;
     int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
     s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
 
     /* The character. */
+#if CONFIG_MUSE_VECTOR_AVATAR
+    s_canvas = lv_obj_create(face);
+    lv_obj_remove_style_all(s_canvas);
+    lv_obj_remove_flag(s_canvas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_canvas, s_canvas_px, s_canvas_px);
+    muse_vector_build(s_canvas);
+#else
     muse_image_init();
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
+#endif
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
     s_muse_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
@@ -1320,7 +1349,11 @@ static void update_power(float now)
 
 static void update_status(muse_mode_t mode, float now)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    uint32_t accent = muse_vector_accent(mode);
+#else
     uint32_t accent = muse_pixel_accent(mode);
+#endif
     const char *name = mode == MUSE_MODE_IDLE ? s_idle_name : MODE_NAMES[mode];
 
     if (name != s_shown_name) {
@@ -1510,8 +1543,12 @@ static void frame_tick(lv_timer_t *timer)
         .level = s_level,
         .happy = muse_state_happiness(),
     };
+#if CONFIG_MUSE_VECTOR_AVATAR
+    muse_vector_update(s_canvas, &pose, lv_obj_get_width(s_canvas));
+#else
     muse_pixel_render(&pose);
     invalidate_muse();
+#endif
 
     update_status(mode, now);
 }
@@ -1527,8 +1564,13 @@ esp_err_t muse_ui_start(void)
     s_small = s_h < 200 || s_w < 200 || short_landscape || s_w < 300;
     s_tall = s_small && s_h >= s_w + 64;
     /* Small screens keep room for the status line and button icons. A narrow
-     * one is as wide as Muse gets, in whole pixels. */
-    s_canvas_px = s_small ? s_h * 3 / 4 : MUSE_PX_W * 5;
+     * one is as wide as Muse gets, in whole pixels. Full layout scales Muse
+     * off the 466 px design in whole 64ths, so every shipped board keeps its
+     * exact canvas (320, or 256 after the round shrink below). */
+    s_canvas_px = s_small ? s_h * 3 / 4 : (320 * s_h + 466 / 2) / 466;
+    if (!s_small) {
+        s_canvas_px = (s_canvas_px + 32) / 64 * 64;
+    }
     if (short_landscape) {
         /* Leave the header's first 40 rows and bottom captions clear. */
         s_canvas_px = s_h * 2 / 3;
@@ -1541,7 +1583,7 @@ esp_err_t muse_ui_start(void)
         /* A shorter screen moves the labels out towards its edges, but a
          * smaller circle's edges curve away from them. Keep them where they
          * are and shrink Muse to whole pixels that fit between them. */
-        s_canvas_px = (MUSE_PX_W * 5 + 2 * s_dy) / MUSE_PX_W * MUSE_PX_W;
+        s_canvas_px = (320 + 2 * s_dy) / MUSE_PX_W * MUSE_PX_W;
         s_dy = 0;
     }
 
