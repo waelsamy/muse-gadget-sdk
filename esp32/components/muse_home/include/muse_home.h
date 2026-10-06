@@ -94,7 +94,9 @@ void muse_home_set_brightness_cb(void (*cb)(int pct));
  * muse_home_get(), "home.set" validates its parameters and calls
  * muse_home_request(..., MUSE_HOME_SRC_AI). The relay backend refuses anything
  * but MUSE_HOME_SRC_UI (only a person closes a relay): a command that switches
- * mains needs its own decision and confirmation path first. See README.md.
+ * mains needs its own decision and confirmation path first. The pages'
+ * model_toggle() and model_set_level() (src/model.h) send MUSE_HOME_SRC_UI, so
+ * call them only from a touch handler. See README.md.
  */
 
 #define MUSE_HOME_ID_MAX 32         /* including the terminating NUL */

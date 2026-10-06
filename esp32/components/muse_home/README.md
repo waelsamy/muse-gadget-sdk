@@ -84,11 +84,13 @@ setpoint. `include/muse_home.h` has the API:
   (`muse_home_add_listener`). Nothing touches a subject off the LVGL task.
 - The pages' own taps and drags go through the store as
   `MUSE_HOME_SRC_UI`, so a card shows what the backend confirmed. An entity
-  without a backend takes a request at once.
+  without a backend takes a request at once. `model_toggle()` and
+  `model_set_level()` always send `MUSE_HOME_SRC_UI`: call them only from a
+  touch handler, never from firmware or a command.
 - `muse_home_get(id, &entity)` reads the confirmed state from any task.
 
 `components/muse/muse_home_relays.c` is the relays' backend. A card tap goes
-through `muse_relays_set()`, so the 500 ms limit, the optional interlock
+through `muse_relays_set()`, so the 500 ms limit on closing, the optional interlock
 (`CONFIG_MUSE_RELAYS_INTERLOCK`) and the restore state all apply. The card
 always shows the relay's real state: after a refused tap, and after a change
 on the Relays page in settings. The backend takes only `MUSE_HOME_SRC_UI`: only a person closes a relay (`AGENTS.md`,

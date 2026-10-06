@@ -172,24 +172,39 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 `devices/README.md` has the details; these rules are for agents:
 
 - Never flash, power or test it with anything wired to the relays. Bench work
-  is on 12 to 24 V DC or USB-C with the relay terminals empty. Mains wiring is
-  for a qualified electrician, once the relays' contact rating is confirmed.
-- Every relay starts open. `board_waveshare_p4_4b.c` sets each relay pin's
-  level before making it an output, first thing in `init()`. Keep that order,
-  and don't add pulls.
+  is on 12 to 24 V DC or USB-C with the relay terminals empty (Waveshare says
+  6 to 30 V, but the input TVS is rated 26 V). Mains wiring is for a
+  qualified electrician, once the relays' contact rating is confirmed: the
+  base board schematic ("86 Panel Bottom Board" on the Waveshare wiki) shows
+  HLS8L-family relays, but not which variant.
+- Turn "Restore after power loss" off before flashing or resetting a panel
+  that has anything wired to the relays. The P4 reports a reset-pin reset (a
+  RESET press, or the auto-reset at the start and end of `board.sh flash` and
+  when a monitor opens the port) as a power-on, so with restore on the relays
+  close again 5 s later.
+- Every relay starts open. `board_waveshare_p4_4b.c` powers LDO VO4 and sets
+  each relay pin's level before making it an output, in a constructor that
+  runs before `app_main`. Keep that order, and don't add pulls. Before it
+  runs (ROM, bootloader), only the base board's own bias holds the relays,
+  unverified on hardware.
 - Only a person closes a relay: the Relays page in settings, a relay card on
   the Home page (`muse_home_relays.c`, which refuses any request that isn't a
-  touch), or "Restore after power loss", which is off by default and never
-  restores after a panic, watchdog, brownout or restart (`muse_relays.c`).
-  Don't add a code path that closes one on its own, such as on boot, a timer
-  or a command, without the user asking for it.
-- Keep the 500 ms minimum between changes of one relay, and the log line for
-  each change (`board: relay N closed`).
+  touch), or "Restore after power loss", which is off by default, waits 5 s
+  and never restores after a panic, watchdog, brownout or restart
+  (`muse_relays.c`). Don't add a code path that closes one on its own, such
+  as on boot, a timer or a command, without the user asking for it. Never
+  call `muse_board->relay_set` directly: go through `muse_relays_set()`.
+- Keep the 500 ms minimum from a relay's last change to it closing again
+  (opening is never refused), the interlock check in the board driver, and
+  the log line for each change (`board: relay N closed`).
+- The LVGL task feeds a task watchdog on this board (10 s, panic): keep work
+  on that task short, or feed it (`esp_task_wdt_reset()`) in long loops.
 - No deep sleep on this board: it would let go of the relays. Power off only
-  turns the screen off.
+  turns the screen off; a restart or an update opens both relays.
 - The relays' active level is unconfirmed
   (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1 by default). The user checks it
-  with no load connected.
+  with no load connected. If a relay's LED or click comes on at power-up,
+  the level is wrong: remove power at once rather than using the screen.
 
 ### The P4 panels' home pages
 
@@ -469,7 +484,7 @@ The device still needs to be paired once for its token.
 - Don't move offsets in `partitions.csv`. `prod_data` and `prod_bak` are fixed
   manufacturing locations, and the table offset of `0x10000` leaves room for a
   larger Secure Boot bootloader. Check the `check_sizes` line in the build
-  output: app slots are 2 MB (4 MB on Muse).
+  output: app slots are 2 MB (4 MB on Muse, 12 MB on the Waveshare P4 panels).
 
 ## Adding a command
 
@@ -480,7 +495,8 @@ handled in `noise_control.cpp` itself; everything else goes through
 `on_ws_command()`.)
 
 1. **Advertise it** in `build_register_json()` in `main/noise_control.cpp`:
-   `add_command(commands, "relay.set", "<description>", required, optional)`.
+   `add_command(commands, "sensor.read", "<description>", required, optional)`.
+   Never one that switches the 86 panel's relays: see "The 86 panel's relays".
    `required` and `optional` map each parameter's name to `{type,
    description}` (`string_param()` makes a string one). Muse reads the
    descriptions, so say what the command does and what it returns. If it can

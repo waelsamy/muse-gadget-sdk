@@ -313,33 +313,49 @@ use the RS485 port or Ethernet yet, and leaves their pins alone.
 
 - Bench work: power it from **12 to 24 V DC** on the power terminal, or from
   the USB-C port, with nothing connected to the relay terminals. Waveshare
-  rates the input at 6 to 30 V, but the input's surge protector is rated
-  for 26 V, so stay below that.
+  rates the input at 6 to 30 V, but the input's surge protector (TVS) is
+  rated for 26 V, so stay below that.
 - Check the relays with no load first: each one's LED, its click and a
-  multimeter across its contacts.
+  multimeter across its contacts. If a relay's LED or click comes on at
+  power-up, remove power at once; don't use the screen to turn it off.
 - Mains wiring only after you've confirmed the relays' contact rating, and
-  only installed by a **qualified electrician**, with the power off.
+  only installed by a **qualified electrician**, with the power off. The
+  base board's schematic ("86 Panel Bottom Board" on the Waveshare wiki)
+  shows HLS8L-family relays but not the variant, so the rating is
+  unconfirmed.
 
 How Muse treats the relays:
 
 - Both relays start open (off). The firmware sets each relay pin to its off
-  level before turning it into an output, as soon as Muse starts, about a
-  second after power-up. Until then the board's own circuit holds the relays.
+  level before turning it into an output, early in the app's start-up, after
+  the ROM and the bootloader. Until then only the base board's own circuit
+  holds the relays, which is unverified until checked on hardware.
 - Relay 1 is GPIO32 and relay 2 is GPIO46. Waveshare doesn't say which level
   closes a relay. The firmware assumes high
   (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, under **Muse** in `menuconfig`).
-  Check it with no load: if a relay's LED lights at boot and goes off when
-  you switch it on, set the option to 0 and rebuild.
+  Check it with no load: if a relay's LED lights at boot, remove power, then
+  set the option to 0 and rebuild. With the wrong level every control is
+  inverted.
 - Switch them in Settings > Relays, or with the Relay 1 and Relay 2 cards on
-  the Home page. A relay changes at most once every half second, and every
-  change is logged (`board: relay 1 closed`). For loads that mustn't run
-  together, `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one relay while
-  the other is closed.
+  the Home page. A relay closes at most once every half second and opens at
+  once, and every change is logged (`board: relay 1 closed`, with
+  `muse_relays: relay 1: close from settings` before it). For loads that
+  mustn't run together, `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one
+  relay while the other is closed or within 200 ms of it opening.
 - **Restore after power loss**, on the same page, is off by default. On, the
-  relays go back to how they were when the power comes back. They stay open
-  after a crash, a watchdog reset, a brownout or a restart.
-- Power off in settings only turns the screen off: deep sleep would open the
-  relays, and the BOOT button that would wake it is inside the box. Tap the
+  relays go back to how they were 5 s after the power comes back, unless you
+  switch one or turn restore off first. They stay open after a crash, a
+  watchdog reset, a brownout or a restart. A RESET press or a reflash counts
+  as power returning (the P4 can't tell them apart, and the serial port's
+  auto-reset drives RESET when flashing or opening the monitor): with
+  restore on, the relays close again. Turn it off before working on
+  anything wired to them.
+- A restart, an update or a crash opens both relays and leaves them open: a
+  load turns off mid-operation. If the UI hangs for 10 s, a watchdog
+  restarts the panel, which opens them too.
+- "Screen off" in settings only turns the screen off: deep sleep would open
+  the relays, and the BOOT button that would wake it is inside the box. The
+  relays keep their state; open them first to turn their loads off. Tap the
   screen to turn it back on.
 
 The panel starts on the Home page, a few seconds after the face appears
