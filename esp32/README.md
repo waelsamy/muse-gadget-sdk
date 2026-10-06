@@ -175,8 +175,8 @@ status screen.
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | UI, smooth avatar, push-to-talk, settings, images | `tools/muse/board.sh build p4-4b` |
-| Waveshare ESP32-P4-86-Panel-ETH-2RO | UI, smooth avatar, on-screen push-to-talk, settings, images, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#waveshare-esp32-p4-86-panel-eth-2ro)) | `tools/muse/board.sh build p4-86` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | UI, smooth avatar, push-to-talk, settings, images, home pages | `tools/muse/board.sh build p4-4b` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO | UI, smooth avatar, on-screen push-to-talk, settings, images, home pages, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#waveshare-esp32-p4-86-panel-eth-2ro)) | `tools/muse/board.sh build p4-86` |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | AIPI Lite | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-C6-Touch-AMOLED-1.8 | UI, push-to-talk with text replies | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -222,8 +222,15 @@ relay, advertise it in `link.register` and handle it in `main/app.c`.
 
 To work on the UI without a board, use the
 [`simulator/`](simulator/README.md) desktop preview. It runs the production UI
-and avatar renderer in a 412 x 412 SenseCAP Watcher window, supports mouse and
-keyboard input, and can render scripted screenshots without a display server.
+and avatar renderer in a 412 x 412 SenseCAP Watcher window, or a 720 x 720 P4
+panel with the home pages beside the face, supports mouse and keyboard input,
+and can render scripted screenshots without a display server.
+
+The P4 panels' home pages (Home, Dimmer, Climate, Settings and an Effects
+lab, one swipe right of the face) come from a desktop simulator of their own
+and are copied into [`components/muse_home`](components/muse_home/README.md)
+by `tools/muse/sync_home.sh`. Their entity store is where a backend, such as
+the 86 panel's relays, or later a command from Muse, plugs in.
 
 Replies from Muse are text: push-to-talk sends your voice note, Muse
 transcribes it and answers in writing, and boards with a screen show the

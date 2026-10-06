@@ -330,14 +330,24 @@ How Muse treats the relays:
   (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, under **Muse** in `menuconfig`).
   Check it with no load: if a relay's LED lights at boot and goes off when
   you switch it on, set the option to 0 and rebuild.
-- Switch them in Settings > Relays. A relay changes at most once every half
-  second, and every change is logged (`board: relay 1 closed`).
+- Switch them in Settings > Relays, or with the Relay 1 and Relay 2 cards on
+  the Home page. A relay changes at most once every half second, and every
+  change is logged (`board: relay 1 closed`). For loads that mustn't run
+  together, `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one relay while
+  the other is closed.
 - **Restore after power loss**, on the same page, is off by default. On, the
   relays go back to how they were when the power comes back. They stay open
   after a crash, a watchdog reset, a brownout or a restart.
 - Power off in settings only turns the screen off: deep sleep would open the
   relays, and the BOOT button that would wake it is inside the box. Tap the
   screen to turn it back on.
+
+The panel starts on the Home page, a few seconds after the face appears
+(`CONFIG_MUSE_HOME_BOOT_TO_HOME`); swipe right past it for the face, and right
+on the face for the Home page again. The other cards there are a demo home
+that switches nothing. After a talk the panel goes back to the Home page once
+the screen has rested 8 seconds (`CONFIG_MUSE_HOME_RETURN_S`). See
+[`components/muse_home`](../components/muse_home/README.md).
 
 Talk with the round mic button in the bottom right corner of the face: hold it
 to talk, as you would a talk button. It also confirms a pairing from the Muse

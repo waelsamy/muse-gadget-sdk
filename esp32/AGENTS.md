@@ -177,11 +177,12 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - Every relay starts open. `board_waveshare_p4_4b.c` sets each relay pin's
   level before making it an output, first thing in `init()`. Keep that order,
   and don't add pulls.
-- Only a person closes a relay: the Relays page in settings, or "Restore after
-  power loss", which is off by default and never restores after a panic,
-  watchdog, brownout or restart (`muse_relays.c`). Don't add a code path that
-  closes one on its own, such as on boot, a timer or a command, without the
-  user asking for it.
+- Only a person closes a relay: the Relays page in settings, a relay card on
+  the Home page (`muse_home_relays.c`, which refuses any request that isn't a
+  touch), or "Restore after power loss", which is off by default and never
+  restores after a panic, watchdog, brownout or restart (`muse_relays.c`).
+  Don't add a code path that closes one on its own, such as on boot, a timer
+  or a command, without the user asking for it.
 - Keep the 500 ms minimum between changes of one relay, and the log line for
   each change (`board: relay N closed`).
 - No deep sleep on this board: it would let go of the relays. Power off only
@@ -189,6 +190,18 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - The relays' active level is unconfirmed
   (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1 by default). The user checks it
   with no load connected.
+
+### The P4 panels' home pages
+
+`components/muse_home` puts five room-panel pages beside the face on both P4
+panels (`CONFIG_MUSE_HOME_PANEL`). Its `src/` is a copy of the desktop
+simulator in `~/muse-sdk/lvgl-sim-p4/src`: change it there, check it with the
+simulator's own `make`, `make lint` and self-tests, and copy it with
+`tools/muse/sync_home.sh` (`--check` shows the diff only). Never edit
+`components/muse_home/src/` by hand. The pages need the LVGL options at the
+end of both P4 overlays; check the UI in `simulator/` with `--board p4-4b` and
+the `page=` scenario key. Its README covers the entity store and how a
+command from Muse would reach it (not built yet).
 
 All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board
@@ -392,8 +405,9 @@ its animation (`jollybot.gif`, and `happy_anim.c/.h` made from it by
 `tools/gen_happy_anim.py`).
 
 Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
-`main/pixel_font.c` (BSD-2-Clause, Adafruit) and Espressif's
-`third_party/esp_lvgl_adapter/` (Apache-2.0). Don't restyle them or replace
+`main/pixel_font.c` (BSD-2-Clause, Adafruit), Espressif's
+`third_party/esp_lvgl_adapter/` (Apache-2.0) and the home pages' fonts and
+Lottie in `components/muse_home/assets/` (Inter, SIL OFL 1.1; LVGL, MIT). Don't restyle them or replace
 their headers with Meta's; `components/minimp3/README.md` and
 `third_party/esp_lvgl_adapter/README.md` say how to update them.
 
