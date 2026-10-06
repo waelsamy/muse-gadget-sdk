@@ -358,8 +358,9 @@ How Muse treats the relays:
   relays keep their state; open them first to turn their loads off. Tap the
   screen to turn it back on.
 
-The panel starts on the Home page, a few seconds after the face appears
-(`CONFIG_MUSE_HOME_BOOT_TO_HOME`); swipe right past it for the face, and right
+Once paired, the panel starts on the Home page, a few seconds after the face
+appears (`CONFIG_MUSE_HOME_BOOT_TO_HOME`); unpaired, it stays on the face,
+which shows the name to pick in the Muse app; swipe right past it for the face, and right
 on the face for the Home page again. The other cards there are a demo home
 that switches nothing. After a talk the panel goes back to the Home page once
 the screen has rested 8 seconds (`CONFIG_MUSE_HOME_RETURN_S`). See

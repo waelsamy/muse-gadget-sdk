@@ -20,7 +20,8 @@ The room panel's five pages (Home, Dimmer, Climate, Settings and the Effects
 lab) on the Waveshare P4 panels, on a screen of their own beside Muse's face,
 and the entity store behind them. `CONFIG_MUSE_HOME_PANEL` turns them on; it's
 on by default on both P4 panels, and the 86 panel starts on the Home page
-(`CONFIG_MUSE_HOME_BOOT_TO_HOME`).
+(`CONFIG_MUSE_HOME_BOOT_TO_HOME`) once it's paired: until then the face
+stays, with the name the Muse app pairs by.
 
 | Where | What |
 |---|---|
@@ -121,7 +122,9 @@ confirmation path, not just a new command.
 
 Everything here has run in the desktop simulators only. On the P4: the bake
 time and PSRAM high-water mark, frame times against the simulator's
-estimates, the polled GT911's touch latency, the screen copy in both tear
+estimates, the frame time of the live face-to-Home slide (both screens
+redrawn each frame; `CONFIG_MUSE_HOME_SLIDE_MS=0` switches at once if it's
+too slow), the polled GT911's touch latency, the screen copy in both tear
 modes, ThorVG's stack use in the draw threads, and the relay cards with the
 relays' real active level. The clock on the Home page shows 12:00 until the
 system time is set, and nothing in the firmware sets it yet.

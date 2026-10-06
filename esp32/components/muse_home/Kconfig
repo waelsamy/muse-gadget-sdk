@@ -34,7 +34,20 @@ menu "Muse home panel"
         default n
         help
             Show the Home page instead of the face once the pages are ready,
-            about two seconds after the face first appears.
+            about two seconds after the face first appears. Unpaired, the
+            face stays, with the name the Muse app pairs by; the Home page
+            follows once it's paired and the screen has rested
+            MUSE_HOME_RETURN_S seconds.
+
+    config MUSE_HOME_SLIDE_MS
+        int "Slide between the face and the pages (ms, 0 = switch at once)"
+        depends on MUSE_HOME_PANEL
+        range 0 1000
+        default 250
+        help
+            The face and the Home page slide past each other live, both
+            whole screens redrawn each frame, which hasn't been timed on the
+            P4. If it stutters there, 0 switches screens at once.
 
     config MUSE_HOME_RETURN_S
         int "Back to the Home page after a voice turn (seconds, 0 = stay)"

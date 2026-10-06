@@ -24,7 +24,9 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#if CONFIG_ESP_TASK_WDT_INIT
 #include "esp_task_wdt.h"
+#endif
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -163,7 +165,7 @@ static muse_mode_t s_last_mode = MUSE_MODE_COUNT;
  * off either end of them comes back, and a talk shows the face.
  */
 #define HOME_MIN_W 600                  /* their layouts are for 720 px panels */
-#define HOME_SLIDE_MS 250
+#define HOME_SLIDE_MS CONFIG_MUSE_HOME_SLIDE_MS
 #define HOME_BRIGHTNESS_SAVE_S 1.0f     /* the pages' slider, once it rests */
 #if CONFIG_MUSE_HOME_BOOT_TO_HOME
 #define HOME_AT_BOOT true
@@ -180,6 +182,13 @@ static float s_last_touch;
 static int s_home_brightness = -1;      /* moved on the pages, not saved yet */
 static float s_home_brightness_at;
 static int s_home_wanted = -1;          /* the page asked for while they bake */
+static bool s_home_at_boot = HOME_AT_BOOT;  /* to show once paired, if they haven't been */
+
+/* Their screen has slid in and stays: the pages may take the touch and run. */
+static bool home_settled(void)
+{
+    return s_home && lv_screen_active() == s_home_scr && !lv_display_get_screen_loading(lv_obj_get_display(s_home_scr));
+}
 #endif
 
 /*
@@ -1209,6 +1218,7 @@ static void build_overlays(void)
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_INDEV_RESET, NULL);
 
     if (s_indev) {
         lv_indev_add_event_cb(s_indev, on_any_press, LV_EVENT_PRESSED, NULL);
@@ -1241,11 +1251,21 @@ static bool update_sleep(void)
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_set_hidden(s_cover, false);
         s_dark = true;
+#if CONFIG_MUSE_HOME_PANEL
+        if (s_home_scr) {
+            muse_home_set_active(false);   /* nothing to draw for */
+        }
+#endif
     } else if (!asleep && s_dark) {
         s_dark = false;
         if (muse_board->panel_sleep) {
             muse_board->panel_sleep(false);
         }
+#if CONFIG_MUSE_HOME_PANEL
+        if (s_home_scr) {
+            muse_home_set_active(home_settled());
+        }
+#endif
         /* Woken by a button: drop the cover now. Woken by touch: on release. */
         if (lv_obj_get_style_bg_opa(s_cover, 0) == LV_OPA_COVER) {
             lv_obj_set_hidden(s_cover, true);
@@ -1263,6 +1283,15 @@ static bool update_sleep(void)
         apply_brightness(target);
     }
     return s_dark;
+}
+
+/* Paired, the name has done its job (picking this one out in the Muse app)
+ * and the speaker button has replies to mute. */
+static bool is_paired(void)
+{
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
+    return h.state != MUSE_HATCH_NOT_SET;
 }
 
 /* Idle's label: whether a press reaches Hatch now or waits for Wi-Fi. */
@@ -1324,7 +1353,9 @@ static void update_chrome(float now)
     s_idle_name = idle_name(w.state);
 #if CONFIG_MUSE_HOME_PANEL
     if (s_home_scr) {
-        int brightness = s_home_brightness >= 0 ? s_home_brightness : muse_settings_brightness();
+        /* Not while the slider's value waits to be saved: Muse's clamped one
+         * would leave the label and the knob apart. */
+        int brightness = s_home_brightness >= 0 ? -1 : muse_settings_brightness();
         muse_home_set_status(brightness, w.state == MUSE_WIFI_CONNECTED ? w.rssi : 0);
 #if !CONFIG_MUSE_BOARD_SIMULATOR
         time_t t = time(NULL);
@@ -1343,11 +1374,7 @@ static void update_chrome(float now)
         lv_obj_set_style_text_color(s_ble_icon, lv_color_hex(b.state == MUSE_BLE_CONNECTED ? COLOR_ACCENT : COLOR_DIM), 0);
     }
 
-    /* Paired, the name has done its job (picking this one out in the Muse
-     * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    bool paired = h.state != MUSE_HATCH_NOT_SET;
+    bool paired = is_paired();
 
     /* The gadget's name, until it's paired. Emptied rather than hidden: the
      * read layout unhides it on the way out. A narrow screen gets the hex tail
@@ -1616,9 +1643,19 @@ static void home_enter(muse_home_page_t page, bool anim)
     }
     s_home = true;
     s_home_return = false;
+    s_home_at_boot = false;
     muse_home_show(page, false);
-    muse_home_set_active(true);
     lv_screen_load_anim(s_home_scr, LV_SCREEN_LOAD_ANIM_MOVE_RIGHT, anim ? HOME_SLIDE_MS : 0, 0, false);
+}
+
+/* The pages start once their screen has slid in (on_home_loaded), so nothing
+ * of theirs moves, copies the screen or takes a touch during the slide. */
+static void on_home_loaded(lv_event_t *e)
+{
+    (void)e;
+    if (s_home && !s_dark) {
+        muse_home_set_active(true);
+    }
 }
 
 /* `how`: the face comes in from the left (MOVE_RIGHT) or the right. */
@@ -1647,7 +1684,9 @@ static void on_home_edge(int dir)
 static void face_swipe_async(void *arg)
 {
     (void)arg;
-    home_enter(MUSE_HOME_PAGE_HOME, true);
+    if (muse_state_mode(NULL) != MUSE_MODE_LISTENING) {   /* a talk began since the swipe */
+        home_enter(MUSE_HOME_PAGE_HOME, true);
+    }
 }
 
 static void on_face_swipe(lv_event_t *e)
@@ -1666,8 +1705,10 @@ static void on_home_ready(void)
         home_enter((muse_home_page_t)s_home_wanted, true);
         return;
     }
-    if (HOME_AT_BOOT && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data
-        && muse_state_mode(NULL) != MUSE_MODE_LISTENING) {
+    /* Unpaired, the face stays: its name and state are what the Muse app's
+     * pairing needs. home_tick() shows the pages once it's paired. */
+    if (s_home_at_boot && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data
+        && muse_state_mode(NULL) != MUSE_MODE_LISTENING && is_paired()) {
         home_enter(MUSE_HOME_PAGE_HOME, true);
     }
 }
@@ -1698,6 +1739,7 @@ static void home_build(void)
     muse_home_set_edge_cb(on_home_edge);
     muse_home_set_brightness_cb(on_home_brightness);
     muse_home_start(s_home_scr, s_indev, home_board_name(), on_home_ready);
+    lv_obj_add_event_cb(s_home_scr, on_home_loaded, LV_EVENT_SCREEN_LOADED, NULL);
     /* Gestures on Muse and its icons end at the face tile, which takes a swipe right. */
     lv_obj_set_gesture_bubble(s_face, false);
     lv_obj_add_event_cb(s_face, on_face_swipe, LV_EVENT_GESTURE_RIGHT, NULL);
@@ -1713,12 +1755,21 @@ static bool home_tick(muse_mode_t mode, float now)
         muse_settings_set_brightness(s_home_brightness);
         s_home_brightness = -1;
     }
+    /* The screen follows s_home: a leave right after an enter, before the
+     * slide began, finds the face still active and does nothing. */
+    lv_obj_t *want = s_home ? s_home_scr : s_face_scr;
+    if (lv_screen_active() != want && !lv_display_get_screen_loading(lv_obj_get_display(want))) {
+        lv_screen_load_anim(want, s_home ? LV_SCREEN_LOAD_ANIM_MOVE_RIGHT : LV_SCREEN_LOAD_ANIM_MOVE_LEFT,
+                            HOME_SLIDE_MS, 0, false);
+    }
+    float quiet = now - fmaxf(s_turn_end, s_last_touch);
+    bool on_face = !s_home && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data;
     if (mode != MUSE_MODE_IDLE) {
         s_turn_end = now;
-    } else if (s_home_return && CONFIG_MUSE_HOME_RETURN_S > 0
-               && now - fmaxf(s_turn_end, s_last_touch) >= CONFIG_MUSE_HOME_RETURN_S
-               && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data) {
+    } else if (s_home_return && CONFIG_MUSE_HOME_RETURN_S > 0 && quiet >= CONFIG_MUSE_HOME_RETURN_S && on_face) {
         home_enter(muse_home_page(), true);
+    } else if (s_home_at_boot && quiet >= CONFIG_MUSE_HOME_RETURN_S && on_face && muse_home_ready() && is_paired()) {
+        home_enter(MUSE_HOME_PAGE_HOME, true);
     }
     return s_home;
 }
