@@ -178,7 +178,10 @@ __attribute__((constructor)) static void relays_early(void)
     s_relays_err = relays_init();
 }
 
-#if CONFIG_ESP_TASK_WDT_INIT
+#if !CONFIG_ESP_TASK_WDT_INIT
+/* An older build directory keeps its own sdkconfig's watchdog setting over the overlay's. */
+#error "The 86 panel needs its task watchdog, or a hung UI leaves the relays as they are: set CONFIG_ESP_TASK_WDT_EN=y in this build's sdkconfig (devices/sdkconfig.muse-waveshare-p4-86)"
+#else
 /* On the LVGL task, each second: a UI that hangs for
  * CONFIG_ESP_TASK_WDT_TIMEOUT_S panics and restarts, which opens the relays
  * and skips a restore. */

@@ -198,7 +198,10 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   (opening is never refused), the interlock check in the board driver, and
   the log line for each change (`board: relay N closed`).
 - The LVGL task feeds a task watchdog on this board (10 s, panic): keep work
-  on that task short, or feed it (`esp_task_wdt_reset()`) in long loops.
+  on that task short, or feed it (`esp_task_wdt_reset()`) in long loops. A
+  `build-muse-waveshare-p4-86/` made before the overlay turned it on keeps
+  its own `# CONFIG_ESP_TASK_WDT_EN is not set` and stops with an `#error`:
+  set `CONFIG_ESP_TASK_WDT_EN=y` in its `sdkconfig` and build again.
 - No deep sleep on this board: it would let go of the relays. Power off only
   turns the screen off; a restart or an update opens both relays.
 - The relays' active level is unconfirmed
