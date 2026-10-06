@@ -1790,7 +1790,7 @@ static void frame_tick(lv_timer_t *timer)
     if (mode != s_last_mode) {
         if (mode == MUSE_MODE_LISTENING) {
 #if CONFIG_MUSE_HOME_PANEL
-            s_home_return = s_home || s_from_home || HOME_AT_BOOT;
+            s_home_return = s_home || s_from_home || (HOME_AT_BOOT && is_paired());
 #endif
             image_hide_locked();
             muse_ui_show_face();
