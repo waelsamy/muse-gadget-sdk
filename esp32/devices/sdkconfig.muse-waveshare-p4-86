@@ -35,6 +35,9 @@ CONFIG_CACHE_L2_CACHE_LINE_128B=y
 
 # The 4B's BSP drives the same panel; it defaults to its 800x800 one.
 CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
+# Two frame buffers, for the home pages' direct mode (CONFIG_MUSE_P4_TEAR_MODE);
+# a third would sit unused, 1 MB of PSRAM. Set 3 for TRIPLE_PARTIAL.
+CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2
 CONFIG_MUSE_VECTOR_AVATAR=y
 # Its BOOT button is out of reach in the wall box: talk on the screen.
 CONFIG_MUSE_TOUCH_TALK=y

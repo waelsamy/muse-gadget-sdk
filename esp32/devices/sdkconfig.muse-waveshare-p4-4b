@@ -34,6 +34,9 @@ CONFIG_CACHE_L2_CACHE_LINE_128B=y
 
 # The BSP covers two panels and defaults to the 800x800 3.4 inch one.
 CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
+# Two frame buffers, for the home pages' direct mode (CONFIG_MUSE_P4_TEAR_MODE);
+# a third would sit unused, 1 MB of PSRAM. Set 3 for TRIPLE_PARTIAL.
+CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2
 # The P4 has USB Serial/JTAG, but the wired debug port is the CH343P UART.
 CONFIG_MUSE_CONSOLE_UART=y
 # The smooth LVGL character this board was ported for.

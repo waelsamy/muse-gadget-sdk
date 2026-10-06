@@ -214,7 +214,7 @@ static esp_err_t init(void)
 
 /* The BSP builds the DSI panel and its frame buffers; the LVGL adapter draws
  * into two of them in place, or into three through small partial buffers
- * (CONFIG_MUSE_P4_TEAR_MODE). */
+ * (CONFIG_MUSE_P4_TEAR_MODE). The overlays give it two. */
 #if CONFIG_BSP_LCD_DPI_BUFFER_NUMS < 3 && CONFIG_MUSE_P4_TEAR_TRIPLE_PARTIAL
 #error "CONFIG_MUSE_P4_TEAR_TRIPLE_PARTIAL needs CONFIG_BSP_LCD_DPI_BUFFER_NUMS=3"
 #elif CONFIG_BSP_LCD_DPI_BUFFER_NUMS < 2

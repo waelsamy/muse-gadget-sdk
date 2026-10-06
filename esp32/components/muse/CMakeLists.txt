@@ -143,3 +143,13 @@ if(CONFIG_MUSE_ENABLED)
         "LV_DISABLE_ASSERT_HANDLER_INCLUDE_WARNING=1"
         "LV_ASSERT_HANDLER=abort()\;")
 endif()
+
+if(CONFIG_MUSE_ENABLED AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    # LVGL's FreeRTOS layer includes FreeRTOS's atomic.h, whose static helpers
+    # it mostly leaves unused. The adapter quiets that for its boards' LVGL
+    # (third_party/esp_lvgl_adapter); this does it for the esp_lvgl_port ones.
+    idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+    idf_component_get_property(lvgl_dir lvgl__lvgl COMPONENT_DIR)
+    set_source_files_properties("${lvgl_dir}/src/osal/lv_freertos.c"
+        TARGET_DIRECTORY ${lvgl_lib} PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
+endif()

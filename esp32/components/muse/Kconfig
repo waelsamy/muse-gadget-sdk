@@ -192,7 +192,8 @@ menu "Muse"
             The home pages are tuned for two full buffers drawn in place,
             the face for the adapter's default: three buffers fed by small
             partial ones. The pages work either way. The BSP must give the
-            panel enough frame buffers (CONFIG_BSP_LCD_DPI_BUFFER_NUMS, 3).
+            panel enough frame buffers (CONFIG_BSP_LCD_DPI_BUFFER_NUMS): the
+            P4 overlays set 2, for direct mode; three partial buffers need 3.
 
         config MUSE_P4_TEAR_DOUBLE_DIRECT
             bool "Two frame buffers, drawn in place (direct mode)"
