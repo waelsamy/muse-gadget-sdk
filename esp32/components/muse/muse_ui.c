@@ -24,6 +24,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -1581,6 +1582,9 @@ static void send_snapshot(void)
     muse_console_write(hdr, n);
     static unsigned char b64[4 * RAW / 3 + 4];
     for (uint32_t y = 0; y < buf->header.h; y++) {
+#if CONFIG_ESP_TASK_WDT_INIT
+        esp_task_wdt_reset();   /* a big screen takes minutes over a UART */
+#endif
         const unsigned char *p = buf->data + y * buf->header.stride;
         size_t left = buf->header.w * 2;
         while (left) {

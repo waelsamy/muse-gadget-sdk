@@ -59,6 +59,15 @@ static int s_critical;
 #define portENTER_CRITICAL(m) ((void)(m), assert(!s_critical), s_critical = 1)
 #define portEXIT_CRITICAL(m) ((void)(m), assert(s_critical), s_critical = 0)
 static const char *TAG = "board";
+typedef struct { int chan_id, voltage_mv; } esp_ldo_channel_config_t;
+typedef struct ldo *esp_ldo_channel_handle_t;
+static bool ldo_on;
+static esp_err_t esp_ldo_acquire_channel(const esp_ldo_channel_config_t *c, esp_ldo_channel_handle_t *h) {
+    assert(c->chan_id == 4 && c->voltage_mv == 3300);
+    ldo_on = true;
+    *h = (esp_ldo_channel_handle_t)&ldo_on;
+    return ESP_OK;
+}
 static int level[64], set_count[64], closes[64];
 static bool output[64];
 static int64_t now_us;
@@ -75,10 +84,13 @@ static esp_err_t gpio_config(const gpio_config_t *c) {
         assert(c->mode == GPIO_MODE_OUTPUT);
         assert(!c->pull_up_en && !c->pull_down_en);
         assert(set_count[pin] == 1 && level[pin] == !ACTIVE);   /* open before it drives */
+        assert(ldo_on);   /* GPIO46's pad is powered before it's set */
         output[pin] = true;
     }
     return ESP_OK;
 }
+static bool sleep_held[64];
+static esp_err_t gpio_sleep_sel_dis(gpio_num_t pin) { assert(output[pin]); sleep_held[pin] = true; return ESP_OK; }
 '''
 
 DRIVER_TESTS = r'''
@@ -86,28 +98,28 @@ static void boot_open(void) {
     assert(relays_init() == ESP_OK);
     for (int i = 0; i < RELAYS; i++) {
         int pin = RELAY_GPIO[i];
-        assert(output[pin] && level[pin] == !ACTIVE && closes[pin] == 0);
+        assert(output[pin] && level[pin] == !ACTIVE && closes[pin] == 0 && sleep_held[pin]);
         assert(!relay_get(i));
     }
     assert(RELAY_GPIO[0] == 32 && RELAY_GPIO[1] == 46);
 }
+/* A relay closes at most once every 500 ms after its last change; it opens at once. */
 static void rate_limit(void) {
     assert(relays_init() == ESP_OK);
-    now_us = 1000;
+    now_us = 1000000;
     assert(relay_set(0, true) == ESP_OK && level[32] == ACTIVE && relay_get(0));
     now_us += 100000;
-    assert(relay_set(0, false) == ESP_ERR_INVALID_STATE && level[32] == ACTIVE && relay_get(0));
-    assert(relay_set(1, true) == ESP_OK && level[46] == ACTIVE);   /* each relay has its own clock */
+    assert(relay_set(0, false) == ESP_OK && level[32] == !ACTIVE && !relay_get(0));   /* a mis-tap undone */
+    now_us += 100000;
+    assert(relay_set(0, true) == ESP_ERR_INVALID_STATE && level[32] == !ACTIVE && !relay_get(0));
     now_us += 399999;
-    assert(relay_set(0, false) == ESP_ERR_INVALID_STATE);
+    assert(relay_set(0, true) == ESP_ERR_INVALID_STATE);
     now_us += 1;
-    assert(relay_set(0, false) == ESP_OK && level[32] == !ACTIVE && !relay_get(0));
-    int sets = set_count[46];
-    assert(relay_set(1, true) == ESP_OK && set_count[46] == sets);   /* unchanged: no write */
-    now_us += 99999;
-    assert(relay_set(1, false) == ESP_ERR_INVALID_STATE);
-    now_us += 1;
-    assert(relay_set(1, false) == ESP_OK && level[46] == !ACTIVE);
+    assert(relay_set(0, true) == ESP_OK && level[32] == ACTIVE);
+    assert(relay_set(0, false) == ESP_OK && !relay_get(0));
+    int sets = set_count[32];
+    assert(relay_set(0, false) == ESP_OK && set_count[32] == sets);   /* unchanged: no write */
+    assert(closes[32] == 2);
     assert(!s_critical);
 }
 static void bad_channels(void) {
@@ -116,12 +128,32 @@ static void bad_channels(void) {
     assert(!relay_get(-1) && !relay_get(2));
     assert(closes[32] == 0 && closes[46] == 0);
 }
+/* CONFIG_MUSE_RELAYS_INTERLOCK: one relay closes only while the other is open, and 200 ms after it opened. */
+static void interlock(void) {
+    assert(relays_init() == ESP_OK);
+    now_us = 1000000;
+    assert(relay_set(0, true) == ESP_OK);
+#if CONFIG_MUSE_RELAYS_INTERLOCK
+    assert(relay_set(1, true) == ESP_ERR_NOT_ALLOWED && !relay_get(1) && closes[46] == 0);
+    assert(relay_set(1, false) == ESP_OK);   /* opening is never refused */
+    now_us += 600000;
+    assert(relay_set(0, false) == ESP_OK);
+    now_us += 199999;
+    assert(relay_set(1, true) == ESP_ERR_NOT_ALLOWED && closes[46] == 0);
+    now_us += 1;
+    assert(relay_set(1, true) == ESP_OK && relay_get(1));
+#else
+    assert(relay_set(1, true) == ESP_OK && relay_get(0) && relay_get(1));
+#endif
+    assert(!s_critical);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
     case 0: boot_open(); break;
     case 1: rate_limit(); break;
     case 2: bad_channels(); break;
+    case 3: interlock(); break;
     default: return 2;
     }
     return 0;
@@ -142,8 +174,27 @@ static const muse_board_t board = { 2, fake_set, fake_get };
 static const muse_board_t *muse_board = &board;
 typedef enum {
     ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST_SW, ESP_RST_PANIC, ESP_RST_INT_WDT,
-    ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT,
+    ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT, ESP_RST_SDIO, ESP_RST_USB,
+    ESP_RST_JTAG, ESP_RST_EFUSE, ESP_RST_PWR_GLITCH, ESP_RST_CPU_LOCKUP,
 } esp_reset_reason_t;
+typedef struct lv_timer_t lv_timer_t;
+typedef void (*lv_timer_cb_t)(lv_timer_t *t);
+struct lv_timer_t { lv_timer_cb_t cb; uint32_t period; int repeat; bool live; };
+static lv_timer_t timer;
+static lv_timer_t *lv_timer_create(lv_timer_cb_t cb, uint32_t period, void *user_data) {
+    (void)user_data;
+    assert(!timer.live);
+    timer = (lv_timer_t){ cb, period, -1, true };
+    return &timer;
+}
+static void lv_timer_set_repeat_count(lv_timer_t *t, int32_t n) { t->repeat = n; }
+static void lv_timer_delete(lv_timer_t *t) { assert(t->live); t->live = false; }
+/* LVGL runs a one-shot timer once, then deletes it. */
+static void timer_fires(void) {
+    assert(timer.live && timer.repeat == 1);
+    timer.live = false;
+    timer.cb(&timer);
+}
 static esp_reset_reason_t reason = ESP_RST_POWERON;
 static esp_reset_reason_t esp_reset_reason(void) { return reason; }
 typedef int nvs_handle_t;
@@ -169,19 +220,22 @@ RESTORE_TESTS = r'''
 static void off_by_default(void) {
     nvs_on = 3;
     muse_relays_init();
-    assert(!muse_relays_restore() && relay_sets == 0 && writes == 0);
-    assert(muse_relays_set(0, true) == ESP_OK && relay[0] && writes == 0);   /* not saved while off */
+    assert(!muse_relays_restore() && relay_sets == 0 && writes == 0 && !timer.live);
+    assert(muse_relays_set(0, true, "test") == ESP_OK && relay[0] && writes == 0);   /* not saved while off */
 }
+/* Power-on (or the reset pin): the saved relays close 5 s later. */
 static void power_on_restores(void) {
     nvs_restore = 1; nvs_on = 2;
     muse_relays_init();
-    assert(muse_relays_restore() && !relay[0] && relay[1] && relay_sets == 1);
+    assert(muse_relays_restore() && relay_sets == 0 && timer.live && timer.period == 5000);
+    timer_fires();
+    assert(!relay[0] && relay[1] && relay_sets == 1);
 }
 static void crash_stays_open(int why) {
     reason = (esp_reset_reason_t)why;
     nvs_restore = 1; nvs_on = 3;
     muse_relays_init();
-    assert(relay_sets == 0 && !relay[0] && !relay[1]);
+    assert(relay_sets == 0 && !relay[0] && !relay[1] && !timer.live);
     assert(nvs_on == 0);   /* a later power loss doesn't bring back the old state */
 }
 static void saves_while_on(void) {
@@ -189,32 +243,30 @@ static void saves_while_on(void) {
     relay[0] = true;
     muse_relays_set_restore(true);
     assert(nvs_restore == 1 && nvs_on == 1);
-    assert(muse_relays_set(1, true) == ESP_OK && nvs_on == 3);
+    assert(muse_relays_set(1, true, "test") == ESP_OK && nvs_on == 3);
     muse_relays_set_restore(false);
     assert(nvs_restore == 0);
     int w = writes;
-    assert(muse_relays_set(1, false) == ESP_OK && writes == w && nvs_on == 3);
+    assert(muse_relays_set(1, false, "test") == ESP_OK && writes == w && nvs_on == 3);
 }
-/* CONFIG_MUSE_RELAYS_INTERLOCK: one relay closes only while the other is open. */
-static void interlock(void) {
-    muse_relays_init();
-    assert(muse_relays_set(0, true) == ESP_OK && relay[0]);
-#if CONFIG_MUSE_RELAYS_INTERLOCK
-    assert(muse_relays_set(1, true) == ESP_ERR_NOT_ALLOWED && !relay[1] && relay_sets == 1);
-    assert(muse_relays_set(1, false) == ESP_OK);   /* opening is never refused */
-    assert(muse_relays_set(0, false) == ESP_OK && muse_relays_set(1, true) == ESP_OK && relay[1]);
-#else
-    assert(muse_relays_set(1, true) == ESP_OK && relay[1]);
-#endif
-}
-static void interlock_restore(void) {
+/* A person switching a relay, or turning restore off, before the restore runs cancels it. */
+static void restore_cancelled(int how) {
     nvs_restore = 1; nvs_on = 3;
     muse_relays_init();
-#if CONFIG_MUSE_RELAYS_INTERLOCK
-    assert(relay[0] && !relay[1] && relay_sets == 1);
-#else
-    assert(relay[0] && relay[1] && relay_sets == 2);
-#endif
+    assert(timer.live);
+    if (how) {
+        muse_relays_set_restore(false);
+        assert(relay_sets == 0);
+    } else {
+        assert(muse_relays_set(1, true, "test") == ESP_OK && relay_sets == 1);
+        assert(nvs_on == 2);
+    }
+    assert(!timer.live && !relay[0]);
+}
+static void nothing_to_restore(void) {
+    nvs_restore = 1; nvs_on = 0;
+    muse_relays_init();
+    assert(!timer.live && relay_sets == 0);
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -223,8 +275,9 @@ int main(int argc, char **argv) {
     case 0: off_by_default(); break;
     case 1: power_on_restores(); break;
     case 2: saves_while_on(); break;
-    case 3: interlock(); break;
-    case 4: interlock_restore(); break;
+    case 3: restore_cancelled(0); break;
+    case 4: restore_cancelled(1); break;
+    case 5: nothing_to_restore(); break;
     default:
         if (t >= 100) { crash_stays_open(t - 100); break; }
         return 2;
@@ -261,10 +314,11 @@ class P4_86Relays(unittest.TestCase):
         driver = DRIVER_FAKES + relay_block(board) + DRIVER_TESTS
         cls.drivers = {level: build(cls.tmp.name, f"relays_{level}", driver, f"-DACTIVE={level}")
                        for level in (0, 1)}
+        cls.interlocked = build(cls.tmp.name, "relays_interlocked", driver, "-DACTIVE=1",
+                                "-DCONFIG_MUSE_RELAYS_INTERLOCK=1")
         restore = (RESTORE_FAKES + without_includes((MUSE / "muse_relays.h").read_text())
                    + without_includes((MUSE / "muse_relays.c").read_text()) + RESTORE_TESTS)
         cls.restore = build(cls.tmp.name, "restore", restore)
-        cls.interlocked = build(cls.tmp.name, "interlocked", restore, "-DCONFIG_MUSE_RELAYS_INTERLOCK=1")
 
     @classmethod
     def tearDownClass(cls):
@@ -278,30 +332,38 @@ class P4_86Relays(unittest.TestCase):
     def test_relays_are_open_before_their_pins_drive(self):
         self.run_driver(0)
 
-    def test_each_relay_changes_at_most_every_500_ms(self):
+    def test_each_relay_closes_at_most_every_500_ms_and_opens_at_once(self):
         self.run_driver(1)
 
     def test_bad_channels_are_refused(self):
         self.run_driver(2)
 
+    def test_interlock_keeps_one_relay_open_with_a_dead_time(self):
+        for binary in (self.drivers[1], self.interlocked):
+            with self.subTest(binary=binary.name):
+                subprocess.run([str(binary), "3"], check=True)
+
     def test_restore_is_off_by_default(self):
         subprocess.run([str(self.restore), "0"], check=True)
 
-    def test_power_on_restores_saved_relays(self):
+    def test_power_on_restores_saved_relays_after_a_delay(self):
         subprocess.run([str(self.restore), "1"], check=True)
 
     def test_states_are_saved_only_while_restore_is_on(self):
         subprocess.run([str(self.restore), "2"], check=True)
 
-    def test_interlock_keeps_one_relay_open(self):
-        for binary in (self.restore, self.interlocked):
-            for case in (3, 4):
-                with self.subTest(binary=binary.name, case=case):
-                    subprocess.run([str(binary), str(case)], check=True)
+    def test_switching_a_relay_or_turning_restore_off_cancels_a_pending_restore(self):
+        for case in (3, 4):
+            with self.subTest(case=case):
+                subprocess.run([str(self.restore), str(case)], check=True)
 
-    def test_no_restore_after_crash_watchdog_brownout_or_restart(self):
-        # esp_reset_reason_t values in the fake: SW, PANIC, INT_WDT, TASK_WDT, WDT, BROWNOUT, EXT.
-        for why in (3, 4, 5, 6, 7, 9, 2):
+    def test_no_restore_timer_with_nothing_to_restore(self):
+        subprocess.run([str(self.restore), "5"], check=True)
+
+    def test_no_restore_after_crash_watchdog_brownout_glitch_or_restart(self):
+        # esp_reset_reason_t values in the fake: EXT, SW, PANIC, INT_WDT, TASK_WDT, WDT, DEEPSLEEP, BROWNOUT,
+        # PWR_GLITCH, CPU_LOCKUP.
+        for why in (2, 3, 4, 5, 6, 7, 8, 9, 14, 15):
             with self.subTest(reason=why):
                 subprocess.run([str(self.restore), str(100 + why)], check=True)
 

@@ -1136,13 +1136,14 @@ static void on_relay_sw(lv_event_t *e)
         if (sw != s_relay_sw[i]) {
             continue;
         }
-        esp_err_t err = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED));
+        esp_err_t err = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED), "settings");
         if (err != ESP_OK) {
             lv_obj_set_state(sw, LV_STATE_CHECKED, muse_board->relay_get(i));
         }
         set_text(s_relay_status, err == ESP_OK ? ""
-                 : err == ESP_ERR_NOT_ALLOWED ? "Open the other relay first."
-                 : "Too quick: wait half a second between switches.");
+                 : err == ESP_ERR_NOT_ALLOWED ? "Open the other relay first, then wait a moment."
+                 : err == ESP_ERR_INVALID_STATE ? "Too quick: wait half a second before closing it again."
+                 : "Couldn't switch the relay.");
     }
 }
 
@@ -1162,8 +1163,9 @@ static void build_relays_page(lv_obj_t *tile)
     }
     s_relay_status = note(list, "");
     s_relay_restore_sw = switch_row(list, "Restore after power loss", muse_relays_restore(), on_relay_restore_sw);
-    note(list, "Relays start open. With restore on, they're set back as they were when power returns, but never "
-               "after a crash or a restart. Mains wiring must be installed by a qualified electrician.");
+    note(list, "Relays start open. With restore on, they're set back as they were 5 s after power returns, or "
+               "after a RESET press or a reflash, but never after a crash or a restart. Turn it off before working "
+               "on anything wired to them. Mains wiring must be installed by a qualified electrician.");
 }
 
 static void tick_relays(void)
@@ -1302,7 +1304,8 @@ static void build_power_page(lv_obj_t *tile)
     s_power = page(tile, "POWER", true, &list);
     if (muse_board->relay_count) {
         /* Its power_off only darkens the screen: the relays have to hold. */
-        note(list, "Turn the screen off? Muse and the relays stay on.");
+        note(list, "Turn the screen off? Muse stays on and the relays keep their state: open them first to turn "
+                   "their loads off.");
         button(list, LV_SYMBOL_POWER "  Screen off", COLOR_DANGER, on_power_off, NULL);
         button(list, "Cancel", COLOR_TEXT, on_back, NULL);
         note(list, "Tap the screen to turn it back on.");
@@ -1345,7 +1348,7 @@ static void build_home(lv_obj_t *tile)
     row(list, LV_SYMBOL_VOLUME_MAX, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
     row(list, LV_SYMBOL_EYE_CLOSE, "Sleep", &s_home_sleep, on_nav, (void *)&SLEEP);
     row(list, LV_SYMBOL_BATTERY_FULL, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
-    row(list, LV_SYMBOL_POWER, "Power off", NULL, on_nav, (void *)&POWER);
+    row(list, LV_SYMBOL_POWER, muse_board->relay_count ? "Screen off" : "Power off", NULL, on_nav, (void *)&POWER);
     s_about = note(list, "");
 }
 

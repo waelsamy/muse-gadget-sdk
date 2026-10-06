@@ -76,12 +76,12 @@ void muse_app_run(const muse_board_t *board)
     muse_state_set_caption("WAKING UP...");
     ESP_ERROR_CHECK(muse_ui_start());
 #if CONFIG_MUSE_RELAYS
+    muse_board->display_lock(-1);
     muse_relays_init();
 #if CONFIG_MUSE_HOME_PANEL
-    muse_board->display_lock(-1);
     muse_home_relays_init();
-    muse_board->display_unlock();
 #endif
+    muse_board->display_unlock();
 #endif
     ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 

@@ -64,7 +64,7 @@ static esp_err_t relay_request(const char *id, int on, int level, int setpoint_x
         ESP_LOGW(TAG, "relay %d: request from source %d refused, only a touch switches a relay", ch + 1, (int)src);
         return ESP_ERR_NOT_ALLOWED;
     }
-    esp_err_t err = on == MUSE_HOME_UNCHANGED ? ESP_OK : muse_relays_set(ch, on);
+    esp_err_t err = on == MUSE_HOME_UNCHANGED ? ESP_OK : muse_relays_set(ch, on, "home");
     report(ch);   /* the card shows the relay, refused or not */
     return err;
 }

@@ -294,7 +294,8 @@ static esp_err_t board_set(int ch, bool on) { (void)ch; (void)on; abort(); }   /
 static bool board_get(int ch) { return relay[ch]; }
 static muse_board_t board = { 2, board_set, board_get };
 const muse_board_t *muse_board = &board;
-esp_err_t muse_relays_set(int ch, bool on) {
+esp_err_t muse_relays_set(int ch, bool on, const char *who) {
+    assert(!strcmp(who, "home"));
     relay_sets++;
     if (refuse) return refuse;
     relay[ch] = on;

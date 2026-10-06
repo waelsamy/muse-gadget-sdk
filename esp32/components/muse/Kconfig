@@ -163,20 +163,24 @@ menu "Muse"
         default 1
         help
             The level on GPIO32 and GPIO46 that energises relay 1 and relay
-            2. Waveshare doesn't say; 1 is a guess to check with no load
-            connected (the relay's LED and click). Both relays are driven to
-            the other level before their pins become outputs, so they start
-            open.
+            2. Unconfirmed: Waveshare doesn't say, and the base board's
+            schematic hasn't been checked for the driver. 1 is a guess to
+            check with no load connected (the relay's LED and click). Both
+            relays are driven to the other level before their pins become
+            outputs, so they start open. If a relay's LED or click comes on
+            at power-up, the level is wrong and every control is inverted:
+            remove power at once, don't use the screen to turn it off.
 
     config MUSE_RELAYS_INTERLOCK
         bool "86 panel: never close both relays at once"
         depends on MUSE_RELAYS
         default n
         help
-            Refuse to close one relay while the other is closed, from the
-            Relays page, a Home card or a restore after power loss, for
-            loads that mustn't run together (the two directions of a blind
-            motor, for example). Open the closed one first.
+            Refuse to close one relay while the other is closed, or within
+            200 ms of it opening, from the Relays page, a Home card or a
+            restore after power loss, for loads that mustn't run together
+            (the two directions of a blind motor, for example). The board
+            driver checks it as it switches. Open the closed one first.
 
     choice MUSE_P4_TEAR_MODE
         prompt "P4 panels: how the screen is buffered"

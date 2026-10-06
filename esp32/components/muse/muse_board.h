@@ -100,8 +100,10 @@ typedef struct {
     esp_err_t (*power_off)(void);
 
     /* Relays, numbered from 0; 0 and NULL on boards without. Every relay is
-     * open at boot. relay_set logs each change and refuses one within 500 ms
-     * of that relay's last (ESP_ERR_INVALID_STATE). */
+     * open at boot. relay_set logs each change and refuses to close a relay
+     * within 500 ms of its last change (ESP_ERR_INVALID_STATE), or while
+     * CONFIG_MUSE_RELAYS_INTERLOCK forbids it (ESP_ERR_NOT_ALLOWED); opening
+     * is never refused. Call it only through muse_relays_set(). */
     int relay_count;
     esp_err_t (*relay_set)(int ch, bool on);
     bool (*relay_get)(int ch);

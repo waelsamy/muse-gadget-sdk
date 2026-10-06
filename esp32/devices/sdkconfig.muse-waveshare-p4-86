@@ -14,9 +14,10 @@
 
 # Waveshare ESP32-P4-86-Panel-ETH-2RO: the 4B's ESP32-P4NRW32 board (32 MB
 # octal PSRAM, 32 MB flash, 4 inch 720x720 touch LCD, CH343P console UART)
-# on an 86 wall-box base with two relays, RS485, Ethernet and a 6-30 V DC
-# input. Load last, after sdkconfig.muse. Radio, cache and memory settings
-# are the 4B's (devices/sdkconfig.muse-waveshare-p4-4b).
+# on an 86 wall-box base with two relays, RS485, Ethernet and a DC input
+# (6-30 V per Waveshare; its input TVS is rated 26 V, so bench at 12-24 V).
+# Load last, after sdkconfig.muse. Radio, cache and memory settings are the
+# 4B's (devices/sdkconfig.muse-waveshare-p4-4b).
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
@@ -37,8 +38,20 @@ CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
 CONFIG_MUSE_VECTOR_AVATAR=y
 # Its BOOT button is out of reach in the wall box: talk on the screen.
 CONFIG_MUSE_TOUCH_TALK=y
-# Unconfirmed: check with no load connected before wiring anything to the relays.
+# Unconfirmed: check with no load connected before wiring anything to the
+# relays. If a relay's LED or click comes on at power-up, remove power at once;
+# don't use the screen to turn it off.
 CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1
+# A task watchdog on the LVGL task only (board_waveshare_p4_4b.c feeds it):
+# a UI hung for 10 s panics and restarts, which opens the relays and skips a
+# restore. The idle tasks aren't watched, so PSRAM cache stalls can't trip
+# it (sdkconfig.defaults).
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 
 CONFIG_ESP_HOSTED=y
 CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
