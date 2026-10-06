@@ -65,6 +65,8 @@ static const char *TAG = "muse_ui";
 #define SPEAKER_PX 64
 #define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
 #define SPEAKER_HOLD_MS 400     /* LVGL's long press */
+#define TALK_PX 88              /* the on-screen talk button */
+#define TALK_MIC_PX 40
 
 #define COLOR_DIM 0x8b84a8
 #define COLOR_CAPTION 0xd8d2ff
@@ -106,6 +108,7 @@ static lv_obj_t *s_pair_title;
 static lv_obj_t *s_pair_hint;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_mic_icon;
+static lv_obj_t *s_mic_hint;    /* the mic icon, or the talk button it sits in */
 static lv_obj_t *s_ring;
 static lv_obj_t *s_bar;     /* compact layout's stand-in for the ring */
 static lv_obj_t *s_state_lbl;
@@ -424,12 +427,59 @@ static void set_mic_color(uint32_t color)
     }
 }
 
+#if CONFIG_MUSE_TOUCH_TALK
+static unsigned s_touch_talk;   /* MUSE_BTN_TALK_* edges, for the input task */
+
+static void on_talk_event(lv_event_t *e)
+{
+    unsigned edge = lv_event_get_code(e) == LV_EVENT_PRESSED ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    __atomic_fetch_or(&s_touch_talk, edge, __ATOMIC_RELAXED);
+}
+
+unsigned muse_ui_touch_talk_edges(void)
+{
+    return __atomic_exchange_n(&s_touch_talk, 0, __ATOMIC_RELAXED);
+}
+
+/* Held to talk, like the talk button. It keeps the press while the finger
+ * drifts and doesn't hand a drag on to the tiles, so a turn isn't cut short. */
+static lv_obj_t *make_talk_button(lv_obj_t *parent)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, TALK_PX, TALK_PX);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLOR_METER_OFF), 0);
+    lv_obj_set_scrollable(b, false);
+    lv_obj_set_scroll_chain(b, false);
+    lv_obj_set_ext_click_area(b, 12);
+    lv_obj_add_event_cb(b, on_talk_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, on_talk_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(b, on_talk_event, LV_EVENT_PRESS_LOST, NULL);
+
+    s_mic_icon = make_mic(b, TALK_MIC_PX);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s_mic_icon); i++) {
+        lv_obj_set_clickable(lv_obj_get_child(s_mic_icon, i), false);   /* the press is the button's */
+    }
+    lv_obj_center(s_mic_icon);
+    return b;
+}
+#endif
+
 /* Icons beside the physical buttons, in place of an instruction caption. */
 static void build_button_icons(lv_obj_t *face)
 {
     const muse_button_hint_t *t = &muse_board->talk_hint, *a = &muse_board->aux_hint;
-    s_mic_icon = make_mic(face, s_tall ? 24 : s_small ? 12 : 26);
-    lv_obj_align(s_mic_icon, t->align, t->x, t->y);
+#if CONFIG_MUSE_TOUCH_TALK
+    if (muse_board->touch) {
+        s_mic_hint = make_talk_button(face);
+    }
+#endif
+    if (!s_mic_hint) {
+        s_mic_hint = s_mic_icon = make_mic(face, s_tall ? 24 : s_small ? 12 : 26);
+    }
+    lv_obj_align(s_mic_hint, t->align, t->x, t->y);
     set_mic_color(COLOR_DIM);
 
     /* Without touch the aux button opens the menu rather than sleeping. A board
@@ -674,7 +724,7 @@ static void add_hides(answer_layout_t *l, int n)
         .x1 = s_w / 2 - l->w / 2, .y1 = s_h / 2 + l->top,
         .x2 = s_w / 2 + l->w / 2 - 1, .y2 = s_h / 2 + l->top + l->h - 1,
     };
-    lv_obj_t *const hints[] = { s_mic_icon, s_aux_icon };
+    lv_obj_t *const hints[] = { s_mic_hint, s_aux_icon };
     for (size_t i = 0; i < 2; i++) {
         if (!hints[i]) {
             continue;   /* no aux icon on this board */
@@ -1292,8 +1342,12 @@ static void update_chrome(float now)
     }
     /* Unpaired, a press only says "SET UP MUSE FIRST", so the mic goes too.
      * While a reply's layout is up it decides; that's only ever paired. */
-    if (s_answer < 0 && paired == lv_obj_is_hidden(s_mic_icon)) {
-        lv_obj_set_hidden(s_mic_icon, !paired);
+    bool mic = paired;
+#if CONFIG_MUSE_TOUCH_TALK
+    mic = mic || confirm;   /* the talk button confirms the Muse app's pairing */
+#endif
+    if (s_answer < 0 && mic == lv_obj_is_hidden(s_mic_hint)) {
+        lv_obj_set_hidden(s_mic_hint, !mic);
     }
 }
 

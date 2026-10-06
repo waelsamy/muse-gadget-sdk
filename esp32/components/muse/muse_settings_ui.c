@@ -32,6 +32,9 @@
 #include "muse_input.h"
 #include "muse_keypad.h"
 #include "muse_link.h"
+#if CONFIG_MUSE_RELAYS
+#include "muse_relays.h"
+#endif
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_text.h"
@@ -61,6 +64,9 @@ static int s_text_scale = 466;
 static lv_obj_t *s_tile;
 static lv_obj_t *s_current;
 static lv_obj_t *s_home, *s_wifi, *s_hatch, *s_ble, *s_sound, *s_sleep, *s_battery, *s_power, *s_text;
+#if CONFIG_MUSE_RELAYS
+static lv_obj_t *s_relays;
+#endif
 
 /*
  * Only home is kept. A sub-page is built when it opens and deleted on the way
@@ -102,6 +108,11 @@ static const int SLEEP_CHOICES[] = { 0, 30, 60, 120, 300, 600 };
 static const char *const SLEEP_NAMES[] = { "Never", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes" };
 #define SLEEP_COUNT (int)(sizeof(SLEEP_CHOICES) / sizeof(SLEEP_CHOICES[0]))
 static lv_obj_t *s_sleep_checks[SLEEP_COUNT];
+
+#if CONFIG_MUSE_RELAYS
+/* Relays page. */
+static lv_obj_t *s_home_relays, *s_relay_sw[MUSE_RELAYS_MAX], *s_relay_restore_sw, *s_relay_status;
+#endif
 
 /* Battery page. */
 static lv_obj_t *s_batt_status, *s_batt_level, *s_batt_drain, *s_batt_full, *s_batt_off, *s_batt_slept, *s_batt_wakes,
@@ -359,7 +370,11 @@ static lv_obj_t *info_row(lv_obj_t *list, const char *text)
 
 static void drop(lv_obj_t *p)
 {
-    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text };
+    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
+#if CONFIG_MUSE_RELAYS
+                                 &s_relays,
+#endif
+    };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
         if (*pages[i] == p) {
             *pages[i] = NULL;
@@ -1106,6 +1121,64 @@ static void tick_sleep(void)
     }
 }
 
+/* ---------- Relays ---------- */
+
+#if CONFIG_MUSE_RELAYS
+static int relays_shown(void)
+{
+    return muse_board->relay_count < MUSE_RELAYS_MAX ? muse_board->relay_count : MUSE_RELAYS_MAX;
+}
+
+static void on_relay_sw(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    for (int i = 0; i < relays_shown(); i++) {
+        if (sw != s_relay_sw[i]) {
+            continue;
+        }
+        bool ok = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED)) == ESP_OK;
+        if (!ok) {
+            lv_obj_set_state(sw, LV_STATE_CHECKED, muse_board->relay_get(i));
+        }
+        set_text(s_relay_status, ok ? "" : "Too quick: wait half a second between switches.");
+    }
+}
+
+static void on_relay_restore_sw(lv_event_t *e)
+{
+    muse_relays_set_restore(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
+static void build_relays_page(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    s_relays = page(tile, "RELAYS", true, &list);
+    for (int i = 0; i < relays_shown(); i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "Relay %d", i + 1);
+        s_relay_sw[i] = switch_row(list, name, muse_board->relay_get(i), on_relay_sw);
+    }
+    s_relay_status = note(list, "");
+    s_relay_restore_sw = switch_row(list, "Restore after power loss", muse_relays_restore(), on_relay_restore_sw);
+    note(list, "Relays start open. With restore on, they're set back as they were when power returns, but never "
+               "after a crash or a restart. Mains wiring must be installed by a qualified electrician.");
+}
+
+static void tick_relays(void)
+{
+    for (int i = 0; i < relays_shown(); i++) {
+        bool on = muse_board->relay_get(i);
+        if (on != lv_obj_has_state(s_relay_sw[i], LV_STATE_CHECKED)) {
+            lv_obj_set_state(s_relay_sw[i], LV_STATE_CHECKED, on);
+        }
+    }
+    bool restore = muse_relays_restore();
+    if (restore != lv_obj_has_state(s_relay_restore_sw, LV_STATE_CHECKED)) {
+        lv_obj_set_state(s_relay_restore_sw, LV_STATE_CHECKED, restore);
+    }
+}
+#endif
+
 /* ---------- Battery ---------- */
 
 static void on_battery_reset(lv_event_t *e)
@@ -1225,6 +1298,14 @@ static void build_power_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_power = page(tile, "POWER", true, &list);
+    if (muse_board->relay_count) {
+        /* Its power_off only darkens the screen: the relays have to hold. */
+        note(list, "Turn the screen off? Muse and the relays stay on.");
+        button(list, LV_SYMBOL_POWER "  Screen off", COLOR_DANGER, on_power_off, NULL);
+        button(list, "Cancel", COLOR_TEXT, on_back, NULL);
+        note(list, "Tap the screen to turn it back on.");
+        return;
+    }
     note(list, "Power Muse off completely?");
     button(list, LV_SYMBOL_POWER "  Power off", COLOR_DANGER, on_power_off, NULL);
     button(list, "Cancel", COLOR_TEXT, on_back, NULL);
@@ -1243,11 +1324,19 @@ static const page_t SOUND = { &s_sound, build_sound_page };
 static const page_t SLEEP = { &s_sleep, build_sleep_page };
 static const page_t BATTERY = { &s_battery, build_battery_page };
 static const page_t POWER = { &s_power, build_power_page };
+#if CONFIG_MUSE_RELAYS
+static const page_t RELAYS = { &s_relays, build_relays_page };
+#endif
 
 static void build_home(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_home = page(tile, "SETTINGS", false, &list);
+#if CONFIG_MUSE_RELAYS
+    if (relays_shown()) {
+        row(list, LV_SYMBOL_CHARGE, "Relays", &s_home_relays, on_nav, (void *)&RELAYS);
+    }
+#endif
     row(list, LV_SYMBOL_WIFI, "Wi-Fi", &s_home_wifi, on_nav, (void *)&WIFI);
     row(list, LV_SYMBOL_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
     row(list, LV_SYMBOL_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
@@ -1288,6 +1377,20 @@ static void tick_home(void)
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
     set_text(s_home_battery, buf);
+
+#if CONFIG_MUSE_RELAYS
+    if (s_home_relays) {
+        int on = 0;
+        for (int i = 0; i < relays_shown(); i++) {
+            on += muse_board->relay_get(i);
+        }
+        if (on) {
+            set_val(s_home_relays, "%d on", on);
+        } else {
+            set_text(s_home_relays, "All off");
+        }
+    }
+#endif
 
     snprintf(buf, sizeof(buf), "Muse %s  -  %s", esp_app_get_description()->version,
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "offline");
@@ -1331,6 +1434,10 @@ void muse_settings_ui_tick(bool visible)
         tick_sleep();
     } else if (s_current == s_battery) {
         tick_battery();
+#if CONFIG_MUSE_RELAYS
+    } else if (s_current == s_relays) {
+        tick_relays();
+#endif
     }
 }
 

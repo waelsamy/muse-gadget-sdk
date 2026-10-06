@@ -39,6 +39,10 @@ menu "Muse"
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720 touch LCD)"
             depends on IDF_TARGET_ESP32P4
 
+        config MUSE_BOARD_WAVESHARE_P4_86
+            bool "Waveshare ESP32-P4-86-Panel-ETH-2RO (720x720 touch LCD, two relays)"
+            depends on IDF_TARGET_ESP32P4
+
         config MUSE_BOARD_AIPI
             bool "AIPI Lite (ESP32-S3, two buttons, no touch)"
             depends on IDF_TARGET_ESP32S3
@@ -97,6 +101,7 @@ menu "Muse"
         default "waveshare_s3_175c" if MUSE_BOARD_WAVESHARE_S3_175C
         default "waveshare_s3_175" if MUSE_BOARD_WAVESHARE_S3_175
         default "waveshare_p4_4b" if MUSE_BOARD_WAVESHARE_P4_4B
+        default "waveshare_p4_86" if MUSE_BOARD_WAVESHARE_P4_86
         default "aipi" if MUSE_BOARD_AIPI
         default "espressif_box_3" if MUSE_BOARD_ESPRESSIF_BOX_3
         default "waveshare_c6_18" if MUSE_BOARD_WAVESHARE_C6_18
@@ -113,10 +118,12 @@ menu "Muse"
 
     # The Muse tools' serial port: the console UART behind the board's USB
     # bridge, where the chip's own USB Serial/JTAG isn't wired to a connector
-    # (the Watcher's USB-C goes to a CH342) or the chip has none.
+    # (the Watcher's USB-C goes to a CH342, the P4 panels' to a CH343P) or the
+    # chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_P4_4B || MUSE_BOARD_WAVESHARE_P4_86
+        default y if !SOC_USB_SERIAL_JTAG_SUPPORTED
 
     # A board overlay can raise this for a quiet speaker.
     config MUSE_DEFAULT_VOLUME
@@ -133,6 +140,52 @@ menu "Muse"
             double-click camera preview. Camera buffers and tasks consume
             memory and preview decoding shares CPU time with voice and Link.
             Leave disabled to build without camera support.
+
+    config MUSE_TOUCH_TALK
+        bool "On-screen talk button"
+        depends on MUSE_ENABLED
+        default y if MUSE_BOARD_WAVESHARE_P4_86
+        default n
+        help
+            The mic icon on the face becomes a push-to-talk button: hold it to
+            talk, as you would the talk button. For touch boards whose own
+            button is out of reach, like the 86 panel in its wall box. It also
+            confirms a Muse app pairing. Does nothing without a touch screen.
+
+    config MUSE_RELAYS
+        bool
+        default y if MUSE_BOARD_WAVESHARE_P4_86
+
+    config MUSE_P4_86_RELAY_ACTIVE_LEVEL
+        int "86 panel: GPIO level that closes a relay"
+        depends on MUSE_BOARD_WAVESHARE_P4_86
+        range 0 1
+        default 1
+        help
+            The level on GPIO32 and GPIO46 that energises relay 1 and relay
+            2. Waveshare doesn't say; 1 is a guess to check with no load
+            connected (the relay's LED and click). Both relays are driven to
+            the other level before their pins become outputs, so they start
+            open.
+
+    config MUSE_P4_86_ETHERNET
+        bool "86 panel: Ethernet (reserved, no driver yet)"
+        depends on MUSE_BOARD_WAVESHARE_P4_86
+        default n
+        help
+            Reserved for a driver for the panel's IP101GRI Ethernet PHY. There
+            is none yet, and Muse leaves the RMII pins alone either way. On,
+            the BOOT button is no longer read, since GPIO35 is also the PHY's
+            TXD1; talk with the on-screen button instead.
+
+    config MUSE_P4_86_RS485
+        bool "86 panel: RS485 (reserved, no driver yet)"
+        depends on MUSE_BOARD_WAVESHARE_P4_86
+        default n
+        help
+            Reserved for a driver for the panel's RS485 port on UART1 (TXD
+            GPIO47, RXD GPIO48). There is none yet: this changes nothing, and
+            Muse leaves both pins alone either way.
 
     config MUSE_CJK_FONT
         bool "Show Chinese and Japanese in captions"

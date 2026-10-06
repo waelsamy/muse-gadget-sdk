@@ -82,6 +82,7 @@ static void post(muse_ptt_t type, bool wake)
 }
 
 static bool update_power(void);
+static void set_asleep(bool asleep, const char *why);
 
 static void power_off(void)
 {
@@ -94,6 +95,13 @@ static void power_off(void)
     muse_state_set_caption("GOODBYE!");
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
     esp_err_t err = muse_board->power_off();
+    if (err == ESP_OK) {
+        /* The board stays on with its screen off: asleep, so a touch or a press wakes it. */
+        muse_state_set_mode(MUSE_MODE_IDLE);
+        muse_state_set_caption("%s", "");
+        set_asleep(true, "power off");
+        return;
+    }
     /* Only reached if the board couldn't power off. */
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGE(TAG, "power-off failed (%s)", esp_err_to_name(err));
@@ -399,6 +407,9 @@ static void input_task(void *arg)
 
     for (;;) {
         unsigned ev = muse_board->poll_buttons();
+#if CONFIG_MUSE_TOUCH_TALK
+        ev |= muse_ui_touch_talk_edges();
+#endif
         if (ev & (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)) {
             ESP_LOGI(TAG, "talk key:%s%s", ev & MUSE_BTN_TALK_PRESS ? " press" : "",
                      ev & MUSE_BTN_TALK_RELEASE ? " release" : "");

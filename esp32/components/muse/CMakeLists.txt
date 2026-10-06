@@ -49,6 +49,9 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
     endif()
     list(APPEND srcs "muse_chat_text.c")
+    if(CONFIG_MUSE_RELAYS)
+        list(APPEND srcs "muse_relays.c")
+    endif()
     if(CONFIG_MUSE_CJK_FONT)
         list(APPEND srcs "fonts/muse_font_cjk_16.c")   # captions' CJK fallback
     endif()
@@ -72,7 +75,8 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C OR CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
         # One driver: the 1.75 differs only in pins (its BSP's) and its PWR key.
         list(APPEND srcs "boards/board_waveshare_s3_175c.c" "boards/muse_lcd_bands.c")
-    elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B)
+    elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B OR CONFIG_MUSE_BOARD_WAVESHARE_P4_86)
+        # One driver: the 86 panel is the 4B's board in a wall box, plus relays.
         list(APPEND srcs "boards/board_waveshare_p4_4b.c")
     elseif(CONFIG_MUSE_BOARD_AIPI)
         list(APPEND srcs "boards/board_aipi.c")

@@ -29,6 +29,9 @@ esp_err_t muse_ui_start(void);
 
 /* From any task: the screen has gone dark for sleep (and not yet woken). */
 bool muse_ui_dark(void);
+/* From the input task, with CONFIG_MUSE_TOUCH_TALK: the on-screen talk
+ * button's MUSE_BTN_TALK_* edges since the last call. */
+unsigned muse_ui_touch_talk_edges(void);
 
 /* The functions below run in the LVGL task (or with the display lock held). */
 

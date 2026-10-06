@@ -95,8 +95,16 @@ typedef struct {
      * buttons needn't be polled. NULL: polled. */
     void (*wait_buttons)(int timeout_ms);
     esp_err_t (*read_power)(muse_power_t *out);
-    /* Turns the board off; returns only on failure. */
+    /* Turns the board off; returns only on failure. A board that has to stay
+     * on (its relays hold) turns the screen off and returns ESP_OK instead. */
     esp_err_t (*power_off)(void);
+
+    /* Relays, numbered from 0; 0 and NULL on boards without. Every relay is
+     * open at boot. relay_set logs each change and refuses one within 500 ms
+     * of that relay's last (ESP_ERR_INVALID_STATE). */
+    int relay_count;
+    esp_err_t (*relay_set)(int ch, bool on);
+    bool (*relay_get)(int ch);
 } muse_board_t;
 
 /* The running board, set by muse_app_run(). */

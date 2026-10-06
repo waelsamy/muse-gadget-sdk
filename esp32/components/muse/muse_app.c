@@ -26,6 +26,9 @@
 #include "muse_ble.h"
 #include "muse_chat.h"
 #include "muse_input.h"
+#if CONFIG_MUSE_RELAYS
+#include "muse_relays.h"
+#endif
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
@@ -71,6 +74,9 @@ void muse_app_run(const muse_board_t *board)
     muse_battery_init();
     muse_state_set_caption("WAKING UP...");
     ESP_ERROR_CHECK(muse_ui_start());
+#if CONFIG_MUSE_RELAYS
+    muse_relays_init();
+#endif
     ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
     QueueHandle_t q = xQueueCreate(16, sizeof(muse_input_event_t));

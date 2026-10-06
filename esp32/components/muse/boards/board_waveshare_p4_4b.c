@@ -32,6 +32,16 @@
  * active low; confirm on hardware. The BSP leaves the GT911's reset
  * (GPIO23) unconnected and never resets it; the vendor example runs that
  * way.
+ *
+ * CONFIG_MUSE_BOARD_WAVESHARE_P4_86 builds the ESP32-P4-86-Panel-ETH-2RO
+ * from this file: the 4B's board (same panel, codecs, C6 and pins, per its
+ * wiki's GPIO and I2S tables) on a wall-box base with a 6-30 V DC input, two
+ * relays on GPIO32 and GPIO46, RS485 on UART1 (GPIO47/48) and an IP101GRI
+ * Ethernet PHY over RMII (GPIO28-31, 34, 35, 49-52). Muse drives only the
+ * relays; the RS485 and Ethernet pins are left alone. The wiki doesn't give
+ * the relays' active level (CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL). GPIO47/48,
+ * and it seems GPIO46, are powered from LDO VO4, which the BSP sets to 3.3 V
+ * when it starts the display.
  */
 #include "bsp/display.h"
 #include "bsp/esp-bsp.h"
@@ -43,6 +53,7 @@
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -54,15 +65,86 @@ static const char *TAG = "board";
 #define BOOT_GPIO GPIO_NUM_35     /* active low; verify against the PHY tap on hardware */
 #define AMP_EN_GPIO GPIO_NUM_53   /* NS4150B enable, high */
 
+/* The 86 panel's Ethernet PHY takes GPIO35 as its TXD1. */
+#define HAS_BOOT !(CONFIG_MUSE_BOARD_WAVESHARE_P4_86 && CONFIG_MUSE_P4_86_ETHERNET)
+
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
+#if HAS_BOOT
 static muse_gpio_button_t s_boot;
+#endif
+
+#if CONFIG_MUSE_BOARD_WAVESHARE_P4_86
+#define RELAY_ON CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL
+#define RELAY_MIN_US (500 * 1000)   /* between two changes of one relay */
+#define RELAYS 2
+
+static const gpio_num_t RELAY_GPIO[RELAYS] = { GPIO_NUM_32, GPIO_NUM_46 };
+static bool s_relay_on[RELAYS];
+static int64_t s_relay_at[RELAYS] = { -RELAY_MIN_US, -RELAY_MIN_US };
+static portMUX_TYPE s_relay_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* Open before anything else: the level is set while the pin is still an
+ * input, so it never drives a relay closed on its way to being an output.
+ * No pulls; before this runs, the base board's own bias holds them. */
+static esp_err_t relays_init(void)
+{
+    for (int i = 0; i < RELAYS; i++) {
+        ESP_RETURN_ON_ERROR(gpio_set_level(RELAY_GPIO[i], !RELAY_ON), TAG, "relay level");
+        const gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << RELAY_GPIO[i],
+            .mode = GPIO_MODE_OUTPUT,
+        };
+        ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "relay pin");
+    }
+    ESP_LOGI(TAG, "relays open (GPIO%d, GPIO%d; closed = %s)", RELAY_GPIO[0], RELAY_GPIO[1], RELAY_ON ? "high" : "low");
+    return ESP_OK;
+}
+
+static esp_err_t relay_set(int ch, bool on)
+{
+    if (ch < 0 || ch >= RELAYS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    int64_t now = esp_timer_get_time();
+    bool changed = false, refused = false;
+    portENTER_CRITICAL(&s_relay_lock);
+    if (on != s_relay_on[ch]) {
+        refused = now - s_relay_at[ch] < RELAY_MIN_US;
+        if (!refused) {
+            gpio_set_level(RELAY_GPIO[ch], on ? RELAY_ON : !RELAY_ON);
+            s_relay_on[ch] = on;
+            s_relay_at[ch] = now;
+            changed = true;
+        }
+    }
+    portEXIT_CRITICAL(&s_relay_lock);
+    if (refused) {
+        ESP_LOGW(TAG, "relay %d: %s refused, changed under 500 ms ago", ch + 1, on ? "close" : "open");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (changed) {
+        ESP_LOGI(TAG, "relay %d %s", ch + 1, on ? "closed" : "open");
+    }
+    return ESP_OK;
+}
+
+static bool relay_get(int ch)
+{
+    return ch >= 0 && ch < RELAYS && s_relay_on[ch];
+}
+#endif
 
 static esp_err_t init(void)
 {
+#if CONFIG_MUSE_BOARD_WAVESHARE_P4_86
+    ESP_RETURN_ON_ERROR(relays_init(), TAG, "relays");
+#endif
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c init");
+#if HAS_BOOT
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, BOOT_GPIO), TAG, "boot button");
+#endif
     ESP_RETURN_ON_ERROR(gpio_reset_pin(AMP_EN_GPIO), TAG, "amp enable pin");
     ESP_RETURN_ON_ERROR(gpio_set_direction(AMP_EN_GPIO, GPIO_MODE_OUTPUT), TAG, "amp enable pin");
     ESP_RETURN_ON_ERROR(gpio_set_level(AMP_EN_GPIO, 1), TAG, "amp enable");
@@ -142,14 +224,32 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
  * touch menu. */
 static unsigned poll_buttons(void)
 {
+#if HAS_BOOT
     return muse_gpio_button_poll(&s_boot);
+#else
+    return 0;
+#endif
 }
 
 static void wait_buttons(int timeout_ms)
 {
+#if HAS_BOOT
     muse_gpio_buttons_wait((muse_gpio_button_t *const[]){ &s_boot }, 1, timeout_ms);
+#else
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeout_ms));
+#endif
 }
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_P4_86
+/* No deep sleep: it would let go of the relays, and BOOT, which would wake
+ * it, is out of reach in the wall box. Just the screen; Muse sleeps, and a
+ * touch wakes it. */
+static esp_err_t power_off(void)
+{
+    set_brightness(0);
+    return ESP_OK;
+}
+#else
 /* No power latch to open: darken the panel and deep-sleep until BOOT or
  * RESET wakes the chip. The P4 has no ext0, so BOOT wakes through ext1. */
 static esp_err_t power_off(void)
@@ -158,21 +258,36 @@ static esp_err_t power_off(void)
     if (s_panel) {
         esp_lcd_panel_disp_on_off(s_panel, false);
     }
-    esp_sleep_enable_ext1_wakeup(1ULL << BOOT_GPIO, ESP_EXT1_WAKEUP_ALL_LOW);
+    esp_sleep_enable_ext1_wakeup(1ULL << BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
     esp_deep_sleep_start();
     return ESP_FAIL;
 }
+#endif
 
 static const muse_board_t s_board = {
+#if CONFIG_MUSE_BOARD_WAVESHARE_P4_86
+    .name = "Waveshare ESP32-P4-86-Panel-ETH-2RO",
+#if CONFIG_MUSE_TOUCH_TALK
+    .talk_button = "talk",
+    .talk_hint = { LV_ALIGN_BOTTOM_RIGHT, -24, -24 },   /* in the corner outside the ring, under a thumb */
+#else
+    .talk_button = "boot",
+    .talk_hint = { LV_ALIGN_BOTTOM_MID, 0, -24 },
+#endif
+    .relay_count = RELAYS,
+    .relay_set = relay_set,
+    .relay_get = relay_get,
+#else
     .name = "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B",
+    .talk_button = "boot",
+    .talk_hint = { LV_ALIGN_BOTTOM_MID, 0, -24 },
+#endif
     .width = BSP_LCD_H_RES,
     .height = BSP_LCD_V_RES,
     .round = false,
     .touch = true,
     .diagonal_in = 4.0f,
-    .talk_button = "boot",
     .aux_button = "boot",   /* captions only; poll_buttons never emits aux */
-    .talk_hint = { LV_ALIGN_BOTTOM_MID, 0, -24 },
     .frame_ms = 40,
     .init = init,
     .display_start = display_start,

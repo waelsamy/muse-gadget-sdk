@@ -1,0 +1,58 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Waveshare ESP32-P4-86-Panel-ETH-2RO: the 4B's ESP32-P4NRW32 board (32 MB
+# octal PSRAM, 32 MB flash, 4 inch 720x720 touch LCD, CH343P console UART)
+# on an 86 wall-box base with two relays, RS485, Ethernet and a 6-30 V DC
+# input. Load last, after sdkconfig.muse. Radio, cache and memory settings
+# are the 4B's (devices/sdkconfig.muse-waveshare-p4-4b).
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
+# 12 MB app slots. The first flash needs a full erase.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_p4.csv"
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# The 4B's BSP drives the same panel; it defaults to its 800x800 one.
+CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
+CONFIG_MUSE_VECTOR_AVATAR=y
+# Its BOOT button is out of reach in the wall box: talk on the screen.
+CONFIG_MUSE_TOUCH_TALK=y
+# Unconfirmed: check with no load connected before wiring anything to the relays.
+CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1
+
+CONFIG_ESP_HOSTED=y
+CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_DISABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_TRANSPORT_UART=n
+CONFIG_BT_NIMBLE_42_FEATURE_SUPPORT=y
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+
+CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# CONFIG_SPIRAM_IGNORE_NOTFOUND is not set
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
