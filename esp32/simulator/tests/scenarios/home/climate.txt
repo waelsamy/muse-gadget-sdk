@@ -1,0 +1,7 @@
+# The home pages: Climate, slid to from Home.
+page=home
+wifi=connected
+paired=true
+advance=1500
+page=climate
+advance=1500

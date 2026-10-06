@@ -151,8 +151,14 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
-/* The BSP builds the DSI panel; the LVGL adapter draws it with partial
- * buffers, since a 720x720 frame is a megabyte. */
+/* The BSP builds the DSI panel and its frame buffers; the LVGL adapter draws
+ * into two of them in place, or into three through small partial buffers
+ * (CONFIG_MUSE_P4_TEAR_MODE). */
+#if CONFIG_BSP_LCD_DPI_BUFFER_NUMS < 3 && CONFIG_MUSE_P4_TEAR_TRIPLE_PARTIAL
+#error "CONFIG_MUSE_P4_TEAR_TRIPLE_PARTIAL needs CONFIG_BSP_LCD_DPI_BUFFER_NUMS=3"
+#elif CONFIG_BSP_LCD_DPI_BUFFER_NUMS < 2
+#error "CONFIG_MUSE_P4_TEAR_DOUBLE_DIRECT needs CONFIG_BSP_LCD_DPI_BUFFER_NUMS of 2 or more"
+#endif
 static lv_display_t *display_start(lv_indev_t **touch)
 {
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
@@ -166,8 +172,13 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (bsp_display_new(&panel_cfg, &s_panel, &s_io) != ESP_OK) {
         return NULL;
     }
-    const esp_lv_adapter_display_config_t disp_cfg = ESP_LV_ADAPTER_DISPLAY_MIPI_DEFAULT_CONFIG(
+    esp_lv_adapter_display_config_t disp_cfg = ESP_LV_ADAPTER_DISPLAY_MIPI_DEFAULT_CONFIG(
         s_panel, s_io, BSP_LCD_H_RES, BSP_LCD_V_RES, ESP_LV_ADAPTER_ROTATE_0);
+#if CONFIG_MUSE_P4_TEAR_DOUBLE_DIRECT
+    disp_cfg.tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DOUBLE_DIRECT;
+#else
+    disp_cfg.tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL;
+#endif
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
     if (!disp) {
         return NULL;

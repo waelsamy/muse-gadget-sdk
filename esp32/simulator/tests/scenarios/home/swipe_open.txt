@@ -1,0 +1,7 @@
+# A swipe right on the face opens the home pages on Home: the same pixels as
+# home.txt.
+wifi=connected
+paired=true
+advance=1500
+drag=150,360,600,360
+advance=1500

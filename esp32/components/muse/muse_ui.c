@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -39,6 +40,9 @@
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_pixel.h"
+#if CONFIG_MUSE_HOME_PANEL
+#include "muse_home.h"
+#endif
 #if CONFIG_MUSE_VECTOR_AVATAR
 #include "muse_vector.h"
 #endif
@@ -150,6 +154,32 @@ static int s_preview_brightness = -1;
 static int s_shown_page = -1;
 static int s_shown_speaker = -1;
 static muse_mode_t s_last_mode = MUSE_MODE_COUNT;
+
+#if CONFIG_MUSE_HOME_PANEL
+/*
+ * The room panel's pages (components/muse_home) on a screen of their own:
+ * Home pages | face | settings. A swipe right on the face opens them, a swipe
+ * off either end of them comes back, and a talk shows the face.
+ */
+#define HOME_MIN_W 600                  /* their layouts are for 720 px panels */
+#define HOME_SLIDE_MS 250
+#define HOME_BRIGHTNESS_SAVE_S 1.0f     /* the pages' slider, once it rests */
+#if CONFIG_MUSE_HOME_BOOT_TO_HOME
+#define HOME_AT_BOOT true
+#else
+#define HOME_AT_BOOT false
+#endif
+static lv_obj_t *s_face_scr;
+static lv_obj_t *s_home_scr;
+static bool s_home;                     /* their screen is showing, or sliding in */
+static bool s_from_home;                /* the face was last opened from them */
+static bool s_home_return;              /* back to them once this voice turn is over */
+static float s_turn_end;
+static float s_last_touch;
+static int s_home_brightness = -1;      /* moved on the pages, not saved yet */
+static float s_home_brightness_at;
+static int s_home_wanted = -1;          /* the page asked for while they bake */
+#endif
 
 /*
  * While Muse is thinking or speaking it shrinks to make room for the reply:
@@ -453,6 +483,7 @@ static lv_obj_t *make_talk_button(lv_obj_t *parent)
     lv_obj_set_style_bg_color(b, lv_color_hex(COLOR_METER_OFF), 0);
     lv_obj_set_scrollable(b, false);
     lv_obj_set_scroll_chain(b, false);
+    lv_obj_set_gesture_bubble(b, false);   /* a drag off it isn't a swipe to the home pages */
     lv_obj_set_ext_click_area(b, 12);
     lv_obj_add_event_cb(b, on_talk_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_talk_event, LV_EVENT_RELEASED, NULL);
@@ -1058,6 +1089,7 @@ static void image_sync(void)
         s_image_dsc.data_size = (size_t)s_w * s_h * sizeof(uint16_t);
         s_image_dsc.data = (const uint8_t *)s_image_buf;
         muse_menu_close();
+        muse_ui_show_face();
         lv_image_set_src(s_image, &s_image_dsc);
         lv_obj_set_hidden(s_image, false);
         muse_state_set_asleep(false);
@@ -1093,6 +1125,9 @@ static void on_any_press(lv_event_t *e)
 {
     (void)e;
     muse_state_poke();
+#if CONFIG_MUSE_HOME_PANEL
+    s_last_touch = (float)esp_timer_get_time() / 1e6f;
+#endif
 }
 
 static void build_overlays(void)
@@ -1256,7 +1291,11 @@ static void update_chrome(float now)
     s_next_settings_tick = now + SETTINGS_TICK_S;
 
     if (s_tv) {
-        int page = lv_tileview_get_tile_active(s_tv) == s_settings;
+        bool settings = lv_tileview_get_tile_active(s_tv) == s_settings;
+#if CONFIG_MUSE_HOME_PANEL
+        settings = settings && !s_home;
+#endif
+        int page = settings;
         bool subpage = muse_settings_ui_in_subpage();
         bool swipe = !page || !subpage;
         if (swipe != lv_obj_is_scrollable(s_tv)) {
@@ -1270,7 +1309,7 @@ static void update_chrome(float now)
             }
             s_shown_page = shown;
         }
-        muse_settings_ui_tick(lv_obj_get_scroll_x(s_tv) > 0);
+        muse_settings_ui_tick(settings);
     }
 
     /* Joining, the icon blinks: the compact layout has no state label. */
@@ -1282,6 +1321,19 @@ static void update_chrome(float now)
         lv_label_set_text(s_wifi_icon, wifi);
     }
     s_idle_name = idle_name(w.state);
+#if CONFIG_MUSE_HOME_PANEL
+    if (s_home_scr) {
+        int brightness = s_home_brightness >= 0 ? s_home_brightness : muse_settings_brightness();
+        muse_home_set_status(brightness, w.state == MUSE_WIFI_CONNECTED ? w.rssi : 0);
+#if !CONFIG_MUSE_BOARD_SIMULATOR
+        time_t t = time(NULL);
+        struct tm tm;
+        if (t > 1700000000 && localtime_r(&t, &tm)) {   /* once SNTP has set the clock */
+            muse_home_set_clock(tm.tm_hour * 60 + tm.tm_min);
+        }
+#endif
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
     const char *ble = b.state != MUSE_BLE_OFF ? LV_SYMBOL_BLUETOOTH : "";
@@ -1552,6 +1604,122 @@ void muse_ui_request_snapshot(void)
     s_snapshot = true;
 }
 
+#if CONFIG_MUSE_HOME_PANEL
+static void home_enter(muse_home_page_t page, bool anim)
+{
+    if (s_home || !muse_home_ready()) {
+        return;
+    }
+    s_home = true;
+    s_home_return = false;
+    muse_home_show(page, false);
+    muse_home_set_active(true);
+    lv_screen_load_anim(s_home_scr, LV_SCREEN_LOAD_ANIM_MOVE_RIGHT, anim ? HOME_SLIDE_MS : 0, 0, false);
+}
+
+/* `how`: the face comes in from the left (MOVE_RIGHT) or the right. */
+static void home_leave(lv_screen_load_anim_t how)
+{
+    if (!s_home) {
+        return;
+    }
+    s_home = false;
+    s_from_home = true;
+    muse_home_set_active(false);
+    lv_screen_load_anim(s_face_scr, how, HOME_SLIDE_MS, 0, false);
+}
+
+static void home_edge_async(void *dir)
+{
+    home_leave((intptr_t)dir < 0 ? LV_SCREEN_LOAD_ANIM_MOVE_RIGHT : LV_SCREEN_LOAD_ANIM_MOVE_LEFT);
+}
+
+/* From the touch read, so the screen changes after it. */
+static void on_home_edge(int dir)
+{
+    lv_async_call(home_edge_async, (void *)(intptr_t)dir);
+}
+
+static void face_swipe_async(void *arg)
+{
+    (void)arg;
+    home_enter(MUSE_HOME_PAGE_HOME, true);
+}
+
+static void on_face_swipe(lv_event_t *e)
+{
+    (void)e;
+    if (muse_state_mode(NULL) == MUSE_MODE_LISTENING || !muse_home_ready()) {
+        return;
+    }
+    lv_indev_wait_release(lv_indev_active());   /* no tap on Muse when the finger lifts */
+    lv_async_call(face_swipe_async, NULL);
+}
+
+static void on_home_ready(void)
+{
+    if (s_home_wanted >= 0) {
+        home_enter((muse_home_page_t)s_home_wanted, true);
+        return;
+    }
+    if (HOME_AT_BOOT && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data
+        && muse_state_mode(NULL) != MUSE_MODE_LISTENING) {
+        home_enter(MUSE_HOME_PAGE_HOME, true);
+    }
+}
+
+/* The pages' brightness slider: shown at once, saved when it rests. */
+static void on_home_brightness(int pct)
+{
+    s_home_brightness = pct < 10 ? 10 : pct;
+    s_home_brightness_at = (float)esp_timer_get_time() / 1e6f;
+    muse_ui_preview_brightness(s_home_brightness);
+}
+
+static const char *home_board_name(void)
+{
+#if CONFIG_MUSE_BOARD_WAVESHARE_P4_86
+    return "Waveshare 86 panel";
+#elif CONFIG_MUSE_BOARD_WAVESHARE_P4_4B
+    return "Waveshare 4B";
+#else
+    return "Simulator";
+#endif
+}
+
+static void home_build(void)
+{
+    s_face_scr = lv_screen_active();
+    s_home_scr = lv_obj_create(NULL);
+    muse_home_set_edge_cb(on_home_edge);
+    muse_home_set_brightness_cb(on_home_brightness);
+    muse_home_start(s_home_scr, s_indev, home_board_name(), on_home_ready);
+    /* Gestures on Muse and its icons end at the face tile, which takes a swipe right. */
+    lv_obj_set_gesture_bubble(s_face, false);
+    lv_obj_add_event_cb(s_face, on_face_swipe, LV_EVENT_GESTURE_RIGHT, NULL);
+}
+
+/* Each frame, awake. Returns true while the pages are showing. */
+static bool home_tick(muse_mode_t mode, float now)
+{
+    if (!s_home_scr) {
+        return false;
+    }
+    if (s_home_brightness >= 0 && now - s_home_brightness_at >= HOME_BRIGHTNESS_SAVE_S) {
+        muse_settings_set_brightness(s_home_brightness);
+        s_home_brightness = -1;
+    }
+    if (mode != MUSE_MODE_IDLE) {
+        s_turn_end = now;
+    } else if (s_home_return && CONFIG_MUSE_HOME_RETURN_S > 0
+               && now - fmaxf(s_turn_end, s_last_touch) >= CONFIG_MUSE_HOME_RETURN_S
+               && lv_tileview_get_tile_active(s_tv) == s_face && !s_image_dsc.data) {
+        home_enter(muse_home_page(), true);
+    }
+    return s_home;
+}
+#endif
+
 static void frame_tick(lv_timer_t *timer)
 {
     if (s_snapshot) {
@@ -1566,6 +1734,9 @@ static void frame_tick(lv_timer_t *timer)
 
     if (mode != s_last_mode) {
         if (mode == MUSE_MODE_LISTENING) {
+#if CONFIG_MUSE_HOME_PANEL
+            s_home_return = s_home || s_from_home || HOME_AT_BOOT;
+#endif
             image_hide_locked();
             muse_ui_show_face();
         }
@@ -1575,6 +1746,11 @@ static void frame_tick(lv_timer_t *timer)
         return;
     }
     update_chrome(now);
+#if CONFIG_MUSE_HOME_PANEL
+    if (home_tick(mode, now)) {
+        return;   /* the face is off screen: don't pose it */
+    }
+#endif
     if (muse_menu_tick(now)) {
         image_hide_locked();
         return;   /* the menu covers the face */
@@ -1658,6 +1834,11 @@ esp_err_t muse_ui_start(void)
         muse_menu_build(lv_screen_active(), s_w, s_h);
     }
     build_overlays();
+#if CONFIG_MUSE_HOME_PANEL
+    if (s_tv && s_indev && s_w >= HOME_MIN_W) {
+        home_build();
+    }
+#endif
     lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
     s_ready = true;
     muse_board->display_unlock();
@@ -1671,9 +1852,32 @@ void muse_ui_show_face(void)
     if (!s_tv) {
         return;
     }
+#if CONFIG_MUSE_HOME_PANEL
+    home_leave(LV_SCREEN_LOAD_ANIM_MOVE_LEFT);
+#endif
     lv_obj_set_scrollable(s_tv, true);
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_ON);
 }
+
+#if CONFIG_MUSE_HOME_PANEL
+bool muse_ui_show_home(int page)
+{
+    if (!s_home_scr) {
+        return false;
+    }
+    if (!muse_home_ready()) {
+        s_home_wanted = page;
+        return true;
+    }
+    if (s_home) {
+        muse_home_show((muse_home_page_t)page, true);
+    } else {
+        lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
+        home_enter((muse_home_page_t)page, true);
+    }
+    return true;
+}
+#endif
 
 void muse_ui_set_swipe_enabled(bool enabled)
 {

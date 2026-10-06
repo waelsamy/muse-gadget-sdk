@@ -26,6 +26,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 SCENARIOS = tuple(sorted((HERE / "scenarios").glob("*.txt")))
+# The home pages (page=), on the boards wide enough for them.
+HOME_SCENARIOS = tuple(sorted((HERE / "scenarios/home").glob("*.txt")))
+HOME_BOARDS = ("p4-4b",)
 # Board profile: framebuffer size and the composed avatar geometry it must keep.
 BOARDS = {
     "watcher": {"size": 412, "geometry": "412x412, 256 px Muse"},
@@ -98,6 +101,23 @@ def main() -> None:
                 f"{board}: unexpected UI geometry:\n{ui_up}"
             )
 
+        assert HOME_SCENARIOS, "no home page scenarios found"
+        for board in HOME_BOARDS:
+            for scenario in HOME_SCENARIOS:
+                tag = f"{board}-home-{scenario.stem}"
+                first, proc = render(binary, scenario, tmp_path / f"{tag}-1.ppm", board)
+                second, _ = render(binary, scenario, tmp_path / f"{tag}-2.ppm", board)
+                assert first == second, f"{tag}: framebuffer is not deterministic"
+                assert "pages ready" in proc.stderr, f"{tag}: the home pages never baked:\n{proc.stderr}"
+                hashes[tag] = first
+
+            # Each of these ends where another scenario does: a voice turn
+            # started on the home pages back on them, a swipe on the face on
+            # Home, a swipe on Home in the Dimmer.
+            for path, same in (("return", "home"), ("swipe_open", "home"), ("swipe_next", "dimmer")):
+                got = hashes.pop(f"{board}-home-{path}")
+                assert got == hashes[f"{board}-home-{same}"], f"{board}: {path} didn't end as {same}"
+
         assert len(set(hashes.values())) == len(hashes), (
             f"scenarios rendered identically: {hashes}"
         )
@@ -109,7 +129,7 @@ def main() -> None:
         assert recovered == hashes["watcher-listening"], "Off prevented the next preview state"
 
         invalid = tmp_path / "invalid.txt"
-        for setting in ("face=definitely-not-a-mode", "level=nan"):
+        for setting in ("face=definitely-not-a-mode", "level=nan", "page=kitchen", "page=home"):
             invalid.write_text(f"{setting}\n")
             proc = subprocess.run(
                 [str(binary), "--headless", "--scenario", str(invalid)],

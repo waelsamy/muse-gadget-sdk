@@ -25,6 +25,8 @@
 
 static lv_display_t *s_display;
 static const muse_board_t *s_selected;
+static lv_indev_t *s_sdl_mouse;
+static lv_indev_read_cb_t s_sdl_mouse_read;
 
 /* muse_ui.c reads the selected board through this production global. */
 const muse_board_t *muse_board;
@@ -32,6 +34,30 @@ const muse_board_t *muse_board;
 static esp_err_t sim_init(void)
 {
     return ESP_OK;
+}
+
+/* The home pages wrap their touch device's read callback, but LVGL's SDL
+ * driver finds its mouse by that callback. So the UI gets a pointer that reads
+ * the SDL mouse, which stays as created, disabled, where the driver finds it. */
+static void proxy_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    s_sdl_mouse_read(s_sdl_mouse, data);
+}
+
+static lv_indev_t *create_pointer(lv_display_t *display)
+{
+    s_sdl_mouse = lv_sdl_mouse_create();
+    if (!s_sdl_mouse) {
+        return NULL;
+    }
+    s_sdl_mouse_read = lv_indev_get_read_cb(s_sdl_mouse);
+    lv_indev_enable(s_sdl_mouse, false);
+    lv_indev_t *proxy = lv_indev_create();
+    lv_indev_set_type(proxy, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(proxy, display);
+    lv_indev_set_read_cb(proxy, proxy_read);
+    return proxy;
 }
 
 static lv_display_t *sim_display_start(lv_indev_t **touch)
@@ -49,7 +75,7 @@ static lv_display_t *sim_display_start(lv_indev_t **touch)
     lv_sdl_window_set_title(s_display, title);
     lv_sdl_window_set_resizeable(s_display, false);
     if (touch) {
-        *touch = lv_sdl_mouse_create();
+        *touch = create_pointer(s_display);
     }
     return s_display;
 }

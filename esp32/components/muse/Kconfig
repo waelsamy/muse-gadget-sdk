@@ -168,6 +168,25 @@ menu "Muse"
             the other level before their pins become outputs, so they start
             open.
 
+    choice MUSE_P4_TEAR_MODE
+        prompt "P4 panels: how the screen is buffered"
+        depends on MUSE_BOARD_WAVESHARE_P4_4B || MUSE_BOARD_WAVESHARE_P4_86
+        default MUSE_P4_TEAR_DOUBLE_DIRECT if MUSE_HOME_PANEL
+        default MUSE_P4_TEAR_TRIPLE_PARTIAL
+        help
+            How LVGL draws into the panel's frame buffers without tearing.
+            The home pages are tuned for two full buffers drawn in place,
+            the face for the adapter's default: three buffers fed by small
+            partial ones. The pages work either way. The BSP must give the
+            panel enough frame buffers (CONFIG_BSP_LCD_DPI_BUFFER_NUMS, 3).
+
+        config MUSE_P4_TEAR_DOUBLE_DIRECT
+            bool "Two frame buffers, drawn in place (direct mode)"
+
+        config MUSE_P4_TEAR_TRIPLE_PARTIAL
+            bool "Three frame buffers fed by partial buffers"
+    endchoice
+
     config MUSE_P4_86_ETHERNET
         bool "86 panel: Ethernet (reserved, no driver yet)"
         depends on MUSE_BOARD_WAVESHARE_P4_86

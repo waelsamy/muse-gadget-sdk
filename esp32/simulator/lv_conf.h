@@ -68,6 +68,22 @@
 /* Keep the production UI's console snapshot hook available for debugging. */
 #define LV_USE_SNAPSHOT 1
 
+/* The home pages (components/muse_home): keep in sync with the P4 overlays. */
+#define LV_USE_MATRIX 1
+#define LV_USE_FLOAT 1
+#define LV_USE_VECTOR_GRAPHIC 1
+#define LV_USE_THORVG 1
+#define LV_USE_THORVG_INTERNAL 1
+#define LV_USE_SVG 1
+#define LV_USE_LOTTIE 1
+#define LV_USE_TINY_TTF 1
+#define LV_TINY_TTF_CACHE_GLYPH_CNT 512
+#define LV_USE_DRAW_SW_COMPLEX_GRADIENTS 1
+#define LV_GRADIENT_MAX_STOPS 8
+#define LV_DRAW_SW_SHADOW_CACHE_SIZE 128
+#define LV_DRAW_LAYER_SIMPLE_BUF_SIZE 196608
+#define LV_DRAW_THREAD_STACK_SIZE 32768
+
 /* Use LVGL's software renderer and SDL only for the host window/input layer.
  * Software rendering also works with SDL_VIDEODRIVER=dummy in CI. */
 #define LV_USE_DRAW_SDL 0

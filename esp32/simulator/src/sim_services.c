@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "muse_console.h"
+#include "muse_home.h"
 #include "muse_menu.h"
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
@@ -133,6 +134,17 @@ void sim_services_set_brightness(int pct)
 void sim_services_set_speaker(bool on)
 {
     s_speaker = on;
+}
+
+static esp_err_t home_request(const char *id, int on, int level, int setpoint_x10, muse_home_src_t src)
+{
+    (void)src;
+    return muse_home_report(id, on, level, setpoint_x10);
+}
+
+void sim_services_start_home(void)
+{
+    muse_home_add_backend("", home_request);
 }
 
 int muse_settings_brightness(void)

@@ -70,6 +70,8 @@ static void usage(FILE *out, const char *argv0)
             "  ble=off|advertising|connected         passkey=0..999999\n"
             "  paired=true|false  link=boot|unpaired|pairing|confirm|connecting|online|offline|error\n"
             "  speaker=true|false brightness=10..100 advance=MILLISECONDS\n"
+            "  page=home|dimmer|climate|settings|lab (p4-4b: the home pages)\n"
+            "  drag=X0,Y0,X1,Y1   a finger drag, as SDL mouse events over 160 ms\n"
             "\n"
             "Interactive keys: F1..F7 select face states, H is happy, Space is\n"
             "push-to-talk, +/- change level, [/] change progress, S sleeps,\n"
@@ -291,6 +293,63 @@ static bool set_link(const char *value)
     return false;
 }
 
+/* The home pages, beside the face on boards wide enough for them. They bake
+ * on LVGL's timer first, so give the scenario an advance before a screenshot. */
+static bool set_page(const char *value)
+{
+    static const char *const pages[] = { "home", "dimmer", "climate", "settings", "lab" };
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        if (!strcmp(value, pages[i])) {
+            return muse_ui_show_home((int)i);
+        }
+    }
+    return false;
+}
+
+static void push_mouse(lv_display_t *display, uint32_t type, int x, int y)
+{
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    uint32_t window = SDL_GetWindowID(lv_sdl_window_get_window(display));
+    if (type == SDL_MOUSEMOTION) {
+        ev.motion.windowID = window;
+        ev.motion.state = SDL_BUTTON_LMASK;
+        ev.motion.x = x;
+        ev.motion.y = y;
+    } else {
+        ev.button.windowID = window;
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+        ev.button.clicks = 1;
+        ev.button.x = x;
+        ev.button.y = y;
+    }
+    SDL_PushEvent(&ev);
+}
+
+/* Through SDL's event queue, LVGL's SDL mouse and the UI's touch device, as
+ * a drag in the window would go. */
+static bool drag(const char *value, bool real_time)
+{
+    enum { STEPS = 10, STEP_MS = 16 };
+    int x0, y0, x1, y1;
+    char end;
+    lv_display_t *display = sim_board_display();
+    if (!display || sscanf(value, "%d,%d,%d,%d%c", &x0, &y0, &x1, &y1, &end) != 4) {
+        return false;
+    }
+    push_mouse(display, SDL_MOUSEBUTTONDOWN, x0, y0);
+    render_for(STEP_MS, real_time);
+    for (int i = 1; i <= STEPS; i++) {
+        push_mouse(display, SDL_MOUSEMOTION, x0 + (x1 - x0) * i / STEPS, y0 + (y1 - y0) * i / STEPS);
+        render_for(STEP_MS, real_time);
+    }
+    push_mouse(display, SDL_MOUSEBUTTONUP, x1, y1);
+    render_for(STEP_MS, real_time);
+    return true;
+}
+
 static bool apply_setting(const char *key, const char *value, bool real_time)
 {
     bool flag;
@@ -354,6 +413,12 @@ static bool apply_setting(const char *key, const char *value, bool real_time)
     }
     if (!strcmp(key, "link")) {
         return set_link(value);
+    }
+    if (!strcmp(key, "page")) {
+        return set_page(value);
+    }
+    if (!strcmp(key, "drag")) {
+        return drag(value, real_time);
     }
     if (!strcmp(key, "speaker") && parse_bool(value, &flag)) {
         sim_services_set_speaker(flag);
@@ -525,6 +590,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "UI initialization failed\n");
         return 1;
     }
+    sim_services_start_home();
     SDL_AddEventWatch(event_watch, NULL);
     s_ready = true;
 

@@ -1,0 +1,7 @@
+# A swipe right past Home goes back to the face.
+page=home
+wifi=connected
+paired=true
+advance=1500
+drag=150,360,650,360
+advance=1500

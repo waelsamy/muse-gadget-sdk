@@ -18,7 +18,8 @@ limitations under the License.
 
 This is a desktop preview of the Muse interface in a 412 x 412 SenseCAP
 Watcher window. It compiles the production `muse_ui.c`, state and text code,
-and the avatar renderer. SDL supplies the display, mouse input, and timing while
+the avatar renderer and, for the 720 x 720 board, the home pages
+(`components/muse_home`). SDL supplies the display, mouse input, and timing while
 small host adapters stand in for ESP-IDF, FreeRTOS, Wi-Fi, Bluetooth, Link,
 settings, and power services.
 
@@ -30,7 +31,8 @@ firmware build and final testing on a device.
 ## Build
 
 The simulator supports Linux and macOS. The host needs CMake 3.24 or newer,
-Ninja, GCC or Clang with C11 support, and Python 3.9 or newer for the tests.
+Ninja, GCC or Clang with C11 and C++ support (LVGL's ThorVG is C++), and
+Python 3.9 or newer for the tests.
 ESP-IDF is not required.
 
 On Debian or Ubuntu, install the build tools with:
@@ -81,6 +83,9 @@ ctest --test-dir esp32/simulator/build --output-on-failure
 CTest uses SDL's dummy video driver, validates command-line and scenario error
 handling, renders every included scenario twice, and checks that each pair of
 framebuffer captures is identical while different scenarios remain distinct.
+The scenarios in `tests/scenarios/home/` run on `p4-4b` only: each of the
+five home pages, a talk that shows the face, and the return to the home pages
+after the turn, which must match the Home capture exactly.
 
 For a checked build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -106,6 +111,15 @@ Run this from a terminal in a logged-in Linux or macOS desktop session:
 Pass `--board p4-4b` for the 720 x 720 Waveshare ESP32-P4-WIFI6-Touch-LCD-4B
 instead of the default 412 x 412 SenseCAP Watcher window. The flag works for
 headless and scripted runs too.
+
+On `p4-4b` the home pages sit beside the face: drag right on the face to open
+them, and drag left and right between Home, Dimmer, Climate, Settings and the
+Effects lab. A drag right past Home, or left past the lab, goes back to the
+face, as does Space (a talk). Once the turn is over (F2 for idle) and 8
+seconds pass without a click, the panel goes back to the home pages. They bake for a moment after the window
+opens, and the window starts on the face; `--scenario` with `page=home` starts
+on them, as `CONFIG_MUSE_HOME_BOOT_TO_HOME` does on the 86 panel. The pages
+here use a fake home that carries out every change at once.
 
 Mouse input acts as touch. The keyboard controls the common UI states:
 
@@ -190,6 +204,10 @@ Supported scenario keys are:
 - `link`: `boot`, `unpaired`, `pairing`, `confirm`, `connecting`, `online`,
   `offline`, or `error`
 - `speaker`, `brightness`, and `advance` in milliseconds
+- `page`: `home`, `dimmer`, `climate`, `settings`, or `lab`, on `p4-4b` only:
+  slides to that home page, once the pages have baked (give it an `advance`)
+- `drag`: `X0,Y0,X1,Y1`, a finger drag in window pixels, sent as SDL mouse
+  events over 160 ms, so it takes the same path as one in the window
 
 Invalid options and scenario values return a nonzero exit status and identify
 the bad line.
