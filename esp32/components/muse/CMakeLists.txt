@@ -133,5 +133,6 @@ if(CONFIG_MUSE_ENABLED)
     idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
     target_compile_definitions(${lvgl_lib} PUBLIC
         "LV_ASSERT_HANDLER_INCLUDE=<stdlib.h>"
+        "LV_DISABLE_ASSERT_HANDLER_INCLUDE_WARNING=1"
         "LV_ASSERT_HANDLER=abort()\;")
 endif()

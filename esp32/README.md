@@ -290,6 +290,9 @@ their upstream licenses:
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
+- [`third_party/esp_lvgl_adapter/`](third_party/esp_lvgl_adapter), Espressif's
+  LVGL adapter, is Apache-2.0 under Espressif's copyright, as its file headers
+  say. See [`third_party/esp_lvgl_adapter/LICENSE`](third_party/esp_lvgl_adapter/LICENSE).
 
 ESP-IDF components fetched at build time (into `managed_components/`) are
 under their own licenses.
