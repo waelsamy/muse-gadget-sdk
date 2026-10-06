@@ -235,6 +235,18 @@ class PacingTest(unittest.TestCase):
         with self.assertRaises(chat.ports.NotFound):
             chat.ports.find("core2", ports=[cp2104, ch9102])
 
+    def test_p4_panels_take_a_ch343_or_ch9102_listed_once(self) -> None:
+        ch343 = SimpleNamespace(device="/dev/cu.wchusbserial-02", vid=0x1A86, pid=0x55D3,
+                                serial_number="5434")
+        ch9102 = SimpleNamespace(device="/dev/cu.wchusbserial-01", vid=0x1A86, pid=0x55D4,
+                                 serial_number="5413")
+        for board in ("p4-4b", "p4-86"):
+            self.assertEqual(chat.ports.find(board, ports=[ch343]), ch343.device)
+            self.assertEqual(chat.ports.find(board, ports=[ch9102]), ch9102.device)
+        self.assertEqual(chat.ports.command_ports([ch9102]), [ch9102.device])
+        self.assertEqual(chat.ports.command_ports([ch343, self.STICKS3]),
+                         [self.STICKS3.device, ch343.device])
+
     def test_usbs_keeps_single_pairs_single(self) -> None:
         self.assertEqual(chat.ports._usbs(chat.ports.USJ), (chat.ports.USJ,))
         self.assertEqual(chat.ports._usbs(chat.ports.USB["core2"]), chat.ports.USB["core2"])

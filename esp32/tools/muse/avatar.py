@@ -73,8 +73,9 @@ BOARDS = {
     "Freenove FNK0104B": "fnk0104b",
     "Guition JC3248W535": "jc3248w535",
     "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B": "p4-4b",
+    "Waveshare ESP32-P4-86-Panel-ETH-2RO": "p4-86",
 }
-CHAT_BOARDS = ("s3", "s3n", "aipi", "box3", "sticks3", "watcher", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "p4-4b")
+CHAT_BOARDS = ("s3", "s3n", "aipi", "box3", "sticks3", "watcher", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "p4-4b", "p4-86")
 
 
 class Stop(Exception):

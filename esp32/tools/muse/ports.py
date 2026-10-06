@@ -29,6 +29,7 @@ import sys
 
 USJ = (0x303A, 0x1001)      # the chip's own USB Serial/JTAG
 CH342 = (0x1A86, 0x55D2)    # WCH dual UART bridge: two ports per device
+CH343 = (0x1A86, 0x55D3)    # WCH single UART bridge
 CH9102 = (0x1A86, 0x55D4)   # WCH single UART bridge
 CP210X = (0x10C4, 0xEA60)   # Silicon Labs CP2104 bridge
 
@@ -58,16 +59,17 @@ USB = {
     "watcher": CH342,   # the ESP32-S3 on the second port; the Himax camera chip is on the first
     "plus2": CH9102,
     "core2": (CP210X, CH9102),
-    # The 4B's CH343P shares WCH's single-UART VID/PID; confirm on hardware.
-    "p4-4b": CH9102,
+    # The P4 panels' CH343P is WCH's 55D3; take a CH9102 too until a board confirms it.
+    "p4-4b": (CH343, CH9102),
+    "p4-86": (CH343, CH9102),
 }
 # Boards whose console takes Muse's serial commands (tools/muse/chat.py). The
 # Watcher reads them on its CH342 port with MUSE_CONSOLE_UART.
-COMMANDS = ("s3", "s3n", "aipi", "box3", "c6", "sticks3", "watcher", "plus2", "cardputer-adv", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "p4-4b")
+COMMANDS = ("s3", "s3n", "aipi", "box3", "c6", "sticks3", "watcher", "plus2", "cardputer-adv", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "p4-4b", "p4-86")
 # Bridges that drop bytes when a whole packet arrives at once, so writes to them
 # go 64 bytes at a time at the line rate (paced_esptool.py, chat.Board.write).
 PACED = (CH342,)
-KINDS = {USJ: "Espressif USB Serial/JTAG", CH342: "CH342 bridge", CH9102: "WCH UART bridge (CH9102/CH343P)",
+KINDS = {USJ: "Espressif USB Serial/JTAG", CH342: "CH342 bridge", CH343: "CH343 bridge", CH9102: "CH9102 bridge",
          CP210X: "CP2104 bridge"}
 
 
@@ -115,9 +117,10 @@ def paced(port, ports=None):
 
 
 def command_ports(ports=None):
-    """Ports of boards that take serial commands, USB Serial/JTAG first."""
+    """Ports of boards that take serial commands, USB Serial/JTAG first. A
+    bridge two boards share (a CH9102) is listed once."""
     kinds = dict.fromkeys(USB[b] for b in COMMANDS)
-    return [p.device for usb in kinds for p in devices(usb, ports)]
+    return list(dict.fromkeys(p.device for usb in kinds for p in devices(usb, ports)))
 
 
 def main(argv):
