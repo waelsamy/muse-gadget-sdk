@@ -270,9 +270,8 @@ static void pill_release(void)
     float v = lv_tick_elaps(drag_tick) > 80 ? 0.0f : drag_v;
     aim = (shown + 2) / 5 * 5;
     spring_start_ex(&shown, show_level, shown, aim, v, &SPRING_SNAP, NULL);
-    lv_subject_set_int(cur->level, aim);
-    if(aim > 0 && !is_on()) model_toggle(cur);
-    else if(aim == 0 && is_on()) model_toggle(cur);
+    model_set_level(cur, aim);
+    if(aim == 0 && is_on()) model_toggle(cur);
 }
 
 static void pill_follow(int32_t level, bool first)
