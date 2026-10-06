@@ -1,0 +1,153 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "lvgl.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The room panel: five swiped pages (Home, Dimmer, Climate, Settings and the
+ * Effects lab) on a screen of their own beside Muse's face, and the entity
+ * store behind them. The pages are the desktop simulator's, copied unchanged
+ * into src/ by tools/muse/sync_home.sh.
+ */
+
+typedef enum {
+    MUSE_HOME_PAGE_HOME,
+    MUSE_HOME_PAGE_DIMMER,
+    MUSE_HOME_PAGE_CLIMATE,
+    MUSE_HOME_PAGE_SETTINGS,
+    MUSE_HOME_PAGE_LAB,     /* only with CONFIG_MUSE_HOME_LAB */
+} muse_home_page_t;
+
+/* ---- Panel: from the LVGL task, or with the display lock held ---- */
+
+/* Called when a swipe runs off either end of the pages: dir -1 past Home,
+ * +1 past the last page. Runs from the touch read: defer screen changes. */
+typedef void (*muse_home_edge_cb_t)(int dir);
+
+/*
+ * Takes over `screen` (not the active one) and bakes the pages in chunks from
+ * an LVGL timer, a few tens of ms at a time, so the face keeps moving while
+ * they bake (about two seconds on the P4). `ready` runs on the LVGL task once
+ * they're done; only then can the screen be shown. `board` names the panel on
+ * the Settings page. The panel shares `indev` with the face: it passes touches
+ * through untouched while it isn't active.
+ */
+void muse_home_start(lv_obj_t *screen, lv_indev_t *indev, const char *board, void (*ready)(void));
+bool muse_home_ready(void);
+/* Active while its screen is shown: inactive, its timers and animations stop
+ * and touches pass through. Starts inactive. */
+void muse_home_set_active(bool active);
+void muse_home_set_edge_cb(muse_home_edge_cb_t cb);
+/* Shows `page`, with the pages' own slide when `anim` and active. */
+void muse_home_show(muse_home_page_t page, bool anim);
+muse_home_page_t muse_home_page(void);
+
+/* Muse's settings shown on the Settings page: screen brightness (percent) and
+ * the Wi-Fi signal (dBm, ignored when 0). Cheap when nothing changed. */
+void muse_home_set_status(int brightness, int rssi);
+/* Minutes since midnight for the Home header's clock. */
+void muse_home_set_clock(int minutes);
+/* The Settings page's brightness slider moved: `pct` is 0..100. */
+void muse_home_set_brightness_cb(void (*cb)(int pct));
+
+/* ---- Entity store: home entities by Home Assistant style id ---- */
+
+/*
+ * Entities have ids like "light.ceiling", "switch.relay_1" or
+ * "climate.thermostat". The pages read each one's confirmed state and ask for
+ * changes through the store; a backend registered for the id's prefix carries
+ * out a request and reports the result, which is what the pages then show. An
+ * entity without a backend takes a request at once (the panel's own demo
+ * entities).
+ *
+ * muse_home_request() and muse_home_report() never block and can be called
+ * from any task: they queue, and a 20 ms LVGL timer drains the queues, calls
+ * the backends, updates the pages and calls the listeners, all on the LVGL
+ * task. muse_home_get() can be called from any task too.
+ *
+ * Future AI link (not implemented): advertise "home.list" and "home.set" with
+ * add_command() in build_register_json() (main/noise_control.cpp), and handle
+ * them in on_ws_command() (main/app.c): "home.list" reads each entity with
+ * muse_home_get(), "home.set" validates its parameters and calls
+ * muse_home_request(..., MUSE_HOME_SRC_AI). The relay backend refuses anything
+ * but MUSE_HOME_SRC_UI (only a person closes a relay): a command that switches
+ * mains needs its own decision and confirmation path first. See README.md.
+ */
+
+#define MUSE_HOME_ID_MAX 32         /* including the terminating NUL */
+#define MUSE_HOME_UNCHANGED (-1)    /* request/report: leave this field as it is */
+
+typedef enum {
+    MUSE_HOME_SRC_UI,       /* a touch on the panel */
+    MUSE_HOME_SRC_AI,       /* Muse, over the Link session (not wired up yet) */
+    MUSE_HOME_SRC_DEVICE,   /* firmware: a backend, a restore, a schedule */
+} muse_home_src_t;
+
+typedef enum {
+    MUSE_HOME_LIGHT,
+    MUSE_HOME_SWITCH,
+    MUSE_HOME_FAN,
+    MUSE_HOME_COVER,
+    MUSE_HOME_CLIMATE,
+} muse_home_kind_t;
+
+typedef struct {
+    const char *id;         /* static: valid for the life of the program */
+    const char *name;
+    muse_home_kind_t kind;
+    bool on;
+    int level;              /* 0..100: brightness, speed or position */
+    int setpoint_x10;       /* climate only: target in 0.1 C */
+} muse_home_entity_t;
+
+/* Carries out a request on the LVGL task: switch on/off (0/1), level 0..100
+ * and setpoint (0.1 C), each MUSE_HOME_UNCHANGED when not asked for. Reports
+ * the result with muse_home_report(), now or later; an error return means
+ * nothing changed. Mustn't block. */
+typedef esp_err_t (*muse_home_backend_t)(const char *id, int on, int level, int setpoint_x10,
+                                         muse_home_src_t src);
+/* Called on the LVGL task after an entity's confirmed state changed. */
+typedef void (*muse_home_listener_t)(const muse_home_entity_t *entity, void *arg);
+
+/* Queues a change; ESP_ERR_NOT_FOUND for an unknown id, ESP_ERR_NO_MEM when
+ * the queue is full, ESP_ERR_INVALID_STATE before muse_home_start(). */
+esp_err_t muse_home_request(const char *id, int on, int level, int setpoint_x10, muse_home_src_t src);
+/* A backend's confirmed state; same fields and errors as a request. */
+esp_err_t muse_home_report(const char *id, int on, int level, int setpoint_x10);
+/* The confirmed state; false for an unknown id or before the pages exist. */
+bool muse_home_get(const char *id, muse_home_entity_t *out);
+/* Entities by index, 0 up to muse_home_count() - 1. */
+int muse_home_count(void);
+bool muse_home_get_index(int index, muse_home_entity_t *out);
+/* `prefix` matches the start of an id ("switch.relay_"); the longest match
+ * wins. The string must stay valid. From any task; up to 4 backends and 4
+ * listeners. */
+esp_err_t muse_home_add_backend(const char *prefix, muse_home_backend_t fn);
+esp_err_t muse_home_add_listener(muse_home_listener_t fn, void *arg);
+
+#ifdef __cplusplus
+}
+#endif
