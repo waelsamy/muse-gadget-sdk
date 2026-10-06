@@ -168,7 +168,7 @@ static void on_gesture(lv_event_t *e)
  * page to the screen, so the page has to stop it. */
 static void catch_swipes(lv_obj_t *p)
 {
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_gesture_bubble(p, false);
     lv_obj_add_event_cb(p, on_gesture, LV_EVENT_GESTURE, NULL);
 }
 
@@ -199,8 +199,8 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
     lv_obj_t *p = lv_obj_create(tile);
     lv_obj_remove_style_all(p);
     lv_obj_set_size(p, lv_pct(100), lv_pct(100));
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scrollable(p, false);
+    lv_obj_set_hidden(p, true);
     catch_swipes(p);
 
     lv_obj_t *t = label(p, compact ? &lv_font_montserrat_16 : &lv_font_unscii_16, COLOR_ACCENT, title);
@@ -243,7 +243,7 @@ static lv_obj_t *card(lv_obj_t *list, bool clickable)
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(c, 12, 0);
-    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(c, false);
     return c;
 }
 
@@ -305,7 +305,7 @@ static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int va
     lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(c, 8, 0);
     lv_obj_set_style_pad_ver(c, 6, 0);
-    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(c, false);
 
     label(c, &lv_font_montserrat_20, COLOR_TEXT, text);
     lv_obj_t *v = label(c, &lv_font_montserrat_20, COLOR_ACCENT, "");
@@ -341,7 +341,7 @@ static lv_obj_t *column(lv_obj_t *list)
     lv_obj_set_size(l, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(l, 10, 0);
-    lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(l, false);
     return l;
 }
 
@@ -375,12 +375,12 @@ static void show(lv_obj_t *p)
         return;
     }
     if (prev) {
-        lv_obj_add_flag(prev, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(prev, true);
     }
     if (prev == s_sound) {
         muse_voice_set_monitor(false);
     }
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(p, false);
     s_current = p;
     if (p == s_sound) {
         muse_voice_set_monitor(true);
@@ -470,9 +470,9 @@ static void fit_show_button(bool password)
     lv_obj_align(s_text_show, LV_ALIGN_TOP_MID, (w - show_w) / 2, text_y(76));
     lv_label_set_text(lv_obj_get_child(s_text_show, 0), "Show");
     if (password) {
-        lv_obj_remove_flag(s_text_show, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_text_show, false);
     } else {
-        lv_obj_add_flag(s_text_show, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_text_show, true);
     }
 }
 
@@ -506,7 +506,7 @@ static void build_keyboard(void)
     lv_obj_set_style_text_color(s_text_kb, lv_color_hex(COLOR_TEXT), LV_PART_ITEMS);
     lv_obj_set_style_radius(s_text_kb, 8, LV_PART_ITEMS);
     lv_obj_set_style_border_width(s_text_kb, 0, LV_PART_ITEMS);
-    lv_obj_remove_flag(s_text_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);   /* a sloppy swipe mustn't lose the text */
+    lv_obj_set_gesture_bubble(s_text_kb, false);   /* a sloppy swipe mustn't lose the text */
     lv_keyboard_set_textarea(s_text_kb, s_text_ta);
     lv_obj_add_event_cb(s_text_kb, on_text_ready, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(s_text_kb, on_text_cancel, LV_EVENT_CANCEL, NULL);
@@ -517,8 +517,8 @@ static void build_text_page(lv_obj_t *tile)
     s_text = lv_obj_create(tile);
     lv_obj_remove_style_all(s_text);
     lv_obj_set_size(s_text, lv_pct(100), lv_pct(100));
-    lv_obj_remove_flag(s_text, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_text, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scrollable(s_text, false);
+    lv_obj_set_hidden(s_text, true);
     catch_swipes(s_text);
     lv_obj_t *back = back_button(s_text);
 
@@ -808,8 +808,8 @@ static void tick_wifi(void)
     if (on != lv_obj_has_state(s_wifi_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_wifi_sw, LV_STATE_CHECKED, on);
     }
-    lv_obj_set_flag(s_wifi_scan_btn, LV_OBJ_FLAG_HIDDEN, !on);
-    lv_obj_set_flag(s_wifi_list, LV_OBJ_FLAG_HIDDEN, !on);
+    lv_obj_set_hidden(s_wifi_scan_btn, !on);
+    lv_obj_set_hidden(s_wifi_list, !on);
     set_text(s_wifi_scan_lbl, muse_wifi_scanning() ? "Scanning..." : LV_SYMBOL_REFRESH "  Scan for networks");
     rebuild_saved_list();
     tick_saved_list(&w);
@@ -1028,7 +1028,7 @@ static void build_sound_page(lv_obj_t *tile)
     lv_obj_remove_style_all(meter);
     lv_obj_set_size(meter, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(meter, 8, 0);
-    lv_obj_remove_flag(meter, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(meter, false);
     label(meter, &lv_font_montserrat_16, COLOR_DIM, "Mic level");
     s_mic_val = label(meter, &lv_font_montserrat_16, COLOR_DIM, "");
     lv_obj_align(s_mic_val, LV_ALIGN_TOP_RIGHT, 0, 0);

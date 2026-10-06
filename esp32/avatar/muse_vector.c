@@ -129,7 +129,8 @@ static lv_obj_t *mk_plain(lv_obj_t *parent)
 {
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_clickable(o, false);
+    lv_obj_set_scrollable(o, false);
     return o;
 }
 
@@ -159,7 +160,8 @@ static lv_obj_t *mk_arc(lv_obj_t *parent)
 {
     lv_obj_t *o = lv_arc_create(parent);
     lv_obj_remove_style_all(o);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_clickable(o, false);
+    lv_obj_set_scrollable(o, false);
     lv_obj_remove_style(o, NULL, LV_PART_KNOB);
     lv_obj_set_style_arc_rounded(o, true, LV_PART_INDICATOR);
     lv_arc_set_bg_angles(o, 0, 0);
@@ -182,9 +184,9 @@ static void place(lv_obj_t *o, float cx, float cy, float w, float h)
 static void show(lv_obj_t *o, bool on)
 {
     if (on) {
-        lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(o, false);
     } else {
-        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(o, true);
     }
 }
 
@@ -416,9 +418,9 @@ static void build_foreground(lv_obj_t *root)
 void muse_vector_build(lv_obj_t *root)
 {
     memset(&s_t, 0, sizeof(s_t));
-    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(root, false);
     /* The aura and rings spill past the root; let them show. */
-    lv_obj_add_flag(root, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_set_overflow_visible(root, true);
     build_background(root);
     build_limbs(root);
     build_body(root);

@@ -381,7 +381,7 @@ static lv_obj_t *make_mic(lv_obj_t *parent, int size)
     lv_obj_t *box = lv_obj_create(parent);
     lv_obj_remove_style_all(box);
     lv_obj_set_size(box, size, size);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(box, false);
     int stroke = size / 10 > 1 ? size / 10 : 1;
 
     lv_obj_t *head = lv_obj_create(box);
@@ -395,7 +395,7 @@ static lv_obj_t *make_mic(lv_obj_t *parent, int size)
     lv_obj_set_size(cradle, size * 5 / 8 + stroke, size * 5 / 8 + stroke);
     lv_arc_set_bg_angles(cradle, 0, 180);
     lv_obj_remove_style(cradle, NULL, LV_PART_KNOB);
-    lv_obj_remove_flag(cradle, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(cradle, false);
     lv_obj_set_style_pad_all(cradle, 0, 0);
     lv_obj_set_style_arc_opa(cradle, LV_OPA_TRANSP, LV_PART_INDICATOR);
     lv_obj_set_style_arc_width(cradle, stroke, LV_PART_MAIN);
@@ -547,7 +547,7 @@ static void build_speaker(lv_obj_t *face, int x, int y)
     lv_obj_set_size(s_speaker, SPEAKER_PX, SPEAKER_PX);
     lv_obj_set_style_radius(s_speaker, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(s_speaker, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(s_speaker, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_speaker, false);
     lv_obj_set_ext_click_area(s_speaker, 12);   /* a fingertip is bigger than the circle */
     static const lv_event_code_t EVENTS[] = { LV_EVENT_PRESSED, LV_EVENT_LONG_PRESSED, LV_EVENT_SHORT_CLICKED,
                                               LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST };
@@ -617,16 +617,16 @@ static void set_answer(int which)
     const size_t n = sizeof(s_answers[0].hides) / sizeof(s_answers[0].hides[0]);
     for (size_t i = 0; was && i < n; i++) {
         if (was->hides[i]) {
-            lv_obj_remove_flag(was->hides[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(was->hides[i], false);
         }
     }
     for (size_t i = 0; l && i < n; i++) {
         if (l->hides[i]) {
-            lv_obj_add_flag(l->hides[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(l->hides[i], true);
         }
     }
     if (!muse_board->round) {
-        lv_obj_set_flag(s_ring, LV_OBJ_FLAG_HIDDEN, l != NULL);   /* the reply runs past a rectangle's ring */
+        lv_obj_set_hidden(s_ring, l != NULL);   /* the reply runs past a rectangle's ring */
     }
     if (l) {
         lv_obj_set_size(s_reply_lbl, l->w, l->h);
@@ -752,8 +752,8 @@ static void build_answer(lv_obj_t *face, int ring_in)
     lv_obj_set_style_text_line_space(s_reply_lbl, CAPTION_LINE_SPACE, 0);
     /* Pages come wrapped to fit; the transcript while thinking doesn't. */
     lv_label_set_long_mode(s_reply_lbl, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_remove_flag(s_reply_lbl, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scrollable(s_reply_lbl, false);
+    lv_obj_set_hidden(s_reply_lbl, true);
 
     if (muse_board->touch) {
         build_speaker(face, spk_x, spk_y);
@@ -810,7 +810,7 @@ static void build_screen(void)
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(scr, false);
 
     lv_obj_t *face = scr;
     if (muse_board->touch) {
@@ -838,7 +838,7 @@ static void build_screen(void)
         lv_arc_set_range(s_ring, 0, RING_RANGE);
         lv_arc_set_value(s_ring, 0);
         lv_obj_remove_style(s_ring, NULL, LV_PART_KNOB);
-        lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(s_ring, false);
         lv_obj_set_style_arc_width(s_ring, 6, LV_PART_MAIN);
         lv_obj_set_style_arc_color(s_ring, lv_color_hex(COLOR_RING_BG), LV_PART_MAIN);
         lv_obj_set_style_arc_width(s_ring, 6, LV_PART_INDICATOR);
@@ -871,7 +871,7 @@ static void build_screen(void)
 #if CONFIG_MUSE_VECTOR_AVATAR
     s_canvas = lv_obj_create(face);
     lv_obj_remove_style_all(s_canvas);
-    lv_obj_remove_flag(s_canvas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_canvas, false);
     lv_obj_set_size(s_canvas, s_canvas_px, s_canvas_px);
     muse_vector_build(s_canvas);
 #else
@@ -881,7 +881,7 @@ static void build_screen(void)
 #endif
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
     s_muse_y = s_big_y;
-    lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_canvas, true);
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
     if (s_ring) {
         /* The canvas's black corners reach the bezel; keep the ring on top. */
@@ -892,7 +892,7 @@ static void build_screen(void)
     /* Status line: connectivity icons + power. */
     lv_obj_t *status = lv_obj_create(face);
     lv_obj_remove_style_all(status);
-    lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(status, false);
     lv_obj_set_size(status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -907,7 +907,7 @@ static void build_screen(void)
     s_state_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_unscii_16, 0xffffff);
     lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 2, 0);
     lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, s_small ? 22 : 40 + s_dy);
-    lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
+    lv_obj_set_hidden(s_state_lbl, s_small && !s_tall && s_h < 200);
 
     /* This gadget's own name, dim under the state while it's unpaired: with
      * more than one on the bench, the screen says which one to pick in the
@@ -917,7 +917,7 @@ static void build_screen(void)
     lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, s_small ? 32 : 60 + s_dy);
     /* Same rule as the state label: a square 128 px screen centres Muse over
      * these rows, so there's nowhere to put this without covering the face. */
-    lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
+    lv_obj_set_hidden(s_name_lbl, s_small && !s_tall && s_h < 200);
 
     s_caption_lbl = make_label(face, font_pick(caption_font(), &lv_font_unscii_8), COLOR_CAPTION);
     if (s_small) {
@@ -955,7 +955,7 @@ static void build_screen(void)
     for (int i = 0; i < METER_SEGS; i++) {
         lv_obj_t *seg = lv_obj_create(face);
         lv_obj_remove_style_all(seg);
-        lv_obj_remove_flag(seg, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(seg, false);
         lv_obj_set_size(seg, METER_SEG_PX, METER_SEG_PX);
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(seg, lv_color_hex(COLOR_METER_OFF), 0);
@@ -976,7 +976,7 @@ static void on_cover_event(lv_event_t *e)
         muse_state_set_asleep(false);
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_TRANSP, 0);
     } else if (!muse_state_asleep()) {
-        lv_obj_add_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_cover, true);
     }
 }
 
@@ -985,7 +985,7 @@ static void image_hide_locked(void)
 {
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     if (s_image_buf) {
-        lv_obj_add_flag(s_image, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_image, true);
         lv_image_set_src(s_image, NULL);
         heap_caps_free(s_image_buf);
         s_image_buf = NULL;
@@ -1009,7 +1009,7 @@ static void image_sync(void)
         s_image_dsc.data = (const uint8_t *)s_image_buf;
         muse_menu_close();
         lv_image_set_src(s_image, &s_image_dsc);
-        lv_obj_remove_flag(s_image, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_image, false);
         muse_state_set_asleep(false);
     }
     if (s_image_dirty) {
@@ -1057,7 +1057,7 @@ static void build_overlays(void)
         lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(d, lv_color_hex(COLOR_DOT_OFF), 0);
-        lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(d, false);
         lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
         s_dots[i] = d;
     }
@@ -1066,7 +1066,8 @@ static void build_overlays(void)
      * under the pairing code and sleep cover on the top layer. */
     s_image = lv_image_create(scr);
     lv_obj_set_pos(s_image, 0, 0);
-    lv_obj_add_flag(s_image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_image, true);
+    lv_obj_set_hidden(s_image, true);
     lv_obj_add_event_cb(s_image, on_image_clicked, LV_EVENT_CLICKED, NULL);
 #if CONFIG_MUSE_WATCHER_CAMERA
     s_camera_hint = lv_btn_create(scr);
@@ -1077,7 +1078,7 @@ static void build_overlays(void)
     lv_obj_set_style_border_color(s_camera_hint, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_style_border_width(s_camera_hint, 2, 0);
     lv_obj_set_style_radius(s_camera_hint, 18, 0);
-    lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_camera_hint, true);
     lv_obj_t *hint_text = lv_label_create(s_camera_hint);
     lv_label_set_text(hint_text, "TAP TO TAKE PHOTO");
     lv_obj_center(hint_text);
@@ -1100,8 +1101,8 @@ static void build_overlays(void)
     lv_obj_set_style_bg_color(s_pair, lv_color_hex(0x1a1530), 0);
     lv_obj_set_style_border_color(s_pair, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_style_border_width(s_pair, 2, 0);
-    lv_obj_remove_flag(s_pair, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_pair, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scrollable(s_pair, false);
+    lv_obj_set_hidden(s_pair, true);
     s_pair_title = make_label(s_pair, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
     lv_label_set_text(s_pair_title, "Pairing code");
     s_pair_code = make_label(s_pair, font_pick(&lv_font_montserrat_28, &lv_font_montserrat_20), COLOR_ACCENT);
@@ -1117,7 +1118,8 @@ static void build_overlays(void)
     lv_obj_remove_style_all(s_cover);
     lv_obj_set_size(s_cover, lv_pct(100), lv_pct(100));
     lv_obj_set_style_bg_color(s_cover, lv_color_black(), 0);
-    lv_obj_add_flag(s_cover, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_cover, true);
+    lv_obj_set_hidden(s_cover, true);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_PRESS_LOST, NULL);
@@ -1151,7 +1153,7 @@ static bool update_sleep(void)
             muse_board->panel_sleep(true);
         }
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
-        lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_cover, false);
         s_dark = true;
     } else if (!asleep && s_dark) {
         s_dark = false;
@@ -1160,7 +1162,7 @@ static bool update_sleep(void)
         }
         /* Woken by a button: drop the cover now. Woken by touch: on release. */
         if (lv_obj_get_style_bg_opa(s_cover, 0) == LV_OPA_COVER) {
-            lv_obj_add_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(s_cover, true);
         }
     }
     if (!s_dark) {
@@ -1207,14 +1209,14 @@ static void update_chrome(float now)
         int page = lv_tileview_get_tile_active(s_tv) == s_settings;
         bool subpage = muse_settings_ui_in_subpage();
         bool swipe = !page || !subpage;
-        if (swipe != lv_obj_has_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE)) {
-            lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, swipe);
+        if (swipe != lv_obj_is_scrollable(s_tv)) {
+            lv_obj_set_scrollable(s_tv, swipe);
         }
         int shown = page * 2 + subpage;
         if (shown != s_shown_page) {
             for (int i = 0; i < 2; i++) {
                 lv_obj_set_style_bg_color(s_dots[i], lv_color_hex(i == page ? COLOR_ACCENT : COLOR_DOT_OFF), 0);
-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, page && subpage);
+                lv_obj_set_hidden(s_dots[i], page && subpage);
             }
             s_shown_page = shown;
         }
@@ -1279,19 +1281,19 @@ static void update_chrome(float now)
             lv_label_set_text(s_pair_hint, hint);
         }
     }
-    lv_obj_set_flag(s_pair, LV_OBJ_FLAG_HIDDEN, !b.passkey && !confirm);
+    lv_obj_set_hidden(s_pair, !b.passkey && !confirm);
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
     if (s_speaker && (int)speaker != s_shown_speaker) {
         show_speaker(speaker);
     }
-    if (s_speaker && paired == lv_obj_has_flag(s_speaker, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_set_flag(s_speaker, LV_OBJ_FLAG_HIDDEN, !paired);
+    if (s_speaker && paired == lv_obj_is_hidden(s_speaker)) {
+        lv_obj_set_hidden(s_speaker, !paired);
     }
     /* Unpaired, a press only says "SET UP MUSE FIRST", so the mic goes too.
      * While a reply's layout is up it decides; that's only ever paired. */
-    if (s_answer < 0 && paired == lv_obj_has_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_set_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN, !paired);
+    if (s_answer < 0 && paired == lv_obj_is_hidden(s_mic_icon)) {
+        lv_obj_set_hidden(s_mic_icon, !paired);
     }
 }
 
@@ -1315,9 +1317,9 @@ static void set_meter_visible(bool visible)
     invalidate_meter();
     for (int i = 0; i < METER_SEGS; i++) {
         if (visible) {
-            lv_obj_remove_flag(s_meter[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(s_meter[i], false);
         } else {
-            lv_obj_add_flag(s_meter[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(s_meter[i], true);
         }
     }
     s_meter_visible = visible;
@@ -1448,9 +1450,9 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
         lv_label_set_text(lbl, caption);
-        lv_obj_set_flag(lbl, LV_OBJ_FLAG_HIDDEN, !caption[0]);
+        lv_obj_set_hidden(lbl, !caption[0]);
         if (s_reply_lbl) {
-            lv_obj_add_flag(answer >= 0 ? s_caption_lbl : s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(answer >= 0 ? s_caption_lbl : s_reply_lbl, true);
         }
     }
     update_power(now);
@@ -1615,7 +1617,7 @@ void muse_ui_show_face(void)
     if (!s_tv) {
         return;
     }
-    lv_obj_add_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_tv, true);
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_ON);
 }
 
@@ -1624,7 +1626,7 @@ void muse_ui_set_swipe_enabled(bool enabled)
     if (!s_tv) {
         return;
     }
-    lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, enabled);
+    lv_obj_set_scrollable(s_tv, enabled);
     s_shown_page = -1;
     s_next_settings_tick = 0;
 }
@@ -1690,7 +1692,7 @@ void muse_ui_image_hide(void)
     muse_board->display_lock(-1);
     image_hide_locked();
 #if CONFIG_MUSE_WATCHER_CAMERA
-    if (s_camera_hint) lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
+    if (s_camera_hint) lv_obj_set_hidden(s_camera_hint, true);
 #endif
     muse_board->display_unlock();
 }
@@ -1700,8 +1702,8 @@ void muse_ui_camera_hint(bool visible)
 {
     if (!s_ready || !s_camera_hint) return;
     muse_board->display_lock(-1);
-    if (visible) lv_obj_remove_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
+    if (visible) lv_obj_set_hidden(s_camera_hint, false);
+    else lv_obj_set_hidden(s_camera_hint, true);
     muse_board->display_unlock();
 }
 #endif
