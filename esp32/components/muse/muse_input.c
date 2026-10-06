@@ -95,7 +95,7 @@ static void power_off(void)
     muse_state_set_caption("GOODBYE!");
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
     esp_err_t err = muse_board->power_off();
-    if (err == ESP_OK) {
+    if (err == ESP_OK && muse_board->relay_count) {
         /* The board stays on with its screen off: asleep, so a touch or a press wakes it. */
         muse_state_set_mode(MUSE_MODE_IDLE);
         muse_state_set_caption("%s", "");
