@@ -337,7 +337,9 @@ How Muse treats the relays:
   set the option to 0 and rebuild. With the wrong level every control is
   inverted.
 - Switch them in Settings > Relays, or with the Relay 1 and Relay 2 cards on
-  the Home page. A relay closes at most once every half second and opens at
+  the Home page. A tap opens a relay. Closing one is deliberate: hold its
+  card until the ring around the icon fills (0.6 s), or tap its switch in
+  Settings twice within 4 s. A relay closes at most once every half second and opens at
   once, and every change is logged (`board: relay 1 closed`, with
   `muse_relays: relay 1: close from settings` before it). For loads that
   mustn't run together, `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one

@@ -40,6 +40,7 @@ typedef struct {
     lv_subject_t * on;    /* int: 0/1 */
     lv_subject_t * level; /* int: 0..100 (brightness, speed, position) */
     const char * on_text; /* a switch card's state while on; NULL: "On" */
+    bool confirm_on;      /* a switch whose card turns it on only with a hold (scr_home.c), e.g. a relay */
 } entity_t;
 
 /* A device build can append entities (e.g. the panel's relays) with a model_extra.h on its include path that

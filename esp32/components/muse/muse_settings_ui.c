@@ -111,7 +111,10 @@ static lv_obj_t *s_sleep_checks[SLEEP_COUNT];
 
 #if CONFIG_MUSE_RELAYS
 /* Relays page. */
+#define RELAY_ARM_US 4000000   /* a second tap within this closes the relay */
 static lv_obj_t *s_home_relays, *s_relay_sw[MUSE_RELAYS_MAX], *s_relay_restore_sw, *s_relay_status;
+static int s_relay_armed = -1;
+static int64_t s_relay_armed_us;
 #endif
 
 /* Battery page. */
@@ -1129,6 +1132,8 @@ static int relays_shown(void)
     return muse_board->relay_count < MUSE_RELAYS_MAX ? muse_board->relay_count : MUSE_RELAYS_MAX;
 }
 
+/* One tap opens a relay; closing one takes a second tap within a few seconds,
+ * so a wipe or a stray touch doesn't power its load. */
 static void on_relay_sw(lv_event_t *e)
 {
     lv_obj_t *sw = lv_event_get_target(e);
@@ -1136,7 +1141,19 @@ static void on_relay_sw(lv_event_t *e)
         if (sw != s_relay_sw[i]) {
             continue;
         }
-        esp_err_t err = muse_relays_set(i, lv_obj_has_state(sw, LV_STATE_CHECKED), "settings");
+        bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+        int64_t now = esp_timer_get_time();
+        if (on && !(s_relay_armed == i && now - s_relay_armed_us < RELAY_ARM_US)) {
+            lv_obj_set_state(sw, LV_STATE_CHECKED, muse_board->relay_get(i));
+            s_relay_armed = i;
+            s_relay_armed_us = now;
+            char buf[40];
+            snprintf(buf, sizeof(buf), "Tap again to close relay %d.", i + 1);
+            set_text(s_relay_status, buf);
+            return;
+        }
+        s_relay_armed = -1;
+        esp_err_t err = muse_relays_set(i, on, "settings");
         if (err != ESP_OK) {
             lv_obj_set_state(sw, LV_STATE_CHECKED, muse_board->relay_get(i));
         }
@@ -1156,6 +1173,7 @@ static void build_relays_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_relays = page(tile, "RELAYS", true, &list);
+    s_relay_armed = -1;
     for (int i = 0; i < relays_shown(); i++) {
         char name[16];
         snprintf(name, sizeof(name), "Relay %d", i + 1);
@@ -1163,13 +1181,18 @@ static void build_relays_page(lv_obj_t *tile)
     }
     s_relay_status = note(list, "");
     s_relay_restore_sw = switch_row(list, "Restore after power loss", muse_relays_restore(), on_relay_restore_sw);
-    note(list, "Relays start open. With restore on, they're set back as they were 5 s after power returns, or "
-               "after a RESET press or a reflash, but never after a crash or a restart. Turn it off before working "
-               "on anything wired to them. Mains wiring must be installed by a qualified electrician.");
+    note(list, "Closing a relay takes a second tap here, or a hold on its Home card. Relays start open. With "
+               "restore on, they're set back as they were 5 s after power returns, or after a RESET press or a "
+               "reflash, but never after a crash or a restart. Turn it off before working on anything wired to "
+               "them. Mains wiring must be installed by a qualified electrician.");
 }
 
 static void tick_relays(void)
 {
+    if (s_relay_armed >= 0 && esp_timer_get_time() - s_relay_armed_us >= RELAY_ARM_US) {
+        s_relay_armed = -1;
+        set_text(s_relay_status, "");
+    }
     for (int i = 0; i < relays_shown(); i++) {
         bool on = muse_board->relay_get(i);
         if (on != lv_obj_has_state(s_relay_sw[i], LV_STATE_CHECKED)) {

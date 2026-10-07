@@ -19,10 +19,11 @@
 #include "sdkconfig.h"
 
 /* The board's own entities after the panel's demo ones (src/model.h): the 86
- * panel's two relays, as Home cards, driven by muse_home_relays.c. */
+ * panel's two relays, as Home cards, driven by muse_home_relays.c. A card
+ * closes its relay only after a hold (confirm_on); a tap opens it. */
 #if CONFIG_MUSE_RELAYS
 #define MODEL_EXTRA_ENTITY_COUNT 2
-#define MODEL_EXTRA_ENTITIES                                                   \
-    { .id = "switch.relay_1", .name = "Relay 1", .kind = ENT_SWITCH },         \
-    { .id = "switch.relay_2", .name = "Relay 2", .kind = ENT_SWITCH },
+#define MODEL_EXTRA_ENTITIES                                                               \
+    { .id = "switch.relay_1", .name = "Relay 1", .kind = ENT_SWITCH, .confirm_on = true }, \
+    { .id = "switch.relay_2", .name = "Relay 2", .kind = ENT_SWITCH, .confirm_on = true },
 #endif

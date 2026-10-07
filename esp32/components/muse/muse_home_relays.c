@@ -16,10 +16,12 @@
 
 /*
  * The 86 panel's relays as the home pages' "switch.relay_1" and
- * "switch.relay_2" cards. A card's tap goes through muse_relays_set(), with
- * its 500 ms limit, interlock and restore state, and the card shows what the
- * relay did. Only a touch closes a relay: requests from anywhere else are
- * refused until such a path has its own confirmation.
+ * "switch.relay_2" cards. A card opens its relay on a tap and closes it only
+ * after a hold (confirm_on in muse_home/port/model_extra.h). Its request goes
+ * through muse_relays_set(), with its 500 ms limit, interlock and restore
+ * state, and the card shows what the relay did. Only a touch closes a relay:
+ * requests from anywhere else are refused until such a path has its own
+ * confirmation.
  */
 #include "muse_home_relays.h"
 

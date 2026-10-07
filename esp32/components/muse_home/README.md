@@ -90,8 +90,11 @@ setpoint. `include/muse_home.h` has the API:
   touch handler, never from firmware or a command.
 - `muse_home_get(id, &entity)` reads the confirmed state from any task.
 
-`components/muse/muse_home_relays.c` is the relays' backend. A card tap goes
-through `muse_relays_set()`, so the 500 ms limit on closing, the optional interlock
+`components/muse/muse_home_relays.c` is the relays' backend. The relay cards
+are `confirm_on` (`port/model_extra.h`): one closes its relay only after a
+600 ms hold, shown by a ring around its icon, and a tap opens it, so a wipe or
+a stray touch never closes one. A card's request goes through
+`muse_relays_set()`, so the 500 ms limit on closing, the optional interlock
 (`CONFIG_MUSE_RELAYS_INTERLOCK`) and the restore state all apply. The card
 always shows the relay's real state: after a refused tap, and after a change
 on the Relays page in settings. The backend takes only `MUSE_HOME_SRC_UI`: only a person closes a relay (`AGENTS.md`,

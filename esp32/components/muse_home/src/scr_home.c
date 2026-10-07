@@ -27,6 +27,9 @@
  * Root page 0 (NAV5_SPEC 8.1): a long press on a light or fan card opens it on the Dimmer page. From 120 ms into
  * the press the card is selected in the parked Dimmer so its warm snapshot is patched while the finger rests (a
  * tap reverts it); the settings button pre-renders the Settings page from the press.
+ *
+ * A confirm_on switch (a relay) turns on only after a HOLD_MS press, shown by a ring around its icon, so a wipe or
+ * a stray touch never closes it; a tap still turns it off.
  */
 #include "ui.h"
 #include "pace_api.h"
@@ -58,6 +61,7 @@ typedef struct {
 #define DIM_REST_MS 120   /* the header changes only once the list is still: its repaint never lands in motion */
 #define CARD_H_SQ   208   /* 720x720: rows 1-2 end at 640, above the page dots; row 3 peeks under them */
 #define SPEC_DELAY  120   /* one-shot: a resting finger selects the card in the Dimmer (speculative, reverted) */
+#define HOLD_MS     600   /* a confirm_on switch turns on after this long a press */
 
 static card_t cards[MODEL_ENTITY_COUNT];
 static lv_obj_t * list;
@@ -81,6 +85,7 @@ static int32_t card_h = T_CARD_H;
 static lv_timer_t * spec_timer;
 static entity_t * spec_prev;       /* Dimmer selection before the speculative one */
 static bool spec_on;
+static lv_obj_t * hold_ring;       /* the confirm_on hold's progress, on the pressed card's slot */
 
 static const icon_t kind_icon[] = {
     [ENT_LIGHT] = ICON_BULB, [ENT_SWITCH] = ICON_PLUG, [ENT_FAN] = ICON_FAN, [ENT_COVER] = ICON_BLINDS,
@@ -279,7 +284,8 @@ static void card_state_text(const card_t * c, bool on, int32_t level, char * buf
             lv_snprintf(buf, len, "%d%% open", (int)level);
             break;
         case ENT_SWITCH:
-            lv_snprintf(buf, len, "%s", on ? (c->entity->on_text ? c->entity->on_text : "On") : "Off");
+            lv_snprintf(buf, len, "%s", on ? (c->entity->on_text ? c->entity->on_text : "On")
+                        : c->entity->confirm_on ? "Hold to turn on" : "Off");
             break;
     }
 }
@@ -508,6 +514,78 @@ static void spec_end(void)
     spec_on = false;
 }
 
+/* ---- hold to turn on: a confirm_on switch ---- */
+
+static bool card_needs_hold(const card_t * c)
+{
+    return c->entity->confirm_on && !lv_subject_get_int(c->entity->on);
+}
+
+static void hold_exec(void * ring, int32_t v)
+{
+    lv_arc_set_value(ring, v);
+}
+
+static void hold_stop(void)
+{
+    if(!hold_ring) return;
+    lv_anim_delete(hold_ring, hold_exec);
+    lv_obj_set_hidden(hold_ring, true);
+}
+
+static void hold_done_cb(lv_anim_t * a)
+{
+    card_t * c = lv_anim_get_user_data(a);
+    lv_obj_set_hidden(hold_ring, true);
+    if(pressed == c && card_needs_hold(c)) model_toggle(c->entity);
+}
+
+static lv_obj_t * hold_ring_create(lv_obj_t * parent)
+{
+    lv_obj_t * r = lv_arc_create(parent);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_clickable(r, false);
+    lv_arc_set_rotation(r, 270);
+    lv_arc_set_bg_angles(r, 0, 360);
+    lv_arc_set_range(r, 0, HOLD_MS);
+    lv_obj_set_style_arc_width(r, S(6), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(r, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(r, 50, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(r, S(6), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(r, C_TEAL_A, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(r, true, LV_PART_INDICATOR);
+    return r;
+}
+
+/* The ring goes around the icon of the lifted card, scaled to PRESS_SCALE about the card's centre. */
+static void hold_begin(card_t * c)
+{
+    if(!hold_ring) hold_ring = hold_ring_create(c->slot);
+    lv_obj_set_parent(hold_ring, c->slot);
+    lv_area_t s, b;
+    lv_obj_get_coords(c->src, &s);
+    lv_obj_get_coords(c->badge, &b);
+    int32_t cx = lv_area_get_width(&s) / 2;
+    int32_t cy = lv_area_get_height(&s) / 2;
+    int32_t bx = (b.x1 + b.x2) / 2 - s.x1;
+    int32_t by = (b.y1 + b.y2) / 2 - s.y1;
+    int32_t d = (lv_area_get_width(&b) + S(16)) * PRESS_SCALE / LV_SCALE_NONE;
+    lv_obj_set_size(hold_ring, d, d);
+    lv_obj_set_pos(hold_ring, cx + (bx - cx) * PRESS_SCALE / LV_SCALE_NONE - d / 2,
+                   cy + (by - cy) * PRESS_SCALE / LV_SCALE_NONE - d / 2);
+    lv_arc_set_value(hold_ring, 0);
+    lv_obj_set_hidden(hold_ring, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, hold_ring);
+    lv_anim_set_exec_cb(&a, hold_exec);
+    lv_anim_set_values(&a, 0, HOLD_MS);
+    lv_anim_set_duration(&a, HOLD_MS);
+    lv_anim_set_user_data(&a, c);
+    lv_anim_set_completed_cb(&a, hold_done_cb);
+    lv_anim_start(&a);
+}
+
 static void card_event_cb(lv_event_t * e)
 {
     card_t * c = lv_event_get_user_data(e);
@@ -515,18 +593,21 @@ static void card_event_cb(lv_event_t * e)
         case LV_EVENT_PRESSED:
             press_begin(c);
             if(card_opens_dimmer(c)) spec_begin(c);
+            if(card_needs_hold(c)) hold_begin(c);
             break;
         case LV_EVENT_RELEASED:
             press_release(c);
             spec_end();
+            hold_stop();
             break;
         case LV_EVENT_PRESS_LOST:
         case LV_EVENT_INDEV_RESET:
             press_reset(c);
             spec_end();
+            hold_stop();
             break;
         case LV_EVENT_SHORT_CLICKED:
-            model_toggle(c->entity);
+            if(!card_needs_hold(c)) model_toggle(c->entity);
             break;
         case LV_EVENT_LONG_PRESSED:
             if(!card_opens_dimmer(c) || nav_busy()) break;
@@ -545,6 +626,7 @@ static void list_scroll_begin_cb(lv_event_t * e)
 {
     if(pressed) press_release(pressed);
     spec_end();
+    hold_stop();
 }
 
 /* ---- card construction ---- */

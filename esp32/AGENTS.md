@@ -187,9 +187,10 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   runs before `app_main`. Keep that order, and don't add pulls. Before it
   runs (ROM, bootloader), only the base board's own bias holds the relays,
   unverified on hardware.
-- Only a person closes a relay: the Relays page in settings, a relay card on
-  the Home page (`muse_home_relays.c`, which refuses any request that isn't a
-  touch), or "Restore after power loss", which is off by default, waits 5 s
+- Only a person closes a relay, and on purpose: two taps on its switch on
+  the Relays page in settings, a hold on its card on the Home page
+  (`confirm_on` in `muse_home/port/model_extra.h`; `muse_home_relays.c`
+  refuses any request that isn't a touch), or "Restore after power loss", which is off by default, waits 5 s
   and never restores after a panic, watchdog, brownout or restart
   (`muse_relays.c`). Don't add a code path that closes one on its own, such
   as on boot, a timer or a command, without the user asking for it. Never
