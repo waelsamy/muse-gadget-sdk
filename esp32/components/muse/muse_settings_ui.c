@@ -1185,8 +1185,9 @@ static void build_relays_page(lv_obj_t *tile)
     s_relay_restore_sw = switch_row(list, "Restore after power loss", muse_relays_restore(), on_relay_restore_sw);
     note(list, "Closing a relay takes a second tap here, or a hold on its Home card. Relays start open. With "
                "restore on, they're set back as they were 10 s after power returns, or after a RESET press or a "
-               "reflash, but never after a crash or a restart. Turn it off before working on anything wired to "
-               "them. Mains wiring must be installed by a qualified electrician.");
+               "reflash, but never after a crash or a restart. Turn restore off before flashing or pressing RESET. "
+               "Before working on anything wired to the relays, switch off its circuit breaker: an open relay "
+               "doesn't isolate the wiring. Mains wiring must be installed by a qualified electrician.");
 }
 
 static void tick_relays(void)

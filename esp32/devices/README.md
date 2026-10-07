@@ -351,8 +351,13 @@ How Muse treats the relays:
   crash, a watchdog reset, a brownout or a restart. A RESET press or a
   reflash counts as power returning (the P4 can't tell them apart, and the
   serial port's auto-reset drives RESET when flashing or opening the
-  monitor): with restore on, the relays close again. Turn it off before
-  working on anything wired to them.
+  monitor): with restore on, the relays close again. Turn restore off
+  before flashing or pressing RESET.
+- Before working on anything wired to the relays, switch off its circuit
+  breaker. An open relay doesn't isolate the wiring: its contact isn't an
+  isolator, it may switch only one pole, and the panel's own supply and the
+  load circuit stay live. Turning a relay or restore off in software never
+  makes the wiring safe to touch.
 - A restart, an update or a crash opens both relays and leaves them open: a
   load turns off mid-operation. If the UI hangs for 10 s, a watchdog
   restarts the panel, which opens them too.

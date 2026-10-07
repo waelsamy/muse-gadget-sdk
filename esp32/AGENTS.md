@@ -177,6 +177,11 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   qualified electrician, once the relays' contact rating is confirmed: the
   base board schematic ("86 Panel Bottom Board" on the Waveshare wiki) shows
   HLS8L-family relays, but not which variant.
+- Before anyone works on anything wired to the relays, its circuit breaker
+  must be off: an open relay doesn't isolate the wiring (it may switch only
+  one pole, and the panel's supply and the load circuit stay live). Never
+  write docs or UI text that suggest a relay, or turning restore off, makes
+  the wiring safe to touch.
 - Turn "Restore after power loss" off before flashing or resetting a panel
   that has anything wired to the relays. The P4 reports a reset-pin reset (a
   RESET press, or the auto-reset at the start and end of `board.sh flash` and
