@@ -161,6 +161,8 @@ int main(int argc, char **argv) {
 '''
 
 RESTORE_FAKES = COMMON + r'''
+#include <stdio.h>
+#include <string.h>
 typedef struct {
     int relay_count;
     esp_err_t (*relay_set)(int ch, bool on);
@@ -179,22 +181,82 @@ typedef enum {
 } esp_reset_reason_t;
 typedef struct lv_timer_t lv_timer_t;
 typedef void (*lv_timer_cb_t)(lv_timer_t *t);
-struct lv_timer_t { lv_timer_cb_t cb; uint32_t period; int repeat; bool live; };
+struct lv_timer_t { lv_timer_cb_t cb; uint32_t period; bool live; };
 static lv_timer_t timer;
+static uint32_t tick_ms;
+static uint32_t lv_tick_get(void) { return tick_ms; }
+static uint32_t lv_tick_elaps(uint32_t prev) { return tick_ms - prev; }
 static lv_timer_t *lv_timer_create(lv_timer_cb_t cb, uint32_t period, void *user_data) {
     (void)user_data;
     assert(!timer.live);
-    timer = (lv_timer_t){ cb, period, -1, true };
+    timer = (lv_timer_t){ cb, period, true };
     return &timer;
 }
-static void lv_timer_set_repeat_count(lv_timer_t *t, int32_t n) { t->repeat = n; }
 static void lv_timer_delete(lv_timer_t *t) { assert(t->live); t->live = false; }
-/* LVGL runs a one-shot timer once, then deletes it. */
-static void timer_fires(void) {
-    assert(timer.live && timer.repeat == 1);
-    timer.live = false;
+/* The repeating timer at `ms` since it was made. */
+static void timer_runs_at(uint32_t ms) {
+    assert(timer.live);
+    tick_ms = ms;
     timer.cb(&timer);
 }
+/* The banner: objects on the top layer, a label's text and Cancel's click. */
+typedef struct lv_event_t lv_event_t;
+typedef void (*lv_event_cb_t)(lv_event_t *e);
+typedef struct lv_obj_t lv_obj_t;
+struct lv_obj_t { lv_obj_t *parent; bool live; char text[96]; lv_event_cb_t clicked; };
+static lv_obj_t objs[8], top_layer = { NULL, true, "", NULL };
+static int obj_count;
+static lv_obj_t *lv_layer_top(void) { return &top_layer; }
+static lv_obj_t *obj_create(lv_obj_t *parent) {
+    assert(obj_count < 8 && parent->live);
+    objs[obj_count] = (lv_obj_t){ parent, true, "", NULL };
+    return &objs[obj_count++];
+}
+#define lv_obj_create obj_create
+#define lv_label_create obj_create
+#define lv_button_create obj_create
+static bool on_screen(const lv_obj_t *o) {
+    for (; o; o = o->parent) {
+        if (!o->live) return false;
+    }
+    return true;
+}
+static void lv_obj_delete_async(lv_obj_t *o) { assert(on_screen(o)); o->live = false; }
+static void lv_label_set_text(lv_obj_t *o, const char *t) { snprintf(o->text, sizeof(o->text), "%s", t); }
+static const char *lv_label_get_text(const lv_obj_t *o) { return o->text; }
+#define LV_EVENT_CLICKED 7
+static void lv_obj_add_event_cb(lv_obj_t *o, lv_event_cb_t cb, int code, void *user_data) {
+    (void)user_data;
+    assert(code == LV_EVENT_CLICKED);
+    o->clicked = cb;
+}
+static lv_obj_t *cancel_button(void) {
+    for (int i = 0; i < obj_count; i++) {
+        if (objs[i].clicked && on_screen(&objs[i])) return &objs[i];
+    }
+    return NULL;
+}
+#define LV_STYLE_ONLY(...) ((void)0)
+#define lv_obj_remove_style_all LV_STYLE_ONLY
+#define lv_obj_set_size LV_STYLE_ONLY
+#define lv_obj_align LV_STYLE_ONLY
+#define lv_obj_set_style_bg_opa LV_STYLE_ONLY
+#define lv_obj_set_style_bg_color LV_STYLE_ONLY
+#define lv_obj_set_style_border_side LV_STYLE_ONLY
+#define lv_obj_set_style_border_width LV_STYLE_ONLY
+#define lv_obj_set_style_border_color LV_STYLE_ONLY
+#define lv_obj_set_style_pad_hor LV_STYLE_ONLY
+#define lv_obj_set_style_pad_ver LV_STYLE_ONLY
+#define lv_obj_set_style_pad_column LV_STYLE_ONLY
+#define lv_obj_set_flex_flow LV_STYLE_ONLY
+#define lv_obj_set_flex_align LV_STYLE_ONLY
+#define lv_obj_set_scrollable LV_STYLE_ONLY
+#define lv_obj_set_style_text_font LV_STYLE_ONLY
+#define lv_obj_set_style_text_color LV_STYLE_ONLY
+#define lv_label_set_long_mode LV_STYLE_ONLY
+#define lv_obj_set_flex_grow LV_STYLE_ONLY
+#define lv_obj_set_style_radius LV_STYLE_ONLY
+#define lv_obj_set_ext_click_area LV_STYLE_ONLY
 static esp_reset_reason_t reason = ESP_RST_POWERON;
 static esp_reset_reason_t esp_reset_reason(void) { return reason; }
 typedef int nvs_handle_t;
@@ -220,22 +282,43 @@ RESTORE_TESTS = r'''
 static void off_by_default(void) {
     nvs_on = 3;
     muse_relays_init();
-    assert(!muse_relays_restore() && relay_sets == 0 && writes == 0 && !timer.live);
+    assert(!muse_relays_restore() && relay_sets == 0 && writes == 0 && !timer.live && !obj_count);
     assert(muse_relays_set(0, true, "test") == ESP_OK && relay[0] && writes == 0);   /* not saved while off */
 }
-/* Power-on (or the reset pin): the saved relays close 5 s later. */
+/* Power-on (or the reset pin): the saved relays close 10 s later, counted down on a banner. */
 static void power_on_restores(void) {
     nvs_restore = 1; nvs_on = 2;
     muse_relays_init();
-    assert(muse_relays_restore() && relay_sets == 0 && timer.live && timer.period == 5000);
-    timer_fires();
+    lv_obj_t *banner = s_banner;
+    assert(muse_relays_restore() && relay_sets == 0 && timer.live && on_screen(banner) && cancel_button());
+    assert(banner->parent == &top_layer && !strcmp(s_banner_text->text, "Relay 2 turns on in 10 s"));
+    assert(muse_relays_restore_pending_s() == 10);
+    timer_runs_at(9001);
+    assert(relay_sets == 0 && !strcmp(s_banner_text->text, "Relay 2 turns on in 1 s"));
+    timer_runs_at(10000);
     assert(!relay[0] && relay[1] && relay_sets == 1);
+    assert(!timer.live && !on_screen(banner) && !s_banner && muse_relays_restore_pending_s() == 0);
+}
+static void banner_names_every_relay(void) {
+    nvs_restore = 1; nvs_on = 3;
+    muse_relays_init();
+    assert(!strcmp(s_banner_text->text, "Relays 1 and 2 turn on in 10 s"));
+}
+/* Cancel on the banner: nothing closes. */
+static void banner_cancel(void) {
+    nvs_restore = 1; nvs_on = 3;
+    muse_relays_init();
+    lv_obj_t *banner = s_banner;
+    timer_runs_at(4000);
+    cancel_button()->clicked(NULL);
+    assert(!timer.live && !on_screen(banner) && !cancel_button() && muse_relays_restore_pending_s() == 0);
+    assert(relay_sets == 0 && !relay[0] && !relay[1] && muse_relays_restore() && nvs_on == 3);
 }
 static void crash_stays_open(int why) {
     reason = (esp_reset_reason_t)why;
     nvs_restore = 1; nvs_on = 3;
     muse_relays_init();
-    assert(relay_sets == 0 && !relay[0] && !relay[1] && !timer.live);
+    assert(relay_sets == 0 && !relay[0] && !relay[1] && !timer.live && !obj_count);
     assert(nvs_on == 0);   /* a later power loss doesn't bring back the old state */
 }
 static void saves_while_on(void) {
@@ -253,7 +336,8 @@ static void saves_while_on(void) {
 static void restore_cancelled(int how) {
     nvs_restore = 1; nvs_on = 3;
     muse_relays_init();
-    assert(timer.live);
+    lv_obj_t *banner = s_banner;
+    assert(timer.live && on_screen(banner));
     if (how) {
         muse_relays_set_restore(false);
         assert(relay_sets == 0);
@@ -261,12 +345,12 @@ static void restore_cancelled(int how) {
         assert(muse_relays_set(1, true, "test") == ESP_OK && relay_sets == 1);
         assert(nvs_on == 2);
     }
-    assert(!timer.live && !relay[0]);
+    assert(!timer.live && !relay[0] && !on_screen(banner));
 }
 static void nothing_to_restore(void) {
     nvs_restore = 1; nvs_on = 0;
     muse_relays_init();
-    assert(!timer.live && relay_sets == 0);
+    assert(!timer.live && relay_sets == 0 && !obj_count);
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -278,6 +362,8 @@ int main(int argc, char **argv) {
     case 3: restore_cancelled(0); break;
     case 4: restore_cancelled(1); break;
     case 5: nothing_to_restore(); break;
+    case 6: banner_names_every_relay(); break;
+    case 7: banner_cancel(); break;
     default:
         if (t >= 100) { crash_stays_open(t - 100); break; }
         return 2;
@@ -346,8 +432,13 @@ class P4_86Relays(unittest.TestCase):
     def test_restore_is_off_by_default(self):
         subprocess.run([str(self.restore), "0"], check=True)
 
-    def test_power_on_restores_saved_relays_after_a_delay(self):
-        subprocess.run([str(self.restore), "1"], check=True)
+    def test_power_on_restores_saved_relays_after_a_countdown_banner(self):
+        for case in (1, 6):
+            with self.subTest(case=case):
+                subprocess.run([str(self.restore), str(case)], check=True)
+
+    def test_cancel_on_the_banner_stops_a_pending_restore(self):
+        subprocess.run([str(self.restore), "7"], check=True)
 
     def test_states_are_saved_only_while_restore_is_on(self):
         subprocess.run([str(self.restore), "2"], check=True)
