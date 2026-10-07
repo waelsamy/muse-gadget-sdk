@@ -29,6 +29,11 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# ESP32-P4NRW32 (no X suffix) is silicon v1.x; IDF 6.0 builds for v3.1+ by default and the two
+# images are mutually exclusive. A board with a P4NRW32X needs this line removed.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+# The P4's hex PSRAM speed (v1.x caps it at 200 MHz), not the S3 quad default from sdkconfig.defaults.
+CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 CONFIG_CACHE_L2_CACHE_256KB=y
 CONFIG_CACHE_L2_CACHE_LINE_128B=y
