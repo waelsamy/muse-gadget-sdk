@@ -345,13 +345,14 @@ How Muse treats the relays:
   mustn't run together, `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one
   relay while the other is closed or within 200 ms of it opening.
 - **Restore after power loss**, on the same page, is off by default. On, the
-  relays go back to how they were 5 s after the power comes back, unless you
-  switch one or turn restore off first. They stay open after a crash, a
-  watchdog reset, a brownout or a restart. A RESET press or a reflash counts
-  as power returning (the P4 can't tell them apart, and the serial port's
-  auto-reset drives RESET when flashing or opening the monitor): with
-  restore on, the relays close again. Turn it off before working on
-  anything wired to them.
+  relays go back to how they were 10 s after the power comes back, unless
+  you switch one, turn restore off or tap Cancel first: a banner over every
+  screen counts down the relays about to turn on. They stay open after a
+  crash, a watchdog reset, a brownout or a restart. A RESET press or a
+  reflash counts as power returning (the P4 can't tell them apart, and the
+  serial port's auto-reset drives RESET when flashing or opening the
+  monitor): with restore on, the relays close again. Turn it off before
+  working on anything wired to them.
 - A restart, an update or a crash opens both relays and leaves them open: a
   load turns off mid-operation. If the UI hangs for 10 s, a watchdog
   restarts the panel, which opens them too.

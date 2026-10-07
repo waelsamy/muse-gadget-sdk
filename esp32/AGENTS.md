@@ -181,7 +181,7 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   that has anything wired to the relays. The P4 reports a reset-pin reset (a
   RESET press, or the auto-reset at the start and end of `board.sh flash` and
   when a monitor opens the port) as a power-on, so with restore on the relays
-  close again 5 s later.
+  close again 10 s later, after a countdown banner with a Cancel button.
 - Every relay starts open. `board_waveshare_p4_4b.c` powers LDO VO4 and sets
   each relay pin's level before making it an output, in a constructor that
   runs before `app_main`. Keep that order, and don't add pulls. Before it
@@ -190,11 +190,13 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - Only a person closes a relay, and on purpose: two taps on its switch on
   the Relays page in settings, a hold on its card on the Home page
   (`confirm_on` in `muse_home/port/model_extra.h`; `muse_home_relays.c`
-  refuses any request that isn't a touch), or "Restore after power loss", which is off by default, waits 5 s
-  and never restores after a panic, watchdog, brownout or restart
-  (`muse_relays.c`). Don't add a code path that closes one on its own, such
-  as on boot, a timer or a command, without the user asking for it. Never
-  call `muse_board->relay_set` directly: go through `muse_relays_set()`.
+  refuses any request that isn't a touch), or "Restore after power loss",
+  which is off by default, counts down 10 s on a banner over every screen
+  (Cancel stops it) and never restores after a panic, watchdog, brownout or
+  restart (`muse_relays.c`). Don't add a code path that closes one on its
+  own, such as on boot, a timer or a command, without the user asking for
+  it. Never call `muse_board->relay_set` directly: go through
+  `muse_relays_set()`.
 - Keep the 500 ms minimum from a relay's last change to it closing again
   (opening is never refused), the interlock check in the board driver, and
   the log line for each change (`board: relay N closed`).

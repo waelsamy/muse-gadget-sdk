@@ -23,12 +23,13 @@
 /*
  * The board's relays (muse_board->relay_*), with "restore after power loss".
  * Off by default: every relay starts open. On, each relay's state is saved as
- * it changes and set again 5 s after a power-on reset, unless a relay is
- * switched or restore is turned off first; never after a panic, a watchdog or
- * a brownout. The P4 reports a reset-pin reset (a RESET press, or the serial
- * port's auto-reset when flashing or opening the monitor) as a power-on, so a
- * restore follows those too. Kept in NVS namespace "relays". From the LVGL
- * task, or with the display lock held.
+ * it changes and set again 10 s after a power-on reset, unless a relay is
+ * switched, restore is turned off or the countdown banner's Cancel is tapped
+ * first; never after a panic, a watchdog or a brownout. The P4 reports a
+ * reset-pin reset (a RESET press, or the serial port's auto-reset when
+ * flashing or opening the monitor) as a power-on, so a restore follows those
+ * too. Kept in NVS namespace "relays". From the LVGL task, or with the display
+ * lock held.
  */
 
 #define MUSE_RELAYS_MAX 8
@@ -41,4 +42,6 @@ void muse_relays_init(void);
  * would break CONFIG_MUSE_RELAYS_INTERLOCK. */
 esp_err_t muse_relays_set(int ch, bool on, const char *who);
 bool muse_relays_restore(void);
+/* Seconds until a pending restore closes relays, or 0. */
+int muse_relays_restore_pending_s(void);
 void muse_relays_set_restore(bool on);

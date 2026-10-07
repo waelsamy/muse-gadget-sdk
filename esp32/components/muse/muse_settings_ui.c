@@ -115,6 +115,7 @@ static lv_obj_t *s_sleep_checks[SLEEP_COUNT];
 static lv_obj_t *s_home_relays, *s_relay_sw[MUSE_RELAYS_MAX], *s_relay_restore_sw, *s_relay_status;
 static int s_relay_armed = -1;
 static int64_t s_relay_armed_us;
+static bool s_relay_pending_shown;
 #endif
 
 /* Battery page. */
@@ -1174,6 +1175,7 @@ static void build_relays_page(lv_obj_t *tile)
     lv_obj_t *list;
     s_relays = page(tile, "RELAYS", true, &list);
     s_relay_armed = -1;
+    s_relay_pending_shown = false;
     for (int i = 0; i < relays_shown(); i++) {
         char name[16];
         snprintf(name, sizeof(name), "Relay %d", i + 1);
@@ -1182,7 +1184,7 @@ static void build_relays_page(lv_obj_t *tile)
     s_relay_status = note(list, "");
     s_relay_restore_sw = switch_row(list, "Restore after power loss", muse_relays_restore(), on_relay_restore_sw);
     note(list, "Closing a relay takes a second tap here, or a hold on its Home card. Relays start open. With "
-               "restore on, they're set back as they were 5 s after power returns, or after a RESET press or a "
+               "restore on, they're set back as they were 10 s after power returns, or after a RESET press or a "
                "reflash, but never after a crash or a restart. Turn it off before working on anything wired to "
                "them. Mains wiring must be installed by a qualified electrician.");
 }
@@ -1193,6 +1195,15 @@ static void tick_relays(void)
         s_relay_armed = -1;
         set_text(s_relay_status, "");
     }
+    int pending = muse_relays_restore_pending_s();
+    if (pending) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Restore pending: relays close in %d s.", pending);
+        set_text(s_relay_status, buf);
+    } else if (s_relay_pending_shown) {
+        set_text(s_relay_status, "");
+    }
+    s_relay_pending_shown = pending;
     for (int i = 0; i < relays_shown(); i++) {
         bool on = muse_board->relay_get(i);
         if (on != lv_obj_has_state(s_relay_sw[i], LV_STATE_CHECKED)) {
@@ -1412,7 +1423,10 @@ static void tick_home(void)
         for (int i = 0; i < relays_shown(); i++) {
             on += muse_board->relay_get(i);
         }
-        if (on) {
+        int pending = muse_relays_restore_pending_s();
+        if (pending) {
+            set_val(s_home_relays, "Restore in %d s", pending);
+        } else if (on) {
             set_val(s_home_relays, "%d on", on);
         } else {
             set_text(s_home_relays, "All off");
