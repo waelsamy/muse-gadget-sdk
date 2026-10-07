@@ -312,6 +312,10 @@ static void push_mouse(lv_display_t *display, uint32_t type, int x, int y)
     memset(&ev, 0, sizeof(ev));
     ev.type = type;
     uint32_t window = SDL_GetWindowID(lv_sdl_window_get_window(display));
+    /* SDL reports window points; LVGL's mouse divides them by the zoom. */
+    float zoom = lv_sdl_window_get_zoom(display);
+    x = (int)lroundf((float)x * zoom);
+    y = (int)lroundf((float)y * zoom);
     if (type == SDL_MOUSEMOTION) {
         ev.motion.windowID = window;
         ev.motion.state = SDL_BUTTON_LMASK;

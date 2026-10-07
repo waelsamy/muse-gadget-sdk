@@ -17,6 +17,7 @@
 #include "sim_board.h"
 #include "sim_platform.h"
 
+#include <SDL.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -60,6 +61,27 @@ static lv_indev_t *create_pointer(lv_display_t *display)
     return proxy;
 }
 
+/* lv_sdl_window.c is compiled with SDL_CreateWindow routed here (CMakeLists.txt)
+ * so the window gets a full-resolution backbuffer on Retina displays. */
+SDL_Window *sim_sdl_create_window(const char *title, int x, int y, int w, int h, Uint32 flags);
+SDL_Window *sim_sdl_create_window(const char *title, int x, int y, int w, int h, Uint32 flags)
+{
+    return SDL_CreateWindow(title, x, y, w, h, flags | SDL_WINDOW_ALLOW_HIGHDPI);
+}
+
+/* One LVGL pixel to one screen pixel (zoom 0.5 on a 2x Retina display), so the
+ * window shows the panel's own pixels instead of a copy the OS stretched. */
+static void apply_pixel_zoom(lv_display_t *display)
+{
+    SDL_Window *window = lv_sdl_window_get_window(display);
+    int ww, wh, pw, ph;
+    SDL_GetWindowSize(window, &ww, &wh);
+    SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    if (ww > 0 && pw > ww) {
+        lv_sdl_window_set_zoom(display, (float)ww / (float)pw);
+    }
+}
+
 static lv_display_t *sim_display_start(lv_indev_t **touch)
 {
     const muse_board_t *board = s_selected;
@@ -74,6 +96,7 @@ static lv_display_t *sim_display_start(lv_indev_t **touch)
     snprintf(title, sizeof(title), "Muse Gadget Simulator (%s)", board->name);
     lv_sdl_window_set_title(s_display, title);
     lv_sdl_window_set_resizeable(s_display, false);
+    apply_pixel_zoom(s_display);
     if (touch) {
         *touch = create_pointer(s_display);
     }

@@ -150,6 +150,12 @@ else()
     # headers while LVGL itself is compiled.
     target_link_libraries(lvgl PRIVATE ${MUSE_SIM_SDL_TARGET})
     target_compile_definitions(lvgl PRIVATE _POSIX_C_SOURCE=200809L)
+    # LVGL's SDL window omits SDL_WINDOW_ALLOW_HIGHDPI, so on a Retina Mac the
+    # OS stretched the framebuffer and it looked soft and jagged. Only this file
+    # has SDL_CreateWindow routed to sim_sdl_create_window (src/sim_board.c).
+    set_source_files_properties("${lvgl_SOURCE_DIR}/src/drivers/sdl/lv_sdl_window.c"
+        TARGET_DIRECTORY lvgl
+        PROPERTIES COMPILE_DEFINITIONS "SDL_CreateWindow=sim_sdl_create_window")
 endif()
 
 set(MUSE_COMPONENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../components/muse")
