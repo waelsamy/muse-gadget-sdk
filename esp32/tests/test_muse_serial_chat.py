@@ -242,6 +242,17 @@ class PacingTest(unittest.TestCase):
         self.assertIn(lcd7.device, chat.ports.command_ports([lcd7]))
         self.assertFalse(chat.ports.paced(lcd7.device, [lcd7]))
 
+    def test_p4_panels_take_their_ch343_listed_once(self) -> None:
+        # The 86 panel's console showed up as 1a86:55d3, "USB Single Serial".
+        panel = SimpleNamespace(device="/dev/cu.usbmodem5C930125951", vid=0x1A86, pid=0x55D3,
+                                serial_number="5C93012595")
+        for board in ("p4-4b", "p4-86"):
+            self.assertEqual(chat.ports.find(board, ports=[panel]), panel.device)
+            with self.assertRaises(chat.ports.NotFound):
+                chat.ports.find(board, ports=[self.STICKS3])
+        self.assertEqual(chat.ports.command_ports([panel, self.STICKS3]), [self.STICKS3.device, panel.device])
+        self.assertFalse(chat.ports.paced(panel.device, [panel]))
+
     def test_usbs_keeps_single_pairs_single(self) -> None:
         self.assertEqual(chat.ports._usbs(chat.ports.USJ), (chat.ports.USJ,))
         self.assertEqual(chat.ports._usbs(chat.ports.USB["core2"]), chat.ports.USB["core2"])

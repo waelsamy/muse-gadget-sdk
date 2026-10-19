@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Build or flash Home Link for one board:
-#   tools/muse/board.sh build|flash <s3|s3n|s3-216|mosaico|aipi|box3|c6|c6-206|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|lcd7|lcd128|vn183|ai-passport|echoear> [serial|port]
+#   tools/muse/board.sh build|flash <s3|s3n|s3-216|mosaico|aipi|box3|c6|c6-206|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|lcd7|lcd128|vn183|ai-passport|echoear|p4-4b|p4-86> [serial|port]
 # Build log: /tmp/muse_build_<board>.log. flash finds the board's port by its
 # USB device (tools/muse/ports.py); with several of a kind attached, pass the
 # one's USB serial number (the MAC on native USB) or its port. Flashing from a
@@ -28,8 +28,10 @@
 # (IDF_EXPORT_S31) and Espressif's esp-mosaico-utils (MOSAICO_UTILS), and
 # flashes through the board's Vibe Mode firmware with their mosaico.py: an
 # ESP-Iris System Update bundle, never esptool (devices/README.md).
+# p4-4b and p4-86, the Waveshare ESP32-P4 panels, look alike on USB (a CH343),
+# so flashing either warns: check which one is attached first.
 set -uo pipefail
-cmd=${1:?build|flash}; board=${2:?s3|s3n|s3-216|185c|mosaico|aipi|box3|c6|c6-206|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|lcd7|lcd128|vn183|ai-passport|echoear}
+cmd=${1:?build|flash}; board=${2:?s3|s3n|s3-216|185c|mosaico|aipi|box3|c6|c6-206|watcher|sticks3|plus2|cardputer-adv|stopwatch|cores3|core2|fnk0104b|jc3248w535|lcd7|lcd128|vn183|ai-passport|echoear|p4-4b|p4-86}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case $board in
     s3)      profile=waveshare-s3-175c;    target=esp32s3 ;;
@@ -60,6 +62,8 @@ case $board in
     # The Core2's bridge is a CP2104 or a CH9102F: 230400 is safe on both.
     core2)   profile=m5stack-core2; target=esp32; baud=230400 ;;
     ai-passport) profile=ai-passport;      target=esp32c3 ;;
+    p4-4b)   profile=waveshare-p4-4b;      target=esp32p4 ;;
+    p4-86)   profile=waveshare-p4-86;      target=esp32p4 ;;
     *) echo "unknown board $board"; exit 2 ;;
 esac
 baud=${baud:-460800}
@@ -137,6 +141,12 @@ if [ -n "${iris:-}" ]; then
     cd "$ws" && exec python3 mosaico.py iris system-update --bundle "$root/$B/muse-gadget-system-update.irisfw" ${3:+--device-id $3}
 fi
 port=$(python "$root/tools/muse/ports.py" $board ${3:-}) || exit 1
+# Asking the running firmware which panel it is would open the port, which
+# resets the panel; the docs say how to tell them apart without that.
+case $board in
+    p4-4b) echo "warning: the 4B and the 86 panel look alike on USB: check the board on $port is the 4B (the 86's relays need its own firmware)" >&2 ;;
+    p4-86) echo "warning: the 86 panel and the 4B look alike on USB: check the board on $port is the 86 panel, and turn its Restore after power loss off first if anything is wired to the relays" >&2 ;;
+esac
 esptool="-m esptool"
 [ -n "${paced:-}" ] && esptool="$root/tools/muse/paced_esptool.py"
 cd $B && python $esptool --chip $target -p $port -b $baud --before default-reset --after hard-reset write-flash "@flash_args" 2>&1 | tail -3

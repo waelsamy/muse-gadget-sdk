@@ -80,8 +80,10 @@ BOARDS = {
     "Waveshare ESP32-S3-Touch-LCD-1.28": "lcd128",
     "VN ESP32-S3 1.83-inch NV3023": "vn183",
     "FoloToy AI Passport": "ai-passport",
+    "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B": "p4-4b",
+    "Waveshare ESP32-P4-86-Panel-ETH-2RO": "p4-86",
 }
-CHAT_BOARDS = ("s3", "s3n", "s3-216", "185c", "aipi", "box3", "sticks3", "watcher", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "vn183", "echoear")
+CHAT_BOARDS = ("s3", "s3n", "s3-216", "185c", "aipi", "box3", "sticks3", "watcher", "stopwatch", "cores3", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "vn183", "echoear", "p4-4b", "p4-86")
 
 
 class Stop(Exception):

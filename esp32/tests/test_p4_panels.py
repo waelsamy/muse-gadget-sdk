@@ -264,6 +264,28 @@ class P4ComponentPinTest(unittest.TestCase):
             self.assertIn(ident, rule_ids(adapter["rules"][0]))
 
 
+class P4ToolsTest(unittest.TestCase):
+    def test_board_sh_ports_and_avatar_know_both_panels(self) -> None:
+        board_sh = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        ports = (ROOT / "tools" / "muse" / "ports.py").read_text()
+        avatar = (ROOT / "tools" / "muse" / "avatar.py").read_text()
+        for name, (profile, _, _, driver_name) in PANELS.items():
+            with self.subTest(board=name):
+                self.assertRegex(board_sh, rf"\n    {name}\)\s+profile={profile};\s+target=esp32p4 ;;")
+                self.assertIn(f'    "{name}": CH343,', ports)
+                self.assertIn(f'"{driver_name}": "{name}",', avatar)
+                for listing in (r"COMMANDS = \((.*)\)", r"CHAT_BOARDS = \((.*)\)"):
+                    found = re.search(listing, ports if listing.startswith("COMMANDS") else avatar)
+                    self.assertIn(f'"{name}"', found.group(1))
+
+    def test_flashing_a_panel_warns_and_doesnt_open_the_port_first(self) -> None:
+        board_sh = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        flash = board_sh[board_sh.index('port=$(python "$root/tools/muse/ports.py"'):]
+        self.assertNotIn("chat.py", flash)
+        for name in PANELS:
+            self.assertRegex(flash, rf"\n    {name}\) echo \"warning: [^\n]*look alike on USB")
+
+
 class P4DriverTest(unittest.TestCase):
     def setUp(self) -> None:
         self.driver = DRIVER.read_text()
