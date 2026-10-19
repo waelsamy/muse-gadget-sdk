@@ -357,6 +357,9 @@ their upstream licenses:
   copyright, with Google's patent grant. See
   [`components/libvpx_vp8/LICENSE`](components/libvpx_vp8/LICENSE) and
   [`PATENTS`](components/libvpx_vp8/PATENTS).
+- [`components/muse/tjpgd/`](components/muse/tjpgd), ChaN's TJpgDec JPEG
+  decoder for the ESP32-P4 (whose ROM has none), is under ChaN's own license.
+  See [`components/muse/tjpgd/LICENSE.txt`](components/muse/tjpgd/LICENSE.txt).
 
 ESP-IDF components fetched at build time (into `managed_components/`) are
 under their own licenses.

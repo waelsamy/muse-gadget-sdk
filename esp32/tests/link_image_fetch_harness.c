@@ -18,7 +18,10 @@
 // must keep the scheme the fetch was sized for, and the whole download must
 // finish within its deadline however slowly the server sends. A file from the
 // VM comes from a fake daemon over Noise instead, in Range requests small
-// enough that no reply frame overflows the session.
+// enough that no reply frame overflows the session. Built for the P4
+// (CONFIG_IDF_TARGET_ESP32P4), it decodes with components/muse/tjpgd and
+// also draws the JPEGs in jpeg_vector.h, which tests/test_link_image_fetch.py
+// writes, from a URL and from the VM.
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -37,7 +40,11 @@
 #include "led_status.h"
 #include "noise_control.h"
 #include "noise_tunnel_internal.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "tjpgd/tjpgd.h"
+#else
 #include "rom/tjpgd.h"
+#endif
 
 #define WIDTH 8
 // Tall enough that a whole raw screen (64 KB) is four ranges of a VM file.
@@ -78,7 +85,7 @@ static size_t g_min_dma_free;
 static unsigned g_alloc_calls, g_fail_alloc;
 static bool g_fail_task;
 static size_t g_body_bytes, g_pressure_after_body;
-static int g_width = WIDTH;
+static int g_width = WIDTH, g_height = HEIGHT;
 
 static void record_dma(void) {
     size_t free = g_dma_free > g_internal_used ? g_dma_free - g_internal_used : 0;
@@ -95,6 +102,7 @@ static void reset_memory(void) {
     g_fail_task = false;
     g_body_bytes = g_pressure_after_body = 0;
     g_width = WIDTH;
+    g_height = HEIGHT;
 }
 
 static void *image_alloc(size_t size, bool external) {
@@ -163,6 +171,7 @@ typedef struct {
     int status;
     const char *location;   // for redirects
     size_t body_len;        // raw RGB565 bytes, a pattern
+    const uint8_t *body;    // or these bytes
     int chunk;              // bytes per read, 0 for all at once
     int64_t read_us;        // time each read takes
     int64_t open_us;        // time the connection takes
@@ -274,7 +283,9 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
         size_t n = (size_t)(len - got) < left ? (size_t)(len - got) : left;
         if (c->resp->chunk && n > (size_t)c->resp->chunk) n = (size_t)c->resp->chunk;
         spend(c, c->resp->read_us);
-        for (size_t i = 0; i < n; i++) buffer[got + i] = (char)(c->sent + i);
+        for (size_t i = 0; i < n; i++) {
+            buffer[got + i] = c->resp->body ? (char)c->resp->body[c->sent + i] : (char)(c->sent + i);
+        }
         c->sent += n;
         got += (int)n;
         if (c->handler) {
@@ -308,10 +319,11 @@ const char *esp_err_to_name(esp_err_t err) {
 
 // ---- Fake daemon -------------------------------------------------------------
 
-// The file on the VM, whose byte at offset i is (uint8_t)i, and how the
-// daemon serves it: one frame per turn of the session task, as much of the
-// reply as it likes in each, like the real one (up to 64 KB).
+// The file on the VM, whose byte at offset i is (uint8_t)i (or g_file[i]),
+// and how the daemon serves it: one frame per turn of the session task, as
+// much of the reply as it likes in each, like the real one (up to 64 KB).
 static size_t g_file_len;
+static const uint8_t *g_file;
 static size_t g_frame_bytes;
 static int g_error_status;      // 0, or the status of every reply
 static bool g_ignore_range;     // answer Range with the whole file
@@ -338,6 +350,7 @@ static void reset_vm(size_t file_len) {
     reset_memory();
     g_max_body = MAX_BODY;
     g_file_len = file_len;
+    g_file = NULL;
     g_frame_bytes = 64 * 1024;
     g_alloc_limit = 0;
     g_error_status = 0;
@@ -417,7 +430,7 @@ static void vm_tick(void) {
     }
     CHECK(n <= MAX_BODY, "a %u-byte frame would end the session", (unsigned)n);
     uint8_t *data = n ? malloc(n) : NULL;
-    for (size_t i = 0; i < n; i++) data[i] = (uint8_t)(g_pos + i);
+    for (size_t i = 0; i < n; i++) data[i] = g_file ? g_file[g_pos + i] : (uint8_t)(g_pos + i);
     int status = g_head_sent ? 0 : g_status;
     g_head_sent = true;
     g_pos += n;
@@ -506,18 +519,34 @@ void *heap_caps_malloc(size_t size, int caps) {
 
 bool led_status_display_info(int *width, int *height) {
     *width = g_width;
-    *height = HEIGHT;
+    *height = g_height;
     return true;
 }
 
 static int g_rows_drawn;
 static size_t g_next_byte;
+#if CONFIG_IDF_TARGET_ESP32P4
+// The screen a JPEG is drawn on, and what it shows: RGB565, high byte first.
+#define JPEG_WIDTH 48
+#define JPEG_HEIGHT 32
+static uint16_t g_screen[JPEG_HEIGHT][JPEG_WIDTH];
+static bool g_jpeg;
+#endif
 
 // Every body is the pattern (uint8_t)offset, so the screen must get it in
-// order, nothing lost or repeated.
+// order, nothing lost or repeated. A JPEG on the P4 goes to g_screen instead.
 bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
-    (void)x;
-    (void)y;
+    CHECK(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= g_width && y + h <= g_height,
+          "draw %dx%d at %d,%d is off the %dx%d screen", w, h, x, y, g_width, g_height);
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (g_jpeg) {
+        for (int row = 0; row < h; row++) {
+            memcpy(&g_screen[y + row][x], pixels + row * w, (size_t)w * sizeof(uint16_t));
+        }
+        g_rows_drawn += h;
+        return true;
+    }
+#endif
     const uint8_t *b = (const uint8_t *)pixels;
     for (int i = 0; i < w * h * 2; i++, g_next_byte++) {
         CHECK(b[i] == (uint8_t)g_next_byte, "byte %u drawn as %u", (unsigned)g_next_byte, b[i]);
@@ -529,6 +558,8 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
 void led_status_draw_done(void) {
 }
 
+#if !CONFIG_IDF_TARGET_ESP32P4
+// The ROM's decoder; the P4 build links components/muse/tjpgd instead.
 JRESULT jd_prepare(JDEC *jd, UINT (*infunc)(JDEC *, BYTE *, UINT), void *pool,
                    UINT sz_pool, void *dev) {
     (void)jd;
@@ -545,6 +576,7 @@ JRESULT jd_decomp(JDEC *jd, UINT (*outfunc)(JDEC *, void *, JRECT *), BYTE scale
     (void)scale;
     return JDR_FMT1;
 }
+#endif
 
 // ---- Cases -------------------------------------------------------------------
 
@@ -948,7 +980,85 @@ static void test_vm_refusals(void) {
     CHECK(strcmp(code, "invalid_params") == 0, "code %s", code);
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// A JPEG, the scale image_fetch.c should draw it at on the JPEG_WIDTH x
+// JPEG_HEIGHT screen, and the RGB565 pixels it should draw, w x h, row by row.
+typedef struct {
+    const char *name;
+    const uint8_t *jpeg;
+    size_t len;
+    int scale, w, h;
+    const uint16_t *rgb565;
+} jpeg_vector_t;
+
+// JPEG_VECTORS, which tests/test_link_image_fetch.py writes.
+#include "jpeg_vector.h"
+
+#define NOT_DRAWN 0xA5A5
+// Shorter than any vector's tables, so the decoder reads across ranges.
+#define JPEG_RANGE 512
+
+// 4:2:0 baseline JPEGs with standard-size Huffman tables, the kind a camera
+// or an image service sends, at full size and shrunk to fit, from a URL and
+// from the VM: every pixel lands where its vector says, within a step of
+// each RGB565 channel, and nothing is drawn beside the image.
+static void test_jpegs_are_decoded_and_shrunk(void) {
+    for (size_t i = 0; i < sizeof(JPEG_VECTORS) / sizeof(JPEG_VECTORS[0]); i++) {
+        const jpeg_vector_t *v = &JPEG_VECTORS[i];
+        for (int vm = 0; vm <= 1; vm++) {
+            const char *from = vm ? "from the VM" : "from a URL";
+            reset_server();
+            if (vm) {
+                reset_vm(v->len);
+                g_file = v->jpeg;
+                g_max_body = JPEG_RANGE;
+            } else {
+                add_response((response_t){.status = 200, .body = v->jpeg, .body_len = v->len,
+                                          .chunk = 100});
+            }
+            g_width = JPEG_WIDTH;
+            g_height = JPEG_HEIGHT;
+            for (int y = 0; y < JPEG_HEIGHT; y++) {
+                for (int x = 0; x < JPEG_WIDTH; x++) g_screen[y][x] = NOT_DRAWN;
+            }
+            g_jpeg = true;
+            if (vm) fetch_vm("photo.jpg");
+            else fetch("http://host/photo.jpg");
+            g_jpeg = false;
+            CHECK(g_result.ok, "%s %s: JPEG failed: %s", v->name, from, g_result.message);
+            CHECK(!vm || g_requests > 1, "%s: one range held the whole JPEG", v->name);
+            CHECK(strcmp(g_result.format, "jpeg") == 0, "%s %s: format %s", v->name, from,
+                  g_result.format);
+            CHECK(g_result.width == v->w && g_result.height == v->h && g_result.scale == v->scale,
+                  "%s %s: drew %dx%d at 1/%d, want %dx%d at 1/%d", v->name, from, g_result.width,
+                  g_result.height, g_result.scale, v->w, v->h, v->scale);
+            int x0 = (JPEG_WIDTH - v->w) / 2;   // centred across, from the top row
+            for (int y = 0; y < JPEG_HEIGHT; y++) {
+                for (int x = 0; x < JPEG_WIDTH; x++) {
+                    if (x < x0 || x >= x0 + v->w || y >= v->h) {
+                        CHECK(g_screen[y][x] == NOT_DRAWN, "%s %s: drew %d,%d, beside the image",
+                              v->name, from, x, y);
+                        continue;
+                    }
+                    uint16_t got = (uint16_t)((g_screen[y][x] >> 8) | (g_screen[y][x] << 8));
+                    uint16_t want = v->rgb565[y * v->w + (x - x0)];
+                    int dr = (got >> 11) - (want >> 11);
+                    int dg = ((got >> 5) & 0x3F) - ((want >> 5) & 0x3F);
+                    int db = (got & 0x1F) - (want & 0x1F);
+                    CHECK(dr >= -1 && dr <= 1 && dg >= -1 && dg <= 1 && db >= -1 && db <= 1,
+                          "%s %s: pixel %d,%d is %04x, want %04x", v->name, from, x - x0, y, got,
+                          want);
+                }
+            }
+        }
+    }
+}
+#endif
+
 int main(void) {
+#if CONFIG_IDF_TARGET_ESP32P4
+    test_jpegs_are_decoded_and_shrunk();
+#endif
     test_http_redirect_to_https_is_refused();
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();

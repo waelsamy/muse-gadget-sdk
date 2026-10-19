@@ -136,6 +136,11 @@ elseif(CONFIG_HOMEHUB_VOICE)
     list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp" "muse_chat_text.c" "muse_text.c")
     list(APPEND embed "test_reply.mp3")
 endif()
+# The P4's ROM has no JPEG decoder: main/image_fetch.c decodes with this copy
+# of TJpgDec instead (tjpgd/README.md).
+if(CONFIG_IDF_TARGET_ESP32P4)
+    list(APPEND srcs "tjpgd/tjpgd.c")
+endif()
 
 set(muse_priv_requires
     esp_timer esp_driver_usb_serial_jtag esp_psram nvs_flash esp_pm esp_event esp_netif

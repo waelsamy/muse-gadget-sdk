@@ -38,7 +38,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+// The P4 ROM has no JPEG decoder; the muse component compiles a copy in.
+#include "tjpgd/tjpgd.h"
+#else
 #include "rom/tjpgd.h"
+#endif
 
 static const char *TAG = "link.image";
 
@@ -95,8 +100,14 @@ static const char *TAG = "link.image";
 #define VM_REQUEST_BYTES    64
 // Raw RGB565 is read and drawn this many rows at a time.
 #define RAW_ROWS            4
-// Work pool for the ROM JPEG decoder, the size its documentation asks for.
+// Work pool for the JPEG decoder. The ROM's gets the size its documentation
+// asks for. The P4's copy keeps the MCU in 16-bit samples: about 3.5 KB for a
+// 4:2:0 JPEG, plus room for a third quantization table.
+#if CONFIG_IDF_TARGET_ESP32P4
+#define JPEG_POOL_BYTES     4096
+#else
 #define JPEG_POOL_BYTES     3100
+#endif
 // Largest block the decoder emits: a 16x16 MCU.
 #define JPEG_MCU_PIXELS     (16 * 16)
 
@@ -128,6 +139,11 @@ typedef struct {
     bool scheme_changed;
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
+#if CONFIG_IDF_TARGET_ESP32P4
+    // The P4's decoder can't scale: jpeg_out shrinks its full-size blocks by
+    // 2^shrink instead.
+    int shrink;
+#endif
     uint16_t mcu[JPEG_MCU_PIXELS];
 } fetch_t;
 
@@ -247,32 +263,87 @@ static const char *draw_raw(fetch_t *f, int *rows_drawn) {
 
 // ---- JPEG --------------------------------------------------------------------
 
-static UINT jpeg_in(JDEC *jd, BYTE *buf, UINT len) {
+// The ROM decoder (S3, C3 and the rest) is TJpgDec R0.01 with UINT/BYTE
+// callbacks, and puts out each pixel as R, G, B. The copy compiled in for the
+// P4 is LVGL's R0.03: size_t/uint8_t callbacks, an int from the output one,
+// pixels as B, G, R, and no scaling (LVGL took the descaler out, and
+// jd_decomp refuses any scale but 0), so on the P4 jpeg_out shrinks.
+#if CONFIG_IDF_TARGET_ESP32P4
+typedef size_t jd_count_t;
+typedef uint8_t jd_byte_t;
+typedef int jd_out_t;
+#define JPEG_R 2
+#define JPEG_B 0
+#else
+typedef UINT jd_count_t;
+typedef BYTE jd_byte_t;
+typedef UINT jd_out_t;
+#define JPEG_R 0
+#define JPEG_B 2
+#endif
+
+static jd_count_t jpeg_in(JDEC *jd, jd_byte_t *buf, jd_count_t len) {
     fetch_t *f = jd->device;
     if (buf) {
         int n = fetch_read(f, buf, len);
-        return n < 0 ? 0 : (UINT)n;
+        return n < 0 ? 0 : (jd_count_t)n;
     }
     // Skip: read into the MCU buffer, which is free between output calls.
-    UINT skipped = 0;
+    jd_count_t skipped = 0;
     while (skipped < len) {
-        UINT chunk = len - skipped;
+        jd_count_t chunk = len - skipped;
         if (chunk > sizeof(f->mcu)) chunk = sizeof(f->mcu);
         int n = fetch_read(f, (uint8_t *)f->mcu, chunk);
         if (n <= 0) break;
-        skipped += (UINT)n;
+        skipped += (jd_count_t)n;
     }
     return skipped;
 }
 
-static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
+static uint16_t panel_pixel(const uint8_t *rgb) {
+    uint16_t px = ((rgb[JPEG_R] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[JPEG_B] >> 3);
+    return (uint16_t)((px >> 8) | (px << 8));
+}
+
+#if CONFIG_IDF_TARGET_ESP32P4
+// Draws a full-size block (w x h at left, top in the JPEG) 2^f->shrink times
+// smaller, each pixel the average of its square, as the ROM decoder shrinks.
+// Blocks start on multiples of 8, so no square spans two; an edge block's
+// pixels past its last whole square are dropped.
+static jd_out_t jpeg_out_shrunk(fetch_t *f, const uint8_t *rgb, int left, int top, int w, int h) {
+    const int s = f->shrink, side = 1 << s;
+    const int ow = w >> s, oh = h >> s;
+    if (!ow || !oh) return 1;
+    for (int oy = 0; oy < oh; oy++) {
+        for (int ox = 0; ox < ow; ox++) {
+            unsigned sum[3] = { 0, 0, 0 };
+            for (int y = 0; y < side; y++) {
+                const uint8_t *p = rgb + (((oy << s) + y) * w + (ox << s)) * 3;
+                for (int x = 0; x < side; x++, p += 3) {
+                    sum[0] += p[0];
+                    sum[1] += p[1];
+                    sum[2] += p[2];
+                }
+            }
+            const uint8_t avg[3] = { (uint8_t)(sum[0] >> (2 * s)), (uint8_t)(sum[1] >> (2 * s)),
+                                     (uint8_t)(sum[2] >> (2 * s)) };
+            f->mcu[oy * ow + ox] = panel_pixel(avg);
+        }
+    }
+    return led_status_draw_rect(f->x0 + (left >> s), f->y0 + (top >> s), ow, oh, f->mcu);
+}
+#endif
+
+static jd_out_t jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
     fetch_t *f = jd->device;
     int w = rect->right - rect->left + 1;
     int h = rect->bottom - rect->top + 1;
     const uint8_t *rgb = bitmap;
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (f->shrink) return jpeg_out_shrunk(f, rgb, rect->left, rect->top, w, h);
+#endif
     for (int i = 0; i < w * h; i++, rgb += 3) {
-        uint16_t px = ((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3);
-        f->mcu[i] = (uint16_t)((px >> 8) | (px << 8));
+        f->mcu[i] = panel_pixel(rgb);
     }
     return led_status_draw_rect(f->x0 + rect->left, f->y0 + rect->top, w, h, f->mcu);
 }
@@ -300,6 +371,10 @@ static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale)
         } else {
             f->x0 = (f->width - w) / 2;
             f->y0 = CENTRED(f) ? (f->height - h) / 2 : f->row;
+#if CONFIG_IDF_TARGET_ESP32P4
+            f->shrink = scale;   // decoded full size; jpeg_out shrinks
+            scale = 0;
+#endif
             rc = jd_decomp(&jd, jpeg_out, scale);
         }
     }
