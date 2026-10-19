@@ -913,6 +913,11 @@ static void build_screen(void)
     int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
+    } else if (s_canvas_px > MUSE_PX_W * 5) {
+        /* With the captions where the 466 px layout has them, mid-screen, a
+         * Muse bigger than its 320 px (the P4 panels' 512 px) would sit up
+         * over the state and name: pin them near the screen's bottom. */
+        cap_bottom = s_h / 2 - 54;
     }
     int cap_top = cap_bottom - cap_h;
     int meter_y = cap_top - 6 - METER_SEG_PX / 2;
@@ -1732,7 +1737,8 @@ esp_err_t muse_ui_start(void)
     s_ready = true;
     muse_board->display_unlock();
 
-    ESP_LOGI(TAG, "UI up: %dx%d, %d px Muse, %d ms frames", s_w, s_h, s_canvas_px, muse_board->frame_ms);
+    ESP_LOGI(TAG, "UI up: %dx%d, %d px Muse %+d px off centre, %d ms frames", s_w, s_h, s_canvas_px, s_big_y,
+             muse_board->frame_ms);
     return ESP_OK;
 }
 

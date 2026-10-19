@@ -1,0 +1,269 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The Waveshare ESP32-P4 panels' build profile: Kconfig, overlays, partition
+table, component pins and the board driver's settings."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MUSE = ROOT / "components" / "muse"
+DRIVER = MUSE / "boards" / "board_waveshare_p4_4b.c"
+PANELS = {
+    # board.sh name: (overlay profile, MUSE_BOARD_ID, Kconfig board symbol, driver .name)
+    "p4-4b": ("waveshare-p4-4b", "waveshare_p4_4b", "MUSE_BOARD_WAVESHARE_P4_4B",
+              "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B"),
+}
+P4_IDS = [ids[1] for ids in PANELS.values()]
+# What a P4 panel's overlay may set: the board, its chip, flash and PSRAM, its
+# panel, the C6's ESP-Hosted and Bluetooth, and LVGL's draw units. Everything
+# else comes from the shared overlays loaded before it.
+BOARD_OVERLAY_KEY = re.compile(
+    r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*|PARTITION_TABLE_CUSTOM_FILENAME"
+    r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT)")
+# Lines that had no effect in the build the 86 panel was verified with.
+DEAD = ("CONFIG_ESP_HOSTED=", "CONFIG_BT_NIMBLE_42_FEATURE_SUPPORT", "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM",
+        "CONFIG_SPIRAM_IGNORE_NOTFOUND")
+
+
+def overlay(profile: str) -> dict[str, str]:
+    """CONFIG_X -> value from devices/sdkconfig.muse-PROFILE, `=n` for not set."""
+    values = {}
+    for line in (ROOT / "devices" / f"sdkconfig.muse-{profile}").read_text().splitlines():
+        unset = re.match(r"# (CONFIG_\w+) is not set$", line)
+        if unset:
+            values[unset.group(1)] = "n"
+        elif line.startswith("CONFIG_"):
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def built(path: Path) -> dict[str, str]:
+    """The same from a build's sdkconfig."""
+    values = {}
+    for line in path.read_text().splitlines():
+        unset = re.match(r"# (CONFIG_\w+) is not set$", line)
+        if unset:
+            values[unset.group(1)] = "n"
+        elif line.startswith("CONFIG_"):
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def manifest(path: Path) -> dict[str, dict[str, object]]:
+    """An idf_component.yml's dependencies: name -> {version, override_path,
+    rules}. Enough YAML for these files, which have no anchors or flows."""
+    deps: dict[str, dict[str, object]] = {}
+    current = None
+    for line in path.read_text().splitlines():
+        if line.lstrip().startswith("#") or not line.strip():
+            continue
+        top = re.match(r"^  ([\w./-]+):\s*(.*)$", line)
+        if top:
+            current = {"version": top.group(2).strip('"') or None, "rules": []}
+            deps[top.group(1)] = current
+            continue
+        field = re.match(r"^    (version|override_path):\s*(.*)$", line)
+        if field and current is not None:
+            current[field.group(1)] = field.group(2).strip('"')
+            continue
+        rule = re.match(r'^      - if: "(.*)"$', line)
+        if rule and current is not None:
+            current["rules"].append(rule.group(1).replace('\\"', '"'))
+    return deps
+
+
+def rule_ids(rule: str) -> list[str]:
+    """The MUSE_BOARD_ID values a rule selects."""
+    listed = re.match(r'\$CONFIG\{MUSE_BOARD_ID\} in \[(.*)\]$', rule)
+    if listed:
+        return re.findall(r'"(\w+)"', listed.group(1))
+    single = re.match(r'\$CONFIG\{MUSE_BOARD_ID\} == "(\w+)"$', rule)
+    return [single.group(1)] if single else []
+
+
+def kconfig_block(source: str, symbol: str) -> str:
+    start = source.index(f"config {symbol}\n")
+    following = re.search(r"\n\s*(config |choice|endchoice|menu|endmenu)", source[start + 1:])
+    return source[start:start + 1 + following.start()] if following else source[start:]
+
+
+class P4KconfigTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.kconfig = (MUSE / "Kconfig").read_text()
+
+    def test_boards_need_a_p4_and_have_their_ids(self) -> None:
+        board_id = kconfig_block(self.kconfig, "MUSE_BOARD_ID")
+        for _, ident, symbol, _ in PANELS.values():
+            with self.subTest(symbol=symbol):
+                self.assertIn("depends on IDF_TARGET_ESP32P4", kconfig_block(self.kconfig, symbol))
+                self.assertIn(f'default "{ident}" if {symbol}', board_id)
+
+    def test_console_is_the_ch343p_uart(self) -> None:
+        console = kconfig_block(self.kconfig, "MUSE_CONSOLE_UART")
+        defaults = re.findall(r"default y if (.*)", console)
+        self.assertEqual(len(defaults), 1, "one default line, as upstream has it")
+        for _, _, symbol, _ in PANELS.values():
+            self.assertIn(symbol, defaults[0].split(" || "))
+
+
+class P4OverlayTest(unittest.TestCase):
+    def test_overlays_select_their_board_on_a_p4(self) -> None:
+        for profile, _, symbol, _ in PANELS.values():
+            with self.subTest(profile=profile):
+                values = overlay(profile)
+                self.assertEqual(values["CONFIG_IDF_TARGET"], '"esp32p4"')
+                self.assertEqual(values[f"CONFIG_{symbol}"], "y")
+                self.assertEqual(values["CONFIG_PARTITION_TABLE_CUSTOM_FILENAME"], '"partitions_muse_p4.csv"')
+                self.assertEqual(values["CONFIG_ESPTOOLPY_FLASHSIZE"], '"32MB"')
+                self.assertEqual(values["CONFIG_ESP32P4_SELECTS_REV_LESS_V3"], "y")
+                self.assertEqual(values["CONFIG_SPIRAM_SPEED_200M"], "y")
+                self.assertEqual(values["CONFIG_BSP_LCD_TYPE_720_720_4_INCH"], "y")
+                self.assertEqual(values["CONFIG_BSP_LCD_DPI_BUFFER_NUMS"], "2")
+                for key in ("CONFIG_ESP_HOSTED_ENABLED", "CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD",
+                            "CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE", "CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM",
+                            "CONFIG_BT_CONTROLLER_DISABLED", "CONFIG_BT_NIMBLE_ENABLED"):
+                    self.assertEqual(values[key], "y", key)
+
+    def test_overlays_are_the_boards_alone(self) -> None:
+        for profile, *_ in PANELS.values():
+            with self.subTest(profile=profile):
+                for key in overlay(profile):
+                    self.assertRegex(key, rf"^{BOARD_OVERLAY_KEY.pattern}$")
+                    self.assertNotIn("TOKEN", key)
+                text = (ROOT / "devices" / f"sdkconfig.muse-{profile}").read_text()
+                for dead in DEAD:
+                    self.assertNotIn(dead, text)
+
+    def test_overlay_lines_take_effect_in_the_build(self) -> None:
+        # A line the build ignores (a misspelt or hidden symbol) reads as a
+        # setting the board doesn't get. Checked against any build there is.
+        checked = 0
+        for profile, *_ in PANELS.values():
+            config = ROOT / f"build-muse-{profile}" / "sdkconfig"
+            if not config.is_file():
+                continue
+            checked += 1
+            have = built(config)
+            for key, value in overlay(profile).items():
+                with self.subTest(profile=profile, key=key):
+                    self.assertEqual(have.get(key), value)
+        if not checked:
+            self.skipTest("no build-muse-waveshare-p4-* build")
+
+
+class P4PartitionTest(unittest.TestCase):
+    @staticmethod
+    def rows(name: str) -> list[list[str]]:
+        rows = []
+        for line in (ROOT / name).read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                rows.append([field.strip() for field in line.split(",")][:5])
+        return rows
+
+    @staticmethod
+    def size(text: str) -> int:
+        return int(text[:-1]) << 20 if text.endswith("M") else int(text, 0)
+
+    def test_nvs_stays_where_partitions_muse_has_it(self) -> None:
+        p4 = self.rows("partitions_muse_p4.csv")
+        self.assertEqual(p4[:3], self.rows("partitions_muse.csv")[:3])
+        self.assertEqual([r[0] for r in p4[:3]], ["nvs", "otadata", "phy_init"])
+
+    def test_twelve_megabyte_app_slots_inside_32_mb(self) -> None:
+        p4 = {r[0]: r for r in self.rows("partitions_muse_p4.csv")}
+        for slot in ("ota_0", "ota_1"):
+            self.assertEqual(self.size(p4[slot][4]), 12 << 20, slot)
+        end = max(self.size(r[3]) + self.size(r[4]) for r in p4.values())
+        self.assertLessEqual(end, 32 << 20)
+        self.assertIn("CONFIG_PARTITION_TABLE_OFFSET=0x10000", (ROOT / "sdkconfig.defaults").read_text())
+
+
+class P4ComponentPinTest(unittest.TestCase):
+    MANIFESTS = (MUSE / "idf_component.yml", ROOT / "main" / "idf_component.yml")
+
+    def test_esp_hosted_matches_the_c6s_2_13(self) -> None:
+        for path in self.MANIFESTS:
+            with self.subTest(manifest=str(path.relative_to(ROOT))):
+                hosted = manifest(path)["espressif/esp_hosted"]
+                self.assertEqual(hosted["version"], "~2.13.0")   # never ^3: 3.x can't talk to a 2.x C6
+                self.assertEqual([rule_ids(r) for r in hosted["rules"]], [P4_IDS])
+
+    def test_main_requires_esp_hosted_for_each_panel(self) -> None:
+        cmake = (ROOT / "main" / "CMakeLists.txt").read_text()
+        block = re.search(r"if\(([^)]*)\)\n    list\(APPEND GADGET_REQUIRES esp_hosted\)", cmake)
+        self.assertIsNotNone(block)
+        self.assertEqual(sorted(block.group(1).split(" OR ")),
+                         sorted(f"CONFIG_{symbol}" for _, _, symbol, _ in PANELS.values()))
+
+    def test_the_panels_resolve_what_they_were_checked_with(self) -> None:
+        deps = manifest(MUSE / "idf_component.yml")
+        for name in ("waveshare/esp32_p4_wifi6_touch_lcd_4b", "espressif/esp_wifi_remote"):
+            with self.subTest(name=name):
+                self.assertTrue(str(deps[name]["version"]).startswith("~"), deps[name]["version"])
+                self.assertEqual([rule_ids(r) for r in deps[name]["rules"]], [P4_IDS])
+        self.assertEqual(deps["waveshare/esp32_p4_wifi6_touch_lcd_4b"]["version"], "~3.0.1")
+        self.assertEqual(deps["espressif/esp_wifi_remote"]["version"], "~1.6.5")
+
+    def test_lvgl_and_its_adapter_come_from_the_registry(self) -> None:
+        deps = manifest(MUSE / "idf_component.yml")
+        self.assertEqual(deps["lvgl/lvgl"]["version"], "9.5.0")
+        adapter = deps["espressif/esp_lvgl_adapter"]
+        self.assertEqual(adapter["version"], "0.6.4")
+        for dep in deps.values():
+            self.assertNotIn("override_path", dep)
+        for ident in P4_IDS:
+            self.assertIn(ident, rule_ids(adapter["rules"][0]))
+
+
+class P4DriverTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.driver = DRIVER.read_text()
+
+    def test_lvgl_draws_into_two_frame_buffers_in_place(self) -> None:
+        self.assertIn("disp_cfg.tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DOUBLE_DIRECT;", self.driver)
+        self.assertRegex(self.driver, r"#if CONFIG_BSP_LCD_DPI_BUFFER_NUMS < 2\n#error ")
+
+    def test_a_512_px_muse_with_its_captions_pinned_low(self) -> None:
+        # 8 px per cell. A Muse bigger than the 466 px layout's 320 px pins the
+        # captions near the screen's bottom; a tall screen with the usual Muse
+        # (the C6 2.06's 410x502) keeps that layout's.
+        self.assertIn(".avatar_px = 512,", self.driver)
+        ui = (MUSE / "muse_ui.c").read_text()
+        self.assertRegex(ui, re.compile(r"\} else if \(s_canvas_px > MUSE_PX_W \* 5\) \{\s*/\*.*?\*/"
+                                        r"\s*cap_bottom = s_h / 2 - 54;", re.S))
+
+    def test_names_match_the_tools(self) -> None:
+        for *_, name in PANELS.values():
+            self.assertIn(f'.name = "{name}",', self.driver)
+
+    def test_no_power_off(self) -> None:
+        # Only LP IOs (GPIO0-15) wake a P4 from deep sleep, and BOOT is GPIO35:
+        # a panel that powered off would stay off until RESET. So the driver
+        # sets no power_off, and Settings has no Power off.
+        self.assertRegex(self.driver, r"#define BOOT_GPIO GPIO_NUM_35\b")
+        code = re.sub(r"/\*.*?\*/", "", self.driver, flags=re.S)
+        for word in (".power_off", "esp_deep_sleep", "esp_sleep_"):
+            self.assertNotIn(word, code)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -103,6 +103,12 @@ if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_
     list(APPEND GADGET_REQUIRES led_strip)
 endif()
 
+# The Waveshare ESP32-P4 panels' Bluetooth controller is their C6's, which
+# ble_server.c starts over ESP-Hosted (idf_component.yml).
+if(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B)
+    list(APPEND GADGET_REQUIRES esp_hosted)
+endif()
+
 if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
     list(APPEND GADGET_SRCS "sensecap_sensors.c")
 endif()
