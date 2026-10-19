@@ -215,6 +215,14 @@ jobs:
           - board: muse-ai-passport
             target: esp32c3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport"
+          # Not on the web flasher: a first flash from Waveshare's firmware
+          # needs an erase, and the 86 panel's relays need its docs read first.
+          - board: muse-waveshare-p4-4b
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-4b"
+          - board: muse-waveshare-p4-86
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-86"
     defaults:
       run:
         shell: bash
