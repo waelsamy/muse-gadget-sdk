@@ -16,9 +16,14 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #include "lvgl.h"
 #include "muse_board.h"
 
-/* The desktop board profile and the SDL display it creates. */
+/* The desktop board profile and the SDL display it creates. sim_board_select
+ * picks a profile by its --board name, false if there's none; the default is
+ * the SenseCAP Watcher. */
+bool sim_board_select(const char *key);
 const muse_board_t *sim_board_get(void);
 lv_display_t *sim_board_display(void);

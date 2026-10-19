@@ -17,10 +17,11 @@ limitations under the License.
 # UI simulator
 
 This is a desktop preview of the Muse interface in a 412 x 412 SenseCAP
-Watcher window. It compiles the production `muse_ui.c`, state and text code,
-and the avatar renderer. SDL supplies the display, mouse input, and timing while
-small host adapters stand in for ESP-IDF, FreeRTOS, Wi-Fi, Bluetooth, Link,
-settings, and power services.
+Watcher window, or with `--board p4-4b` a 720 x 720 Waveshare
+ESP32-P4-WIFI6-Touch-LCD-4B one. It compiles the production `muse_ui.c`,
+state and text code, and the avatar renderer. SDL supplies the display, mouse
+input, and timing while small host adapters stand in for ESP-IDF, FreeRTOS,
+Wi-Fi, Bluetooth, Link, settings, and power services.
 
 The simulator is intended for fast UI work and repeatable screenshots. It does
 not emulate the ESP32-S3 CPU, the Watcher's Himax camera, audio hardware,
@@ -79,8 +80,11 @@ ctest --test-dir esp32/simulator/build --output-on-failure
 ```
 
 CTest uses SDL's dummy video driver, validates command-line and scenario error
-handling, renders every included scenario twice, and checks that each pair of
-framebuffer captures is identical while different scenarios remain distinct.
+handling, renders every included scenario twice on each board, and checks that
+each pair of framebuffer captures is identical while different scenarios and
+boards remain distinct. It also checks each board's layout: a 256 px Muse on
+the Watcher, a 512 px one on the 4B, and where each sits, which moves with the
+captions.
 
 For a checked build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -102,6 +106,10 @@ Run this from a terminal in a logged-in Linux or macOS desktop session:
 ```sh
 ./esp32/simulator/build/muse_simulator
 ```
+
+Pass `--board p4-4b` for the 720 x 720 Waveshare ESP32-P4-WIFI6-Touch-LCD-4B
+instead of the default Watcher. The flag works for headless and scripted runs
+too.
 
 Mouse input acts as touch. The keyboard controls the common UI states:
 
