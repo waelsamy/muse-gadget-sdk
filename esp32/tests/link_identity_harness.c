@@ -75,10 +75,23 @@ static void erase(const char *key) {
     if (i >= 0) memset(&s_entries[i], 0, sizeof(s_entries[i]));
 }
 
+// Zeros, unless a test makes the STA type fail, as it does on a P4 (whose
+// Wi-Fi is its C6's), and gives a base MAC.
+static bool s_sta_fails;
+static uint8_t s_base_mac[6];
+static int s_base_reads;
+
 esp_err_t esp_read_mac(uint8_t *mac, int type) {
-    (void)type;
-    memset(mac, 0, 6);
-    return ESP_OK;
+    if (type == ESP_MAC_WIFI_STA && !s_sta_fails) {
+        memset(mac, 0, 6);
+        return ESP_OK;
+    }
+    if (type == ESP_MAC_BASE) {
+        s_base_reads++;
+        memcpy(mac, s_base_mac, 6);
+        return ESP_OK;
+    }
+    return ESP_FAIL;
 }
 
 static void test_a_token_set_after_pairing_needs_pairing_again(void) {
@@ -116,9 +129,31 @@ static void test_unknown_or_tokenless_pairings(void) {
     CHECK(strcmp(paired, "none") == 0, "paired hint was %s", paired);
 }
 
+// The Waveshare 86 panel paired as MuseGadget-E36592 from its base MAC: a
+// change here would rename it and lose that pairing.
+static void test_no_station_mac_falls_back_to_the_base_mac(void) {
+    static const uint8_t base[6] = {0xe8, 0xf6, 0x0a, 0xe3, 0x65, 0x92};
+    memcpy(s_base_mac, base, sizeof(base));
+    s_base_reads = 0;
+    identity_init();
+    CHECK(s_base_reads == 0, "read the base MAC with a station MAC to hand");
+    CHECK(strcmp(identity_ble_name(), "MuseGadget-000000") == 0, "ble name %s", identity_ble_name());
+
+    s_sta_fails = true;
+    identity_init();
+    s_sta_fails = false;
+    CHECK(s_base_reads == 1, "base MAC read %d times", s_base_reads);
+    CHECK(strcmp(identity_ble_name(), "MuseGadget-E36592") == 0, "ble name %s", identity_ble_name());
+    CHECK(strcmp(identity_node_id(), "homelink-e36592") == 0, "node id %s", identity_node_id());
+    CHECK(strcmp(identity_mac(), "e8:f6:0a:e3:65:92") == 0, "mac %s", identity_mac());
+    CHECK(strcmp(identity_device_id(), "hatch-link:e8:f6:0a:e3:65:92") == 0, "device id %s",
+          identity_device_id());
+}
+
 int main(void) {
     test_a_token_set_after_pairing_needs_pairing_again();
     test_unknown_or_tokenless_pairings();
+    test_no_station_mac_falls_back_to_the_base_mac();
     puts("identity harness: PASS");
     return 0;
 }

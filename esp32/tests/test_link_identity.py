@@ -18,6 +18,9 @@ A token set afterwards (in the build, over serial or in Settings) takes effect
 only once the gadget pairs again, so the firmware remembers the token pairing
 used and says so when it differs. Refreshing the device token does not record
 one, so the firmware must not refresh to "report" it.
+
+The harness also names a gadget without a station MAC of its own (a P4) from
+its base MAC, as the Waveshare 86 panel was named when it paired.
 """
 
 from __future__ import annotations

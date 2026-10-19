@@ -30,7 +30,8 @@ static const char *TAG = "link.identity";
 // Device identity. The device advertises over BLE as "MuseGadget-XXXXXX" and
 // identifies itself to the remote service as node_id "homelink-XXXXXX"
 // (device-token mint/refresh). XXXXXX = last 3 WiFi
-// STA MAC octets in hex. Builds may change the visible BLE prefix
+// STA MAC octets in hex, or the base MAC's on a chip without Wi-Fi of its own
+// (the ESP32-P4, whose radio is a C6). Builds may change the visible BLE prefix
 // (CONFIG_HOMEHUB_BLE_NAME_PREFIX) and bench boards add a suffix
 // (CONFIG_HOMEHUB_BLE_NAME_SUFFIX); the node_id prefix is fixed.
 #define BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_SUFFIX
@@ -51,7 +52,9 @@ static char s_sdk_token[IDENTITY_SDK_TOKEN_LEN + 1];
 
 void identity_init(void) {
     uint8_t mac[6] = {0};
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+    // A P4 has no Wi-Fi of its own (that's its C6), so it has no STA MAC
+    // type: fall back to its base MAC from eFuse.
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK && esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) {
         ESP_LOGW(TAG, "esp_read_mac failed; using zeros");
     }
     snprintf(s_node_id, sizeof(s_node_id),
