@@ -144,8 +144,19 @@ typedef struct {
     void (*wait_buttons)(int timeout_ms);
     esp_err_t (*read_power)(muse_power_t *out);
     /* Turns the board off; returns only on failure. NULL: it can't from
-     * software (a physical switch does), and Settings has no Power off. */
+     * software (a physical switch does), and Settings has no Power off. A
+     * board whose relays have to hold leaves it out too: deep sleep would
+     * let them go. */
     esp_err_t (*power_off)(void);
+
+    /* Relays, numbered from 0; 0 and NULL on boards without. Every relay is
+     * open at boot. relay_set logs each change and refuses to close a relay
+     * within 500 ms of its last change (ESP_ERR_INVALID_STATE), or while
+     * CONFIG_MUSE_RELAYS_INTERLOCK forbids it (ESP_ERR_NOT_ALLOWED); opening
+     * is never refused. Call it only through muse_relays_set(). */
+    int relay_count;
+    esp_err_t (*relay_set)(int ch, bool on);
+    bool (*relay_get)(int ch);
 } muse_board_t;
 
 /* The running board, set by muse_app_run(). */
