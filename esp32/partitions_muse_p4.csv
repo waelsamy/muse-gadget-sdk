@@ -15,9 +15,10 @@
 # Name,    Type, SubType, Offset,   Size,    Flags
 # The Waveshare ESP32-P4 panels (32 MB flash): partitions_muse.csv's nvs,
 # otadata and phy_init where they are there, then 12 MB app slots. Every
-# firmware for these panels uses this table, so moving between them keeps
-# NVS: pairing, Wi-Fi and settings. Only a panel coming from factory firmware
-# or another table needs a full erase first; never erase one already on it.
+# firmware for these panels uses this table, the C6 updater
+# (tools/muse/c6_update) too, so moving between them keeps NVS: pairing,
+# Wi-Fi and settings. Only a panel coming from factory firmware or another
+# table needs a full erase first; never erase one already on it.
 nvs,       data, nvs,     0x11000,  0xC000,
 otadata,   data, ota,     0x1D000,  0x2000,
 phy_init,  data, phy,     0x1F000,  0x1000,

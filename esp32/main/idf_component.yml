@@ -16,9 +16,10 @@ dependencies:
   espressif/esp_websocket_client: "~1.2"
   espressif/cjson: "~1.7"
   espressif/led_strip: "~3.0"
-  # The Waveshare ESP32-P4 panels' C6 co-processor runs ESP-Hosted 2.13, and
-  # the host has to match its major.minor: a 3.x host gets no replies from a
-  # 2.x co-processor. Keep this the same as components/muse/idf_component.yml.
+  # The Waveshare ESP32-P4 panels' C6 co-processor runs ESP-Hosted 2.13
+  # (tools/muse/c6_update), and the host has to match its major.minor: a 3.x
+  # host gets no replies from a 2.x co-processor. Keep this the same as
+  # components/muse/idf_component.yml.
   espressif/esp_hosted:
     version: "~2.13.0"
     rules:

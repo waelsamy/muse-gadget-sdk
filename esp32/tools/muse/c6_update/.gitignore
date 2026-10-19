@@ -1,0 +1,3 @@
+# The C6 image goes in with -DC6_IMAGE; no images or ELFs are committed here.
+*.bin
+*.elf

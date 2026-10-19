@@ -229,6 +229,16 @@ class P4PartitionTest(unittest.TestCase):
 
 class P4ComponentPinTest(unittest.TestCase):
     MANIFESTS = (MUSE / "idf_component.yml", ROOT / "main" / "idf_component.yml")
+    UPDATER = ROOT / "tools" / "muse" / "c6_update"
+
+    def test_the_c6_updater_matches_muse(self) -> None:
+        deps = manifest(self.UPDATER / "main" / "idf_component.yml")
+        self.assertEqual(deps["espressif/esp_hosted"]["version"], "~2.13.0")
+        self.assertEqual(deps["espressif/esp_wifi_remote"]["version"],
+                         manifest(MUSE / "idf_component.yml")["espressif/esp_wifi_remote"]["version"])
+        table = re.search(r'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="(.*)"',
+                          (self.UPDATER / "sdkconfig.defaults").read_text()).group(1)
+        self.assertEqual((self.UPDATER / table).resolve(), (ROOT / "partitions_muse_p4.csv").resolve())
 
     def test_esp_hosted_matches_the_c6s_2_13(self) -> None:
         for path in self.MANIFESTS:
