@@ -35,8 +35,10 @@ dependencies:
     version: "^3.0.1"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_p4_4b\", \"waveshare_p4_86\"]"
+  # The panels' ESP32-C6 ships with ESP-Hosted 2.x co-processor firmware, and
+  # a 3.x host can't talk to it (major version mismatch, no RPC replies).
   espressif/esp_hosted:
-    version: "^3.0.0"
+    version: "~2.13.0"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_p4_4b\", \"waveshare_p4_86\"]"
   espressif/esp_wifi_remote:

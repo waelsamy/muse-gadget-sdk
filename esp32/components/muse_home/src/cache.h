@@ -76,8 +76,13 @@ void cache_glass_apply(lv_obj_t * obj, int32_t radius);
 void cache_glass_set_own_face(lv_obj_t * obj, lv_state_t state);
 /* C_BG at `opa` over the blurred wallpaper, under the tint (0 = plain glass). Invalidates obj if it changed. */
 void cache_glass_set_dim(lv_obj_t * obj, lv_opa_t opa);
-/* After the pages are built (ui_bake_step): each glass object keeps a crop of the blurred wallpaper under it (glass
- * never moves). One crop per call; the call that makes the last one also frees the full-size blurred copy and returns true. */
+/* Before the bake: obj's dim and tint (bg colour and opacity, read at the bake) are blended into its crop at 8 bits, and
+ * the tint is taken off the object, so a draw is one opaque blit and the hairline. For glass that moves at its size (the
+ * assistant's sheet): two blended fills over a large panel cost ~20 ms a frame at RGB565. Neither may change later. */
+void cache_glass_bake_face(lv_obj_t * obj);
+/* After the pages are built (ui_bake_step): each glass object keeps a crop of the blurred wallpaper under it, valid for
+ * its size (it may move at that size: the crop moves with it). One crop per call (a baked face: a band of rows); the
+ * call that makes the last one also frees the full-size blurred copy and returns true. */
 bool cache_glass_bake_step(void);
 /* Glass draws whose object size no longer matches its baked crop (drawn clamped to the crop; fails --selftest). */
 uint32_t cache_glass_misses(void);
@@ -90,6 +95,14 @@ uint32_t cache_icon_misses(void);
 
 /* New counted buffer (cache_mem_bytes), contents undefined. Free with cache_buf_destroy. */
 lv_draw_buf_t * cache_buf_new(int32_t w, int32_t h, lv_color_format_t cf);
+/* Same, but NULL when out of memory (logged) instead of an abort: for decorative bakes that can do without. */
+lv_draw_buf_t * cache_buf_try(int32_t w, int32_t h, lv_color_format_t cf);
+/* Counted memory for a cache built of many parts (the orb's structures, sprite arenas and comp buffer), zeroed; NULL
+ * when out of memory (logged). PSRAM seam: the device port allocates it from PSRAM explicitly (heap_caps_malloc with
+ * MALLOC_CAP_SPIRAM), so no part lands in internal RAM by malloc's small-block rule (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+ * the sim uses lv_malloc. Free with cache_psram_free and the same size. */
+void * cache_psram_alloc(size_t bytes);
+void cache_psram_free(void * p, size_t bytes);
 /* lv_canvas_create() plus cache_canvas_guard(). */
 lv_obj_t * cache_canvas_create(lv_obj_t * parent);
 /* Delete hook around the 9.6 canvas destructor bug ("invalid magic" when a canvas or a canvas-based
@@ -120,6 +133,8 @@ lv_draw_buf_t * cache_glow(const lv_draw_buf_t * src, int32_t pad, int32_t radiu
  * Use as a tiled bg image where a tall live gradient would band. Baked once per call. */
 const lv_draw_buf_t * cache_grad_strip(const lv_grad_dsc_t * grad, int32_t h);
 size_t cache_mem_bytes(void);   /* sum of all live cache buffers */
+size_t cache_mem_peak(void);    /* the most cache_mem_bytes so far (transient bake buffers included) */
+const char * cache_mem_peak_name(void);   /* the bake step that reached it */
 void cache_print_report(void);  /* boot: per-bake desktop ms and buffer sizes */
 /* Adds one bake to the boot report: rows with the same name accumulate time, bytes and count. */
 void cache_bake_record(const char * name, uint64_t ns, size_t bytes);

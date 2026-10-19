@@ -35,6 +35,9 @@
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_console.h"
+#if CONFIG_MUSE_HOME_HA
+#include "muse_home.h"
+#endif
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
@@ -622,6 +625,19 @@ static bool console_command(char *line, bool whole)
         set_face(line + 5);
         return true;
     }
+#if CONFIG_MUSE_HOME_HA
+    if (!strcmp(line, "ha.status")) {
+        size_t cap = 384;
+        char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
+        if (json) {
+            muse_home_ha_status_json(json, cap, true);
+            printf("@ha %s\n", json);
+            fflush(stdout);
+            free(json);
+        }
+        return true;
+    }
+#endif
     if (strncmp(line, "chat", 4) != 0) {
         return false;
     }
@@ -653,8 +669,9 @@ static bool console_command(char *line, bool whole)
  * the device's state, "power" the battery meter (muse_battery.h) and
  * "power.reset" starts it over, "nap" sleeps and leaves Wi-Fi at once (as
  * two minutes asleep on battery would; 'w' rejoins), "face=" shows a face
- * (see set_face), and "chat=" sends a typed message to Hatch (see chat_line
- * and tools/muse/chat.py).
+ * (see set_face), "ha.status" prints Home Assistant's link (the other ha.*
+ * commands are setup commands), and "chat=" sends a typed message to Hatch
+ * (see chat_line and tools/muse/chat.py).
  */
 static void serial_task(void *arg)
 {

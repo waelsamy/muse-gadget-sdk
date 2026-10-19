@@ -16,16 +16,20 @@
 
 /**
  * Effects lab (NAV5_SPEC section 8.5): research probes, not a product page.
- * Five tiles, each comparing a P4 technique (variant 0) with an alternative (variant 1). Only the focused
- * probe animates, and only while the page is live and Motion is on, so the HUD shows that probe's cost.
+ * Six tiles (five with -DUI_ORB=0), each comparing a P4 technique (variant 0) with an alternative (variant 1). Only
+ * the focused probe animates, and only while the page is live and Motion is on, so the HUD shows that probe's cost.
  *
  * The only file allowed to use live blur_backdrop and drop_shadow (Makefile LAB_ONLY), each shown only in
  * variant 1 and labelled "Not for product". Only the selected variant of a probe carries its effect (the cards
  * of the shadow probe overlap each other's shadow area). Everything else is baked once at create: blob glows,
- * the metal knob (conic gradient, R5), the ordered-dithered banding strip (R1).
+ * the metal knob (conic gradient, R5), the ordered-dithered banding strip (R1); the orb's sprites by orb.c.
  */
 #include "ui.h"
 #include "pace_api.h"
+#include <math.h>
+#if UI_ORB
+#include "orb.h"   /* the Orb probe compares the orb's sprites with live blur: orb-specific */
+#endif
 
 #if UI_LAB
 
@@ -68,24 +72,41 @@ typedef struct {
     lv_anim_t * anim[2];     /* exercise of variant v (glass: both blobs, whatever the variant) */
 } probe_t;
 
-/* One 16 px gutter both ways; the square grid ends at 636, above the bottom scrim (640). */
+/* One 16 px gutter both ways; the square grid ends at 636, above the bottom scrim (640). The Orb shares the top row
+ * with Glass (Glass keeps its right edge and top: the selftest taps its Live chip there). */
+#if UI_ORB
+static const rect_t tiles_sq[LAB_PROBE_COUNT] = {
+    { 368, 124, 320, 140 }, { 32, 280, 320, 170 }, { 368, 280, 320, 170 }, { 32, 466, 320, 170 }, { 368, 466, 320, 170 },
+    { 32, 124, 320, 140 },
+};
+static const rect_t tiles_pt[LAB_PROBE_COUNT] = {
+    { 368, 140, 320, 320 }, { 32, 476, 320, 240 }, { 368, 476, 320, 240 }, { 32, 732, 320, 240 }, { 368, 732, 320, 240 },
+    { 32, 140, 320, 320 },
+};
+#else
 static const rect_t tiles_sq[LAB_PROBE_COUNT] = {
     { 32, 124, 656, 140 }, { 32, 280, 320, 170 }, { 368, 280, 320, 170 }, { 32, 466, 320, 170 }, { 368, 466, 320, 170 },
 };
 static const rect_t tiles_pt[LAB_PROBE_COUNT] = {
     { 32, 140, 656, 320 }, { 32, 476, 320, 240 }, { 368, 476, 320, 240 }, { 32, 732, 320, 240 }, { 368, 732, 320, 240 },
 };
-static const char * const captions[LAB_PROBE_COUNT] = { "Glass", "Shadow", "Banding", "Rotate", "Kerning" };
-static const char * const chip_text[LAB_PROBE_COUNT][2] = {
-    { "Cached", "Live" }, { "Box", "Drop" }, { "Dither", "Plain" }, { "Knob", "Lottie" }, { "On", "Off" },
+#endif
+static const char * const captions[] = { "Glass", "Shadow", "Banding", "Rotate", "Kerning", "Orb" };
+static const char * const chip_text[][2] = {
+    { "Cached", "Live" }, { "Box", "Drop" }, { "Dither", "Plain" }, { "Knob", "Lottie" }, { "On", "Off" }, { "Sprite", "Live" },
 };
-static const bool not_for_product[LAB_PROBE_COUNT] = { true, true, false, false, false };
-static const char * const notes[LAB_PROBE_COUNT] = {   /* portrait only: the square tiles have no room */
+static const bool not_for_product[] = { true, true, false, false, false, true };
+static const char * const notes[] = {   /* portrait only: the square tiles have no room */
+#if UI_ORB
+    "Baked crop (R3) vs live blur_backdrop",
+#else
     "Cached: the blurred wallpaper under the card, baked once (R3). Live: blur_backdrop recomputed every frame.",
+#endif
     "box_shadow (R4) vs a blurred drop_shadow",
     "Dither baked once (R1) vs live gradient",
     "Image rotation (R8) vs a ThorVG Lottie (R10)",
     "GPOS kerning (baked table) on vs off (R11)",
+    "Pre-shaded (R3) vs blur",
 };
 
 static probe_t probes[LAB_PROBE_COUNT];
@@ -385,7 +406,7 @@ static void glass_create(void)
     lv_obj_t * tile = pr->tile;
     int32_t tw = S(tile_rect(LAB_GLASS)->w);
     int32_t disc = S(th.square ? 72 : 104);
-    int32_t cw = S(th.square ? 380 : 440);
+    int32_t cw = tw > S(400) ? S(th.square ? 380 : 440) : tw - S(112);   /* full width, or beside the Orb */
     int32_t ch = S(th.square ? 72 : 112);
     static const uint32_t hex[2] = { 0xff4fa3, 0x3b82f6 };
 
@@ -652,6 +673,165 @@ static void kerning_create(void)
     variant_show(LAB_KERNING);
 }
 
+/* ---- F: orb ---- */
+
+#if UI_ORB
+
+#define ORB_TICK_MS 33    /* the host rate of the exercise: 30 Hz */
+#define ORB_CYCLE_MS 4000 /* the exercise steps through idle, listening, thinking, speaking */
+
+static orb_t * lab_orb;              /* variant 0; it also moves (hidden) for variant 1 */
+static lv_obj_t * orb_live;          /* variant 1: body, rim, the orb's ribbon and highlight as sharp shapes, blurred */
+static lv_obj_t * orb_tags[2];
+static uint32_t orb_last_ms;
+static uint32_t orb_t_ms;            /* exercise time (both variants follow it) */
+
+static const orb_state_t orb_cycle[] = { ORB_IDLE, ORB_LISTENING, ORB_THINKING, ORB_SPEAKING };
+
+static int32_t orb_px(void)
+{
+    return S(th.square ? 96 : 176);
+}
+
+/* Time since the last exercise step if a host tick is due, else 0. */
+static uint32_t orb_due(void)
+{
+    uint32_t dt = lv_tick_elaps(orb_last_ms);
+    if(dt < ORB_TICK_MS) return 0;
+    orb_last_ms = lv_tick_get();
+    dt = LV_MIN(dt, 100);
+    orb_t_ms += dt;
+    return dt;
+}
+
+/* One step of the exercise if a host tick is due; true when the orb moved. */
+static bool orb_step(void)
+{
+    uint32_t dt = orb_due();
+    if(!dt) return false;
+    orb_set_state(lab_orb, orb_cycle[orb_t_ms / ORB_CYCLE_MS % 4], true);
+    orb_set_level(lab_orb, 0.5f + 0.5f * sinf((float)orb_t_ms / 170.0f));
+    return orb_tick(lab_orb, dt);
+}
+
+static void exec_orb(void * var, int32_t v)
+{
+    orb_step();
+}
+
+static void exec_orb_live(void * var, int32_t v)
+{
+    if(orb_step()) lv_obj_invalidate(orb_live);
+}
+
+static void orb_circle(lv_layer_t * layer, int32_t x, int32_t y, int32_t r, uint32_t hex, lv_opa_t opa)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = LV_RADIUS_CIRCLE;
+    d.bg_color = lv_color_hex(hex);
+    d.bg_opa = opa;
+    lv_area_t a = { x - r, y - r, x + r - 1, y + r - 1 };
+    lv_draw_rect(layer, &d, &a);
+}
+
+/* Variant 1: the same picture as sharp shapes (body with a rim and halo in the orb's current body and glow colours, the
+ * orb's ribbon centre line as discs of the band's half width, the highlight), so the Lab compares two techniques for one
+ * design; the overlay child blurs it. */
+static void orb_live_draw(lv_event_t * e)
+{
+    lv_layer_t * layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(orb_live, &c);
+    int32_t d = orb_px();
+    int32_t cx = c.x1 + lv_area_get_width(&c) / 2, cy = c.y1 + lv_area_get_height(&c) / 2;
+    orb_info_t info;
+    orb_info(lab_orb, &info);
+    lv_draw_rect_dsc_t body;
+    lv_draw_rect_dsc_init(&body);
+    body.radius = LV_RADIUS_CIRCLE;
+    body.bg_color = lv_color_hex(info.body);
+    body.border_color = lv_color_hex(info.glow);
+    body.border_opa = 170;
+    body.border_width = d / 12;
+    body.outline_color = lv_color_hex(info.glow);
+    body.outline_opa = 80;
+    body.outline_width = d / 20;
+    lv_area_t a = { cx - d / 2, cy - d / 2, cx + d / 2 - 1, cy + d / 2 - 1 };
+    lv_draw_rect(layer, &body, &a);
+    static orb_dab_t dabs[ORB_DABS];   /* off the task stack */
+    uint32_t n = orb_dabs(lab_orb, dabs, ORB_DABS);
+    for(uint32_t i = 0; i < n; i++) {
+        orb_circle(layer, cx + dabs[i].x, cy + dabs[i].y, dabs[i].r, dabs[i].rgb, LV_OPA_COVER);
+    }
+    orb_circle(layer, cx - d * 21 / 100, cy - d * 26 / 100, d / 8, 0xffffff, 150);
+}
+
+/* Square: the caption top-left like every tile, the 96 px orb under it on the left (its halo inside the tile) and the
+ * text on its right; portrait: the 176 px orb centred, its tag under it. Only the selected variant is shown. The live
+ * variant is the same design drawn sharp (orb_live_draw) under a blur_backdrop overlay (square, radius 0: the halo is
+ * blurred too), so every orb move re-blurs the whole box; the box reaches past the halo by the blur radius, so the
+ * blur fades out inside it (it is the tile's first child: the caption, chips and text over it stay sharp). */
+static void orb_probe_create(void)
+{
+    probe_t * pr = &probes[LAB_ORB];
+    int32_t tw = S(tile_rect(LAB_ORB)->w);
+    int32_t d = orb_px();
+    int32_t ox = th.square ? S(24) : (tw - d) / 2;
+    int32_t oy = th.square ? S(40) : S(70);
+
+    if(presence_default() != presence_find("orb")) {   /* another presence selected: the orb is not baked */
+        lv_obj_set_pos(tag(pr->tile, "Orb not selected", C_DIM), S(24), S(th.square ? 56 : 70));
+        return;
+    }
+    lab_orb = orb_create(pr->tile, d);
+    if(!lab_orb) {   /* out of memory: the tile keeps its caption, no exercise */
+        LV_LOG_WARN("lab: no orb probe (out of memory)");
+        return;
+    }
+    lv_obj_set_pos(orb_obj(lab_orb), ox, oy);
+
+    int32_t br = th.square ? d / 14 : d / 10, m = d / 12 + br;   /* the halo (~d / 13) and the blur radius */
+    orb_live = plain(pr->tile, ox - m, oy - m, d + 2 * m, d + 2 * m);
+    lv_obj_add_event_cb(orb_live, orb_live_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_t * blur = plain(orb_live, 0, 0, d + 2 * m, d + 2 * m);
+    lv_obj_set_style_blur_backdrop(blur, true, 0);
+    lv_obj_set_style_blur_radius(blur, br, 0);
+    lv_obj_set_hidden(orb_live, true);
+    lv_obj_move_to_index(orb_live, 0);   /* under the caption, chips, note and tags: they stay sharp */
+
+    static const char * const titles[2] = { "Baked sprites", "Live blur" };
+    static const char * const subs[2] = { "P4 technique", "Not for product" };
+    for(int v = 0; v < 2; v++) {
+        lv_obj_t * col = theme_plain(pr->tile);
+        lv_obj_set_size(col, th.square ? tw - S(140) : tw, LV_SIZE_CONTENT);
+        lv_obj_set_clickable(col, false);
+        lv_obj_set_flex_flow(col, th.square ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_column(col, S(8), 0);
+        tag(col, titles[v], C_TEXT);
+        tag(col, subs[v], v ? C_WARM_A : C_TEAL_A);
+        if(th.square) lv_obj_set_pos(col, S(136), S(64));
+        else lv_obj_set_pos(col, 0, oy + d + S(8));
+        lv_obj_set_hidden(col, v != variant[LAB_ORB]);
+        orb_tags[v] = col;
+    }
+
+    orb_last_ms = lv_tick_get();
+    pr->anim[0] = loop_anim(lab_orb, exec_orb, 0, 1000, 1000, false, lv_anim_path_linear);
+    pr->anim[1] = loop_anim(orb_live, exec_orb_live, 0, 1000, 1000, false, lv_anim_path_linear);
+}
+
+static void orb_show(int32_t v)
+{
+    if(!lab_orb) return;
+    lv_obj_set_hidden(orb_obj(lab_orb), v != 0);
+    lv_obj_set_hidden(orb_live, v != 1);
+    for(int i = 0; i < 2; i++) lv_obj_set_hidden(orb_tags[i], v != i);
+}
+
+#endif /* UI_ORB */
+
 /* ---- header ---- */
 
 static void motion_cb(lv_event_t * e)
@@ -741,6 +921,9 @@ void scr_lab_create(lv_obj_t * screen)
     banding_create();
     rotate_create();
     kerning_create();
+#if UI_ORB
+    orb_probe_create();
+#endif
     if(!th.square) legend_create(screen);
     nav_set_live_cb(NAV_LAB, live_cb);
 }
@@ -754,6 +937,12 @@ void scr_lab_focus(lab_probe_t probe)
     focus = probe;
     tile_focus_style(old, false);
     tile_focus_style(probe, true);
+#if UI_ORB
+    if(lab_orb && (old == LAB_ORB || probe == LAB_ORB)) {   /* the orb's base snapshot holds the tile's background */
+        orb_backdrop_changed(lab_orb);
+        lv_obj_invalidate(orb_obj(lab_orb));
+    }
+#endif
     sync();
     mark(probes[old].tile);
     mark(probes[probe].tile);
@@ -771,8 +960,13 @@ void scr_lab_set_variant(lab_probe_t probe, int32_t v)
     if(probe == LAB_GLASS) {
         lv_obj_set_hidden(glass_cards[0], v != 0);
         lv_obj_set_hidden(glass_cards[1], v != 1);
-        nav_set_whole(NAV_LAB, v == 1);
     }
+#if UI_ORB
+    if(probe == LAB_ORB) orb_show(v);
+    nav_set_whole(NAV_LAB, variant[LAB_GLASS] == 1 || variant[LAB_ORB] == 1);   /* live blur: no row chunks */
+#else
+    nav_set_whole(NAV_LAB, variant[LAB_GLASS] == 1);
+#endif
     if(probe == LAB_SHADOW) shadow_show(v);
     variant_show(probe);
     sync();

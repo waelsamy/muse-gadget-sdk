@@ -26,8 +26,8 @@
 
 #include "esp_log.h"
 #include "esp_err.h"
-#if CONFIG_ESP_HOSTED_HOST_FEAT_BT
-#include "esp_hosted_bt_host_stack.h"
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+#include "esp_hosted_misc.h"
 #else
 #include "esp_bt.h"
 #endif
@@ -795,8 +795,11 @@ void ble_server_full_shutdown(void) {
     s_synced = false;
     s_advertising_active = false;
 
-#if CONFIG_ESP_HOSTED_HOST_FEAT_BT
-    err = esp_hosted_bt_host_stack_teardown();
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+    err = esp_hosted_bt_controller_disable();
+    if (err == ESP_OK) {
+        err = esp_hosted_bt_controller_deinit(true);
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "hosted bt teardown: %s", esp_err_to_name(err));
     }
@@ -964,10 +967,18 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     s_advertising_enabled = false;
     s_advertising_active = false;
 
-#if CONFIG_ESP_HOSTED_HOST_FEAT_BT
-    /* The C6 coprocessor is the controller: bind its HCI, then NimBLE as usual. */
-    esp_hosted_bt_host_stack_cfg_t bt = ESP_HOSTED_BT_HOST_STACK_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_hosted_bt_host_stack_setup(&bt));
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+    /* The C6 coprocessor is the controller: start it over ESP-Hosted's VHCI,
+     * then NimBLE as usual. */
+    esp_err_t bt_err = esp_hosted_bt_controller_init();
+    if (bt_err == ESP_OK) {
+        bt_err = esp_hosted_bt_controller_enable();
+    }
+    if (bt_err != ESP_OK) {
+        /* Co-processor firmware older than the controller RPCs (the panels' C6
+         * reports 0.0.0) starts its controller itself: carry on with NimBLE. */
+        ESP_LOGW(TAG, "hosted bt controller start: %s, assuming it's already up", esp_err_to_name(bt_err));
+    }
 #endif
     nimble_port_init();
     ble_svc_gap_init();

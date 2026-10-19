@@ -51,6 +51,12 @@ BaseType_t xQueuePeek(QueueHandle_t queue, void *item, TickType_t ticks_to_wait)
 BaseType_t xQueueReset(QueueHandle_t queue);
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue);
 void vQueueDelete(QueueHandle_t queue);
+/* The memory capabilities don't matter on the desktop. */
+static inline QueueHandle_t xQueueCreateWithCaps(UBaseType_t length, UBaseType_t item_size, uint32_t caps)
+{
+    (void)caps;
+    return xQueueCreate(length, item_size);
+}
 
 #ifdef __cplusplus
 }

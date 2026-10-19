@@ -30,6 +30,18 @@
  *
  * A confirm_on switch (a relay) turns on only after a HOLD_MS press, shown by a ring around its icon, so a wipe or
  * a stray touch never closes it; a tap still turns it off.
+ *
+ * The header also holds the assistant's slot (assist.c) around scr_home_assist_box(), centred on the screen between
+ * the clock and the power pill; scr_home_busy() tells it when Home can take its redraws, and Home tells it when it goes
+ * live or parked and when the header dims.
+ *
+ * Rooms (HA_SPEC 7.1): the cards are the shown room's (model_room_cards), rebuilt when the room or the catalogue
+ * changes. The sheet grows to the biggest room shown (never shrinks). A rebuild on a live Home shows the new header
+ * over the bare wallpaper at once, then builds the cards and composes the sheet in idle steps of a band each, revealing
+ * it a card row at a time (a scroll composes a band it reaches first); parked, it is all done at once. The header's
+ * room name opens the room picker when the house has more than one area; with one area the header line is as before.
+ * Unavailable entities show dimmed and refuse a tap; a refused or failed request shows a note on the card for 2 s.
+ * Without Home Assistant set up, a wide card says how, above the panel's relays.
  */
 #include "ui.h"
 #include "pace_api.h"
@@ -38,17 +50,19 @@
 #include <string.h>
 
 typedef struct {
-    entity_t * entity;
+    entity_t * entity;    /* NULL: the "more in Home Assistant" note */
     lv_obj_t * src;       /* live card tree on the stage, placed at its sheet coordinates (never on screen) */
     lv_obj_t * slot;      /* hit area in the list; holds `img`, shown only while lifted */
     lv_obj_t * img;
     lv_obj_t * badge;
     lv_obj_t * icon;
+    lv_obj_t * name;
     lv_obj_t * state;
     lv_obj_t * track;
     lv_obj_t * fill;
     lv_area_t box;        /* card + shadow in sheet coordinates */
-    int32_t key;          /* on/level the sheet shows, -1 = none */
+    int32_t key;          /* state the sheet shows, -1 = none */
+    uint32_t rev;         /* model revision it was built for: callbacks after a catalogue change are ignored */
     lv_draw_buf_t * tmp;  /* box composition in progress (wallpaper done, cards next iteration) */
     bool dirty;           /* re-render pending */
     bool lifted;
@@ -62,8 +76,28 @@ typedef struct {
 #define CARD_H_SQ   208   /* 720x720: rows 1-2 end at 640, above the page dots; row 3 peeks under them */
 #define SPEC_DELAY  120   /* one-shot: a resting finger selects the card in the Dimmer (speculative, reverted) */
 #define HOLD_MS     600   /* a confirm_on switch turns on after this long a press */
+#define ASSIST_X    312   /* the assistant presence's 96 px box in the header (assist.c builds its slot around it):
+                             centred on the screen (x 360, over the page dots), between the clock (to ~186 at "23:59")
+                             and the power pill (from ~452 at "9999 W"); the same on both boards */
+#define ASSIST_Y    20    /* centre y 68, 4 px over the clock's optical centre (digits 52..92) so the disc stays 8 px
+                             off the climate line's end; its snapshot (the orb's base) still covers that end, so a
+                             climate update tells it first (climate_observer_cb) */
+#define ASSIST_PX   96
+#define SUB_X       34    /* the climate line */
+#define SUB_W       292   /* it ends at x 325 (an ellipsis past that), 8 px off the presence's disc: "Living room" with
+                             any 2-digit values fits (~290), a longer room name never runs under the presence */
+#define SUB_Y       112
+#define CHEV_PX     16    /* the room name's chevron (a house with more than one area) */
+#define OFF_GAP     14    /* room name (or its chevron) to the amber "Offline" dot */
+#define HOME_CARDS_MAX 24 /* more: a last "N more in Home Assistant" note */
+#define SETUP_H     150   /* the "Set up Home Assistant" card (two columns wide) */
+#define COMPOSE_BUDGET 16.0f   /* P4 est ms of band composition per idle tick after a rebuild */
+#define COMPOSE_REVEAL_MS 1    /* its period while the new room is being revealed: back to back, each within a frame */
+#define COMPOSE_IDLE_MS   20   /* after: the rows below the first screen */
+#define AMBER       lv_color_hex(0xf5a524)
 
-static card_t cards[MODEL_ENTITY_COUNT];
+static card_t cards[HOME_CARDS_MAX + 2];   /* + the "more" note, + the setup card */
+static int ncards;
 static lv_obj_t * list;
 static lv_obj_t * view;
 static lv_obj_t * sheet_img;
@@ -86,9 +120,32 @@ static lv_timer_t * spec_timer;
 static entity_t * spec_prev;       /* Dimmer selection before the speculative one */
 static bool spec_on;
 static lv_obj_t * hold_ring;       /* the confirm_on hold's progress, on the pressed card's slot */
+static bool live;
+static uint8_t * band_done;       /* per BAND_H rows of the sheet: composed since the last rebuild */
+static int32_t bands_n;
+static lv_timer_t * compose_timer;
+static int32_t built_room = INT32_MIN;
+static uint32_t built_rev = UINT32_MAX;
+static bool rebuild_queued;
+static bool built_setup;           /* the cards include the "Set up Home Assistant" card */
+static bool build_pending;         /* a live rebuild's cards come an iteration after its first frame */
+static lv_timer_t * build_timer;
+static int32_t shown_rows = INT32_MAX;   /* sheet rows a live rebuild has revealed (INT32_MAX: all) */
+static int build_phase;            /* 0: the cards are the old room's, 1: built, not laid out */
+static lv_obj_t * screen_obj;
+static lv_obj_t * empty_title;
+static lv_obj_t * empty_sub;
+static lv_obj_t * sub;             /* the room name (a one-area house: the whole climate line, as before) */
+static lv_obj_t * chev;
+static lv_obj_t * clim_lbl;
+static lv_obj_t * off_dot;
+static lv_obj_t * off_lbl;
+static lv_obj_t * power_chip;
+static char hdr_key[96];
 
 static const icon_t kind_icon[] = {
     [ENT_LIGHT] = ICON_BULB, [ENT_SWITCH] = ICON_PLUG, [ENT_FAN] = ICON_FAN, [ENT_COVER] = ICON_BLINDS,
+    [ENT_CLIMATE] = ICON_THERMO,
 };
 
 static void label_set(lv_obj_t * label, const char * text)
@@ -108,7 +165,8 @@ static void label_set(lv_obj_t * label, const char * text)
 #else
 #define COMPOSE_CF CACHE_CF_OPAQUE
 #endif
-#define STRIP_H 128
+#define STRIP_H 128   /* rows per composition pass (the scratch) */
+#define BAND_H  32    /* rows per idle composition step after a rebuild (~14 ms P4 est at RGB565) */
 
 #if SIM_DEPTH == 16
 static const uint8_t bayer8[8][8] = {
@@ -128,7 +186,7 @@ static void compose_wall(lv_draw_buf_t * dst, const lv_area_t * r, int32_t oy)
 
 static void compose_cards(lv_draw_buf_t * dst, const lv_area_t * r, int32_t oy)
 {
-    for(int i = 0; i < MODEL_ENTITY_COUNT; i++) {
+    for(int i = 0; i < ncards; i++) {
         card_t * c = &cards[i];
         lv_area_t hit;
         if(c->lifted || !theme_area_intersect(&hit, &c->box, r)) continue;
@@ -192,6 +250,139 @@ static void sheet_invalidate(const lv_area_t * area)
     lv_obj_invalidate_area(view, &a);
 }
 
+/* ---- bands: after a rebuild the sheet is composed BAND_H rows at a time (an idle step stays within a frame) ---- */
+
+/* Bands i..j (inclusive) in one composition. */
+static void bands_compose(int32_t i, int32_t j)
+{
+    lv_area_t a = { 0, i * BAND_H, th.w - 1, LV_MIN((j + 1) * BAND_H, (int32_t)sheet->header.h) - 1 };
+    sheet_compose(&a);
+    lv_memset(band_done + i, 1, (size_t)(j - i + 1));
+    sheet_invalidate(&a);
+}
+
+static int32_t view_full_h(void)
+{
+    return th.h - S(T_HEADER_H);
+}
+
+/* The bands of the sheet's first screen (at scroll 0). */
+static int32_t bands_first_screen(void)
+{
+    return LV_MIN(bands_n, (sheet_ext + view_full_h() + S(SHEET_EXT)) / BAND_H + 1);
+}
+
+static bool first_screen_done(void)
+{
+    for(int32_t i = 0; i < bands_first_screen(); i++) {
+        if(!band_done[i]) return false;
+    }
+    return true;
+}
+
+/* The viewport clips the sheet. While a live rebuild reveals it, the viewport ends at the last revealed sheet row and
+ * the page's own wallpaper (the same scene rows at scroll 0) shows below: the new room appears a card row at a time,
+ * never a half card or an old one. Only the rows it gains are redrawn. */
+static void view_fit(void)
+{
+    int32_t full = view_full_h();
+    int32_t h = shown_rows == INT32_MAX ? full : LV_CLAMP(0, shown_rows - sheet_ext - lv_obj_get_scroll_y(list), full);
+    int32_t old = lv_obj_get_height(view);
+    if(h == old) return;
+    lv_area_t vc;
+    lv_obj_get_coords(view, &vc);
+    lv_display_t * d = lv_obj_get_display(view);
+    lv_display_enable_invalidation(d, false);
+    lv_obj_set_height(view, h);
+    lv_obj_update_layout(view);
+    lv_display_enable_invalidation(d, true);
+    lv_area_t a = { vc.x1, vc.y1 + LV_MIN(old, h), vc.x2, vc.y1 + LV_MAX(old, h) - 1 };
+    lv_obj_invalidate_area(lv_obj_get_parent(view), &a);
+}
+
+static int32_t card_ext(const card_t * c)
+{
+    return (lv_area_get_width(&c->box) - lv_obj_get_width(c->src)) / 2;
+}
+
+/* How far a rebuild may reveal: everything once the first screen is composed, else down to the top of a card row whose
+ * upper rows are composed with their shadows (that shadow's tail under the next row shows with it). */
+static int32_t reveal_target(void)
+{
+    if(first_screen_done()) return INT32_MAX;
+    int32_t done = 0;
+    while(done < bands_n && band_done[done]) done++;
+    int32_t rows = done * BAND_H, best = 0;
+    for(int i = 0; i < ncards; i++) {
+        int32_t top = cards[i].box.y1 + card_ext(&cards[i]);
+        if(top <= best || top > rows) continue;
+        bool ready = true;
+        for(int j = 0; j < ncards && ready; j++) {
+            if(cards[j].box.y1 + card_ext(&cards[j]) < top) ready = cards[j].box.y2 < rows;
+        }
+        if(ready) best = top;
+    }
+    return best;
+}
+
+static bool card_shown(const card_t * c)
+{
+    return shown_rows == INT32_MAX || c->box.y2 - card_ext(c) < shown_rows;
+}
+
+/* Sheet rows y1..y2 composed now (what a scroll is about to show), each run of missing bands at once. */
+static void bands_ensure(int32_t y1, int32_t y2)
+{
+    int32_t last = LV_MIN(y2 / BAND_H, bands_n - 1);
+    for(int32_t i = LV_MAX(0, y1 / BAND_H); i <= last; i++) {
+        if(band_done[i]) continue;
+        int32_t j = i;
+        while(j < last && !band_done[j + 1]) j++;
+        bands_compose(i, j);
+        i = j;
+    }
+}
+
+static void bands_all(void)
+{
+    bands_ensure(0, (int32_t)sheet->header.h - 1);
+    shown_rows = INT32_MAX;
+    view_fit();
+    if(compose_timer) {
+        lv_timer_delete(compose_timer);
+        compose_timer = NULL;
+    }
+}
+
+/* Idle: the bands not composed yet, up to COMPOSE_BUDGET (P4 est) per tick (at least one), never while the list moves. */
+static void compose_timer_cb(lv_timer_t * t)
+{
+    if(lv_obj_is_scrolling(list) || nav_busy() || pressed) return;
+    if(shown_rows != INT32_MAX) {   /* a reveal takes a tick of its own */
+        int32_t target = reveal_target();
+        if(target > shown_rows) {
+            shown_rows = target;
+            view_fit();
+            if(shown_rows == INT32_MAX) lv_timer_set_period(t, COMPOSE_IDLE_MS);
+            return;
+        }
+    }
+    uint64_t t0 = pace_now_ns(), at = t0;
+    float last = 0.0f;
+    for(int32_t i = 0; i < bands_n; i++) {
+        if(band_done[i]) continue;
+        if(pace_cpu_est((float)(pace_now_ns() - t0) / 1e6f) + last > COMPOSE_BUDGET) return;
+        bands_compose(i, i);
+        if(shown_rows != INT32_MAX && reveal_target() > shown_rows) return;
+        uint64_t now = pace_now_ns();
+        last = pace_cpu_est((float)(now - at) / 1e6f);
+        at = now;
+    }
+    if(shown_rows != INT32_MAX) return;   /* the last reveal, next tick */
+    lv_timer_delete(t);
+    compose_timer = NULL;
+}
+
 /* The header frost shows the fixed wallpaper, which stops continuing the scene below once the list scrolls:
  * at rest it becomes a dim bar (a full header repaint, so never during motion). */
 static void dim_timer_cb(lv_timer_t * t)
@@ -200,6 +391,7 @@ static void dim_timer_cb(lv_timer_t * t)
     bool dim = lv_obj_get_scroll_y(list) > 0;
     if(dim == header_dim) return;
     header_dim = dim;
+    assist_backdrop_changed();   /* before the repaint: the presence must not show a snapshot of the old header */
     nav_mark_dirty(NAV_HOME, header_glass[0]);
     for(int i = 0; i < 2; i++) cache_glass_set_dim(header_glass[i], dim ? HEADER_DIM : 0);
 }
@@ -209,6 +401,8 @@ static void dim_timer_cb(lv_timer_t * t)
 static void sheet_follow_cb(lv_event_t * e)
 {
     int32_t sy = lv_obj_get_scroll_y(list);
+    if(compose_timer) bands_ensure(sheet_ext + sy - S(SHEET_EXT), sheet_ext + sy + view_full_h() + S(SHEET_EXT));
+    if(shown_rows != INT32_MAX) view_fit();
     nav_mark_dirty(NAV_HOME, view);
     lv_obj_set_y(sheet_img, -sheet_ext - sy);
     lv_timer_reset(dim_timer);
@@ -272,20 +466,45 @@ static lv_color_t card_ink(const card_t * c, bool on)
     return c->entity->kind == ENT_LIGHT ? C_DARK_TEXT : C_TEAL_TEXT;
 }
 
+/* A level bar: dimmable lights, fans with a speed. */
+static bool entity_has_bar(const entity_t * e)
+{
+    return (e->kind == ENT_LIGHT && (e->flags & HA_F_LEVEL)) || (e->kind == ENT_FAN && (e->flags & HA_F_SPEED));
+}
+
 static void card_state_text(const card_t * c, bool on, int32_t level, char * buf, uint32_t len)
 {
-    switch(c->entity->kind) {
+    const entity_t * e = c->entity;
+    int32_t note = lv_subject_get_int(e->note);
+    if(note != MODEL_NOTE_NONE) {
+        lv_snprintf(buf, len, "%s", note == MODEL_NOTE_OFFLINE ? "Offline" : note == MODEL_NOTE_FAILED ? "Didn\u2019t respond" :
+                    "Not responding");
+        return;
+    }
+    if(lv_subject_get_int(e->avail) == MODEL_UNAVAILABLE) {
+        lv_snprintf(buf, len, "Unavailable");
+        return;
+    }
+    switch(e->kind) {
         case ENT_LIGHT:
         case ENT_FAN:
-            if(on) lv_snprintf(buf, len, "On  ·  %d%%", (int)level);
-            else lv_snprintf(buf, len, "Off");
+            if(on && entity_has_bar(e)) lv_snprintf(buf, len, "On  ·  %d%%", (int)level);
+            else lv_snprintf(buf, len, on ? "On" : "Off");
             break;
-        case ENT_COVER:
-            lv_snprintf(buf, len, "%d%% open", (int)level);
+        case ENT_COVER: {
+            int32_t moving = lv_subject_get_int(e->moving);
+            if(moving) lv_snprintf(buf, len, moving > 0 ? "Opening\u2026" : "Closing\u2026");
+            else if(!on && e->confirm_on) lv_snprintf(buf, len, "Hold to open");
+            else if(!(e->flags & HA_F_POSITION)) lv_snprintf(buf, len, on ? "Open" : "Closed");
+            else if(level <= 0) lv_snprintf(buf, len, "Closed");
+            else if(level >= 100) lv_snprintf(buf, len, "Open");
+            else lv_snprintf(buf, len, "%d%% open", (int)level);
             break;
+        }
         case ENT_SWITCH:
-            lv_snprintf(buf, len, "%s", on ? (c->entity->on_text ? c->entity->on_text : "On")
-                        : c->entity->confirm_on ? "Hold to turn on" : "Off");
+        default:
+            lv_snprintf(buf, len, "%s", on ? (e->on_text ? e->on_text : "On")
+                        : e->confirm_on ? "Hold to turn on" : "Off");
             break;
     }
 }
@@ -293,17 +512,22 @@ static void card_state_text(const card_t * c, bool on, int32_t level, char * buf
 /* Applies the entity state to the stage tree. Returns false if nothing changed. */
 static bool card_apply(card_t * c)
 {
-    bool on = lv_subject_get_int(c->entity->on);
-    int32_t level = lv_subject_get_int(c->entity->level);
-    int32_t key = (on ? 1000 : 0) + level;
+    entity_t * e = c->entity;
+    if(!e || c->rev != model_revision()) return false;
+    bool avail = lv_subject_get_int(e->avail) != MODEL_UNAVAILABLE;
+    bool on = avail && lv_subject_get_int(e->on);
+    int32_t level = lv_subject_get_int(e->level);
+    int32_t key = (on ? 1000 : 0) + LV_CLAMP(0, level, 100) + (avail ? 0 : 2000) + lv_subject_get_int(e->note) * 4000 +
+                  (lv_subject_get_int(e->moving) + 1) * 20000;
     if(key == c->key) return false;
     c->key = key;
 
     lv_obj_set_state(c->src, LV_STATE_CHECKED, on);
-    theme_icon_set(c->icon, kind_icon[c->entity->kind], S(40), card_ink(c, on));
-    lv_obj_set_style_bg_opa(c->badge, on ? 110 : 30, 0);
+    theme_icon_set(c->icon, kind_icon[e->kind], S(40), avail ? card_ink(c, on) : C_DIM);
+    lv_obj_set_style_bg_opa(c->badge, on ? 110 : avail ? 30 : 14, 0);
+    lv_obj_set_style_text_opa(c->name, avail ? LV_OPA_COVER : 130, 0);
 
-    char buf[32];
+    char buf[48];
     card_state_text(c, on, level, buf, sizeof(buf));
     if(strcmp(lv_label_get_text(c->state), buf)) lv_label_set_text(c->state, buf);
     if(c->track) {
@@ -365,7 +589,7 @@ static void card_sync(card_t * c)
 static void card_finish_cb(lv_timer_t * t)
 {
     card_t * c = lv_timer_get_user_data(t);
-    if(!c->tmp || c->lifted) return;
+    if(!c->src || !c->tmp || c->lifted) return;
     uint64_t t0 = pace_now_ns();
     lv_area_t r = c->box;
     sheet_clip(&r);
@@ -381,6 +605,7 @@ static void card_async_cb(void * user_data)
 {
     card_t * c = user_data;
     c->dirty = false;
+    if(!c->src) return;   /* rebuilt meanwhile */
     if(c->lifted) {
         card_lift_render(c);
         return;
@@ -422,7 +647,7 @@ static void card_lift(card_t * c, bool lift)
 {
     if(c->lifted == lift) return;
     if(lift) {
-        for(int i = 0; i < MODEL_ENTITY_COUNT; i++) {
+        for(int i = 0; i < ncards; i++) {
             if(cards[i].lifted) press_reset(&cards[i]);   /* one shared lift buffer */
         }
         card_lift_render(c);
@@ -484,7 +709,9 @@ static void press_begin(card_t * c)
 
 static bool card_opens_dimmer(const card_t * c)
 {
-    return c->entity->kind == ENT_LIGHT || c->entity->kind == ENT_FAN;
+    const entity_t * e = c->entity;
+    if(!e || lv_subject_get_int(e->avail) == MODEL_UNAVAILABLE) return false;
+    return entity_has_bar(e) || (e->kind == ENT_COVER && (e->flags & HA_F_POSITION));
 }
 
 static void spec_timer_cb(lv_timer_t * t)
@@ -518,7 +745,8 @@ static void spec_end(void)
 
 static bool card_needs_hold(const card_t * c)
 {
-    return c->entity->confirm_on && !lv_subject_get_int(c->entity->on);
+    return c->entity->confirm_on && !lv_subject_get_int(c->entity->on) &&
+           lv_subject_get_int(c->entity->avail) != MODEL_UNAVAILABLE;
 }
 
 static void hold_exec(void * ring, int32_t v)
@@ -589,6 +817,7 @@ static void hold_begin(card_t * c)
 static void card_event_cb(lv_event_t * e)
 {
     card_t * c = lv_event_get_user_data(e);
+    if(!c->entity || !card_shown(c)) return;   /* not revealed yet */
     switch(lv_event_get_code(e)) {
         case LV_EVENT_PRESSED:
             press_begin(c);
@@ -636,6 +865,9 @@ static lv_obj_t * card_label(lv_obj_t * parent, const lv_font_t * font, int32_t 
     lv_obj_t * label = lv_label_create(parent);   /* colour inherited: CHECKED flips it */
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_align(label, LV_ALIGN_BOTTOM_LEFT, 0, y);
+    lv_obj_set_size(label, lv_pct(100), lv_font_get_line_height(font));   /* one line: a long name ends in an
+                                                                             ellipsis (the Dimmer shows it all) */
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
     return label;
 }
 
@@ -643,7 +875,7 @@ static lv_obj_t * card_label(lv_obj_t * parent, const lv_font_t * font, int32_t 
 static void card_src_create(card_t * c)
 {
     entity_t * e = c->entity;
-    bool level_bar = e->kind == ENT_LIGHT || e->kind == ENT_FAN;
+    bool level_bar = entity_has_bar(e);
 
     c->src = theme_plain(cache_stage());
     lv_obj_set_size(c->src, S(T_CARD_W), S(card_h));
@@ -661,8 +893,8 @@ static void card_src_create(card_t * c)
     c->icon = theme_icon(c->badge, kind_icon[e->kind], S(40), C_TEXT);
     lv_obj_center(c->icon);
 
-    lv_obj_t * name = card_label(c->src, th.body, -S(48));
-    lv_label_set_text(name, e->name);
+    c->name = card_label(c->src, th.body, -S(48));
+    lv_label_set_text(c->name, e->name);
     c->state = card_label(c->src, th.small, -S(18));
     lv_obj_set_style_text_opa(c->state, 190, 0);
 
@@ -689,6 +921,7 @@ static void card_create(card_t * c, entity_t * e)
     };
     c->entity = e;
     c->key = -1;
+    c->rev = model_revision();
     card_src_create(c);
     card_apply(c);
 
@@ -706,8 +939,75 @@ static void card_create(card_t * c, entity_t * e)
     for(size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
         lv_obj_add_event_cb(c->slot, card_event_cb, codes[i], c);
     }
-    lv_subject_add_observer_obj(e->on, card_observer_cb, c->slot, c);
-    lv_subject_add_observer_obj(e->level, card_observer_cb, c->slot, c);
+    lv_subject_t * subs[] = { e->on, e->level, e->avail, e->note, e->moving };
+    for(size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) lv_subject_add_observer_obj(subs[i], card_observer_cb, c->slot, c);
+}
+
+/* The last cell when a room has more than HOME_CARDS_MAX cards: a note, no entity. */
+static void card_more_create(card_t * c, int more)
+{
+    c->entity = NULL;
+    c->key = -1;
+    c->rev = model_revision();
+    c->src = theme_plain(cache_stage());
+    lv_obj_set_size(c->src, S(T_CARD_W), S(card_h));
+    lv_obj_add_style(c->src, &th.st_card, 0);   /* an off card's frost, no badge: a count, not a device */
+    lv_obj_add_event_cb(c->src, card_frost_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+    lv_obj_set_flex_flow(c->src, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c->src, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(c->src, S(4), 0);
+    lv_obj_t * l = theme_label(c->src, th.body, C_TEXT, "");
+    lv_label_set_text_fmt(l, "%d more", more);
+    theme_label(c->src, th.small, C_DIM, "in Home Assistant");
+    c->slot = theme_plain(list);
+    lv_obj_set_size(c->slot, S(T_CARD_W), S(card_h));
+    c->img = lv_image_create(c->slot);
+    lv_obj_set_hidden(c->img, true);
+    lv_obj_set_clickable(c->img, false);
+}
+
+/* No Home Assistant set up (no areas, no link): a wide card first, the panel's relays under it. */
+static bool setup_needed(void)
+{
+    return model_area_count() == 0 && lv_subject_get_int(model_link) == MODEL_LINK_NONE;
+}
+
+static void card_setup_create(card_t * c)
+{
+    int32_t w = 2 * S(T_CARD_W) + S(T_GAP), h = S(SETUP_H);
+    c->entity = NULL;
+    c->key = -1;
+    c->rev = model_revision();
+    c->src = theme_plain(cache_stage());
+    lv_obj_set_size(c->src, w, h);
+    lv_obj_add_style(c->src, &th.st_card, 0);
+    lv_obj_add_event_cb(c->src, card_frost_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+    lv_obj_t * badge = theme_plain(c->src);
+    lv_obj_set_size(badge, S(72), S(72));
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(badge, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(badge, 30, 0);
+    lv_obj_align(badge, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_center(theme_icon(badge, ICON_HOME, S(40), C_TEXT));
+    lv_obj_t * title = theme_label(c->src, th.body, C_TEXT, "Set up Home Assistant");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, S(96), S(4));
+    lv_obj_t * sub = theme_label(c->src, th.small, C_DIM, "Send ha.url and ha.token\nfrom the Muse app or USB");
+    lv_obj_set_width(sub, w - S(2 * 24 + 96));
+    lv_obj_align(sub, LV_ALIGN_TOP_LEFT, S(96), S(44));
+    c->slot = theme_plain(list);
+    lv_obj_set_size(c->slot, w, h);
+    c->img = lv_image_create(c->slot);
+    lv_obj_set_hidden(c->img, true);
+    lv_obj_set_clickable(c->img, false);
+}
+
+static void card_destroy(card_t * c)
+{
+    lv_async_call_cancel(card_async_cb, c);
+    card_tmp_drop(c);
+    if(c->src) lv_obj_delete(c->src);
+    if(c->slot) lv_obj_delete(c->slot);
+    lv_memzero(c, sizeof(*c));
 }
 
 /* Places each stage tree at its sheet coordinates; box = card + its shadow (same in both states, R4). */
@@ -721,35 +1021,227 @@ static void card_place(card_t * c)
     lv_obj_set_pos(c->src, x, y);
     lv_obj_update_layout(c->src);
     int32_t ext = lv_obj_get_ext_draw_size(c->src);
-    c->box = (lv_area_t){ x - ext, y - ext, x + S(T_CARD_W) - 1 + ext, y + S(card_h) - 1 + ext };
+    c->box = (lv_area_t){ x - ext, y - ext, x + lv_obj_get_width(c->src) - 1 + ext, y + lv_obj_get_height(c->src) - 1 + ext };
     lv_obj_refresh_ext_draw_size(c->slot);
+}
+
+/* ---- rooms: the cards of the shown room ---- */
+
+static void empty_update(void)
+{
+    if(!empty_title || build_pending) return;
+    char title[96] = "", line[96] = "";
+    int room = lv_subject_get_int(model_room);
+    int32_t link = lv_subject_get_int(model_link);
+    if(ncards == 0) {   /* never without Home Assistant set up: the setup card is there (card_setup_create) */
+        if(model_area_count() > 0) {
+            lv_snprintf(title, sizeof(title), "No devices in %s", model_area_name(room));
+            lv_snprintf(line, sizeof(line), "Add them to this area in Home Assistant");
+        }
+        else if(link == MODEL_LINK_AUTH_FAILED) {
+            lv_snprintf(title, sizeof(title), "Home Assistant rejected the token");
+            lv_snprintf(line, sizeof(line), "Send a new ha.token from the Muse app or USB");
+        }
+        else if(link == MODEL_LINK_OFFLINE || link == MODEL_LINK_TOO_LARGE) {
+            lv_snprintf(title, sizeof(title), "Home Assistant is offline");
+            lv_snprintf(line, sizeof(line), "Rooms appear once it answers");
+        }
+        else lv_snprintf(title, sizeof(title), "Connecting to Home Assistant\u2026");
+    }
+    bool hide = ncards > 0;
+    if(lv_obj_is_hidden(empty_title) == hide && lv_streq(lv_label_get_text(empty_title), title) &&
+       lv_streq(lv_label_get_text(empty_sub), line)) return;
+    nav_mark_dirty(NAV_HOME, empty_title);
+    nav_mark_dirty(NAV_HOME, empty_sub);
+    lv_label_set_text(empty_title, title);
+    lv_label_set_text(empty_sub, line);
+    lv_obj_set_hidden(empty_title, hide);
+    lv_obj_set_hidden(empty_sub, hide || !line[0]);
+    lv_obj_update_layout(empty_title);
+    nav_mark_dirty(NAV_HOME, empty_title);
+    nav_mark_dirty(NAV_HOME, empty_sub);
+}
+
+static void cards_build(void)
+{
+    entity_t * ents[HOME_CARDS_MAX];
+    int room = lv_subject_get_int(model_room);
+    int n = model_room_cards(room, ents, HOME_CARDS_MAX);
+    built_room = room;
+    built_rev = model_revision();
+    built_setup = setup_needed();
+    if(built_setup) card_setup_create(&cards[ncards++]);
+    for(int i = 0; i < LV_MIN(n, HOME_CARDS_MAX); i++) card_create(&cards[ncards++], ents[i]);
+    if(n > HOME_CARDS_MAX) card_more_create(&cards[ncards++], n - HOME_CARDS_MAX);
+}
+
+static void header_refresh(void);
+static void sheet_layout(bool all);
+
+/* A live rebuild after its first frame, one iteration each: the new cards, then their layout (the sheet hidden until
+ * the bands of its first screen are composed in idle steps). Nothing of it shows before the reveal: no redraw. */
+static void rebuild_quiet(bool on)
+{
+    lv_display_t * d = lv_obj_get_display(list);
+    if(shown_rows == 0) lv_display_enable_invalidation(d, !on);
+}
+
+static void rebuild_cards(void)
+{
+    rebuild_quiet(true);
+    for(int i = 0; i < ncards; i++) card_destroy(&cards[i]);
+    ncards = 0;
+    cards_build();
+    lv_obj_update_layout(list);   /* here, not in the next refresh: the new slots' layout must not redraw */
+    rebuild_quiet(false);
+    build_phase = 1;
+}
+
+static void rebuild_layout(bool parked)
+{
+    rebuild_quiet(!parked);
+    lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+    sheet_layout(parked);
+    if(!parked) rebuild_quiet(false);
+    build_pending = false;
+    empty_update();
+    header_refresh();
+}
+
+/* Whatever is left of a rebuild, now (parked: the sheet composed whole). */
+static void cards_rebuild(bool parked)
+{
+    if(build_timer) {
+        lv_timer_delete(build_timer);
+        build_timer = NULL;
+    }
+    uint64_t t0 = pace_now_ns();
+    if(build_phase == 0) rebuild_cards();
+    rebuild_layout(parked);
+    cache_bake_record("home room rebuilds", pace_now_ns() - t0, 0);
+}
+
+static void build_timer_cb(lv_timer_t * t)
+{
+    uint64_t t0 = pace_now_ns();
+    if(build_phase == 0) rebuild_cards();
+    else {
+        lv_timer_delete(t);
+        build_timer = NULL;
+        rebuild_layout(false);
+    }
+    cache_bake_record("home room rebuilds", pace_now_ns() - t0, 0);
+}
+
+/* The room or the catalogue changed: new cards. Live, the first frame shows the new header over the wallpaper and the
+ * cards follow (cards_rebuild); parked, it is all done now and reported to nav. */
+static void home_rebuild(void)
+{
+    rebuild_queued = false;
+    if(built_room == lv_subject_get_int(model_room) && built_rev == model_revision() && built_setup == setup_needed()) return;
+    if(pressed) press_reset(pressed);
+    spec_end();
+    hold_stop();
+    if(hold_ring) {
+        lv_obj_delete(hold_ring);   /* it lives on a card's slot */
+        hold_ring = NULL;
+    }
+    bool parked = !live;
+    if(parked) {
+        nav_mark_dirty(NAV_HOME, view);
+        nav_mark_dirty(NAV_HOME, header_glass[0]);
+    }
+    built_room = lv_subject_get_int(model_room);
+    built_rev = model_revision();
+    build_pending = true;
+    build_phase = 0;
+    if(parked) {
+        cards_rebuild(true);
+        nav_mark_dirty(NAV_HOME, view);
+        nav_mark_dirty(NAV_HOME, header_glass[0]);
+        return;
+    }
+    if(compose_timer) {   /* the old room's strips are moot */
+        lv_timer_delete(compose_timer);
+        compose_timer = NULL;
+    }
+    shown_rows = 0;   /* the old cards stay (unshown, untouchable) until the next iteration replaces them */
+    view_fit();
+    header_refresh();
+    if(!build_timer) build_timer = lv_timer_create(build_timer_cb, 1, NULL);   /* not an async call: that would run in
+                                                                                  this same timer pass */
+}
+
+static void rebuild_async_cb(void * user_data)
+{
+    home_rebuild();
+}
+
+static void rooms_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    if(!sheet || rebuild_queued) return;
+    if(built_room == lv_subject_get_int(model_room) && built_rev == model_revision() && built_setup == setup_needed()) {
+        empty_update();
+        return;
+    }
+    rebuild_queued = true;
+    lv_async_call(rebuild_async_cb, NULL);
 }
 
 /* ---- list ---- */
 
-static void sheet_create(void)
+/* Sizes the sheet for the cards (it grows, never shrinks: rows past the wallpaper scene repeat its last row, C_BG),
+ * places them and composes: everything now (all), else the visible strips now and the rest in idle steps. */
+static void sheet_layout(bool all)
 {
     lv_obj_update_layout(list);
-    int32_t content_h = lv_obj_get_height(list) + lv_obj_get_scroll_bottom(list);
-    sheet_ext = S(SHEET_EXT);
-    sheet_vy0 = lv_obj_get_y(view) - sheet_ext;
-    sheet = cache_buf_new(th.w, content_h + 2 * sheet_ext, CACHE_CF_OPAQUE);
-    if(sheet_vy0 + (int32_t)sheet->header.h > cache_wall_rows()) LV_LOG_WARN("home: sheet taller than the wallpaper scene");
-
-    sheet_img = lv_image_create(view);
-    lv_obj_set_clickable(sheet_img, false);
-    lv_obj_set_pos(sheet_img, 0, -sheet_ext);
-    cache_set_opaque(sheet_img);
-    for(int i = 0; i < MODEL_ENTITY_COUNT; i++) {
+    int32_t h = lv_obj_get_height(list) + lv_obj_get_scroll_bottom(list) + 2 * sheet_ext;
+    if(!sheet || (int32_t)sheet->header.h < h) {
+        if(sheet) {
+            lv_image_set_src(sheet_img, NULL);
+            lv_image_cache_drop(sheet);
+            cache_buf_destroy(sheet);
+        }
+        sheet = cache_buf_new(th.w, h, CACHE_CF_OPAQUE);
+        lv_free(band_done);
+        bands_n = (h + BAND_H - 1) / BAND_H;
+        band_done = lv_malloc_zeroed((size_t)bands_n);
+        LV_ASSERT_MALLOC(band_done);
+    }
+    for(int i = 0; i < ncards; i++) {
         card_place(&cards[i]);
         lift_w = LV_MAX(lift_w, lv_area_get_width(&cards[i].box));
         lift_h = LV_MAX(lift_h, lv_area_get_height(&cards[i].box));
     }
-    lv_area_t all = { 0, 0, th.w - 1, (int32_t)sheet->header.h - 1 };
-    uint64_t t0 = pace_now_ns();
-    sheet_compose(&all);
-    cache_bake_record("home sheet", pace_now_ns() - t0, sheet->data_size);
+    lv_memzero(band_done, (size_t)bands_n);
+    if(all) {
+        lv_area_t whole = { 0, 0, th.w - 1, (int32_t)sheet->header.h - 1 };
+        sheet_compose(&whole);
+        lv_memset(band_done, 1, (size_t)bands_n);
+        shown_rows = INT32_MAX;
+        view_fit();
+    }
+    else {
+        shown_rows = 0;   /* revealed a card row at a time as the bands compose, a band per loop iteration */
+        view_fit();
+        if(!compose_timer) compose_timer = lv_timer_create(compose_timer_cb, COMPOSE_REVEAL_MS, NULL);
+        lv_timer_set_period(compose_timer, COMPOSE_REVEAL_MS);
+    }
     lv_image_set_src(sheet_img, sheet);
+    lv_obj_invalidate(view);
+}
+
+static void sheet_create(void)
+{
+    sheet_ext = S(SHEET_EXT);
+    sheet_vy0 = lv_obj_get_y(view) - sheet_ext;
+    sheet_img = lv_image_create(view);
+    lv_obj_set_clickable(sheet_img, false);
+    lv_obj_set_pos(sheet_img, 0, -sheet_ext);
+    cache_set_opaque(sheet_img);
+    uint64_t t0 = pace_now_ns();
+    sheet_layout(true);
+    cache_bake_record("home sheet", pace_now_ns() - t0, sheet->data_size);
 }
 
 static void list_create(lv_obj_t * screen)
@@ -791,7 +1283,16 @@ static void list_create(lv_obj_t * screen)
     lv_timer_pause(spec_timer);
     lv_obj_add_event_cb(list, list_scroll_begin_cb, LV_EVENT_SCROLL_BEGIN, NULL);
 
-    for(int i = 0; i < MODEL_ENTITY_COUNT; i++) card_create(&cards[i], &model_entities[i]);
+    /* Every kind's icon in each ink it can show (off, on, unavailable) now: a rebuild for another room never
+     * rasterises at run time (R6). */
+    static const icon_t icons[] = { ICON_BULB, ICON_PLUG, ICON_FAN, ICON_BLINDS };
+    for(size_t i = 0; i < sizeof(icons) / sizeof(icons[0]); i++) {
+        cache_icon(icons[i], S(40), C_TEXT);
+        cache_icon(icons[i], S(40), icons[i] == ICON_BULB ? C_DARK_TEXT : C_TEAL_TEXT);
+        cache_icon(icons[i], S(40), C_DIM);
+    }
+    cache_icon(ICON_HOME, S(40), C_TEXT);   /* the setup card */
+    cards_build();
     sheet_create();
 
     /* From the end of the last full row (square 640, portrait 1184) to the bottom edge, over the list: at rest
@@ -803,6 +1304,23 @@ static void list_create(lv_obj_t * screen)
     lv_obj_set_size(fade, th.w, fh);
     lv_obj_set_clickable(fade, false);
     lv_obj_add_event_cb(fade, fade_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* A room without cards, or no house yet: two centred lines over the empty list. */
+    int32_t mid = (S(T_HEADER_H) + th.h - S(T_DOTS_H)) / 2;
+    empty_title = theme_label(screen, th.body, C_TEXT, "");
+    lv_obj_set_width(empty_title, th.w - 2 * S(T_MARGIN));
+    lv_obj_set_style_text_align(empty_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(empty_title, LV_ALIGN_TOP_MID, 0, mid - S(44));
+    empty_sub = theme_label(screen, th.small, C_DIM, "");
+    lv_obj_set_width(empty_sub, th.w - 2 * S(T_MARGIN));
+    lv_obj_set_style_text_align(empty_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(empty_sub, LV_ALIGN_TOP_MID, 0, mid + S(4));
+    lv_obj_set_hidden(empty_title, true);
+    lv_obj_set_hidden(empty_sub, true);
+    empty_update();
+    lv_subject_add_observer_obj(model_room, rooms_observer_cb, list, NULL);
+    lv_subject_add_observer_obj(model_rev, rooms_observer_cb, list, NULL);
+    lv_subject_add_observer_obj(model_link, rooms_observer_cb, list, NULL);
 }
 
 /* ---- header ---- */
@@ -815,21 +1333,116 @@ static void clock_observer_cb(lv_observer_t * o, lv_subject_t * s)
     label_set(lv_observer_get_target_obj(o), buf);
 }
 
-static void climate_observer_cb(lv_observer_t * o, lv_subject_t * s)
+static int32_t text_w(const char * text)
 {
-    char buf[48];
-    int32_t t = lv_subject_get_int(model_temp_x10);
-    lv_snprintf(buf, sizeof(buf), "Living room  ·  %d.%d°  ·  %d%%", (int)(t / 10), (int)LV_ABS(t % 10),
-                (int)lv_subject_get_int(model_humidity));
-    label_set(lv_observer_get_target_obj(o), buf);
+    lv_point_t p;
+    lv_text_get_size(&p, text, th.small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return p.x;
 }
 
-/* The chip is content-sized: its box changes with the text. */
+static void hdr_mark(void)
+{
+    nav_mark_dirty(NAV_HOME, sub);
+    nav_mark_dirty(NAV_HOME, chev);
+    nav_mark_dirty(NAV_HOME, clim_lbl);
+    nav_mark_dirty(NAV_HOME, off_dot);
+    nav_mark_dirty(NAV_HOME, off_lbl);
+}
+
+/* "Reception ⌄  ·  23.1°  ·  51%": the room name (it ellipsises first), its chevron when the house has more than one
+ * area, the room's climate, or "Offline" while Home Assistant is not connected. A one-area house shows one label,
+ * "Living room  ·  20.3°  ·  44%", as before rooms existed. The line's end lies under the assistant slot's corner: the
+ * presence drops its snapshot of it before the repaint. */
+static void header_refresh(void)
+{
+    if(!sub) return;
+    int room = lv_subject_get_int(model_room);
+    const char * name = model_area_name(room);
+    int32_t link = lv_subject_get_int(model_link);
+    bool offline = link != MODEL_LINK_ONLINE && link != MODEL_LINK_NONE;
+    bool picker = model_area_count() > 1;
+    char clim[40] = "";
+    char temp[16] = "";
+    if(lv_subject_get_int(model_climate) >= 0 && lv_subject_get_int(model_climate_avail) != MODEL_UNAVAILABLE) {
+        int32_t t = lv_subject_get_int(model_temp_x10);
+        int32_t h = lv_subject_get_int(model_humidity);
+        if(t != INT32_MIN) lv_snprintf(temp, sizeof(temp), "%d.%d°", (int)(t / 10), (int)LV_ABS(t % 10));
+        if(t != INT32_MIN && h >= 0) lv_snprintf(clim, sizeof(clim), "%s  ·  %d%%", temp, (int)h);
+        else lv_strlcpy(clim, temp, sizeof(clim));
+    }
+    char key[96];
+    lv_snprintf(key, sizeof(key), "%s|%d|%d|%s", name, (int)offline, (int)picker, clim);
+    if(lv_streq(key, hdr_key)) return;
+    lv_strlcpy(hdr_key, key, sizeof(hdr_key));
+    assist_backdrop_changed();
+    hdr_mark();
+    if(!picker && !offline) {
+        char line[96];
+        if(clim[0]) lv_snprintf(line, sizeof(line), "%s  ·  %s", name, clim);
+        else lv_snprintf(line, sizeof(line), "%s", name);
+        lv_obj_set_width(sub, S(SUB_W));
+        lv_label_set_text(sub, line);
+        lv_obj_set_hidden(chev, true);
+        lv_obj_set_hidden(clim_lbl, true);
+        lv_obj_set_hidden(off_dot, true);
+        lv_obj_set_hidden(off_lbl, true);
+        hdr_mark();
+        return;
+    }
+    char right[48] = "";
+    int32_t chev_w = picker ? S(4) + S(CHEV_PX) : 0;
+    if(!offline && clim[0]) {   /* a long room name keeps the temperature and drops the humidity first */
+        lv_snprintf(right, sizeof(right), "  ·  %s", clim);
+        if(text_w(name) + chev_w + text_w(right) > S(SUB_W)) lv_snprintf(right, sizeof(right), "  ·  %s", temp);
+    }
+    int32_t right_w = right[0] ? text_w(right) : 0;
+    if(offline) right_w = S(OFF_GAP) + S(10) + S(6) + text_w("Offline");
+    int32_t name_w = LV_MAX(LV_MIN(text_w(name) + 1, S(SUB_W) - right_w - chev_w), S(40));
+    lv_obj_set_width(sub, name_w);
+    lv_label_set_text(sub, name);
+    int32_t lh = lv_font_get_line_height(th.small);
+    int32_t x = S(SUB_X) + name_w;
+    lv_obj_set_hidden(chev, !picker);
+    if(picker) {
+        lv_obj_set_pos(chev, x + S(4), S(SUB_Y) + (lh - S(CHEV_PX)) / 2);
+        x += chev_w;
+    }
+    lv_obj_set_hidden(clim_lbl, right[0] == '\0');
+    lv_label_set_text(clim_lbl, right);
+    lv_obj_set_pos(clim_lbl, x, S(SUB_Y));
+    x += right[0] ? text_w(right) : 0;
+    lv_obj_set_hidden(off_dot, !offline);
+    lv_obj_set_hidden(off_lbl, !offline);
+    if(offline) {
+        lv_obj_set_pos(off_dot, x + S(OFF_GAP), S(SUB_Y) + (lh - S(10)) / 2);
+        lv_obj_set_pos(off_lbl, x + S(OFF_GAP + 16), S(SUB_Y));
+    }
+    hdr_mark();
+}
+
+static void header_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    header_refresh();
+}
+
+static void room_tap_cb(lv_event_t * e)
+{
+    if(model_area_count() > 1 && !nav_busy()) ui_open_room_picker(false);
+}
+
+/* The chip is content-sized: its box changes with the text. Hidden when the backend has no power figure (-1). */
 static void power_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
     char buf[16];
     lv_obj_t * label = lv_observer_get_target_obj(o);
-    lv_snprintf(buf, sizeof(buf), "%d W", (int)lv_subject_get_int(s));
+    int32_t w = lv_subject_get_int(s);
+    bool hide = w < 0;
+    if(hide != lv_obj_is_hidden(power_chip)) {
+        nav_mark_dirty(NAV_HOME, power_chip);
+        lv_obj_set_hidden(power_chip, hide);
+    }
+    if(hide) return;
+    lv_snprintf(buf, sizeof(buf), "%d W", (int)w);
     if(strcmp(lv_label_get_text(label), buf) == 0) return;
     nav_mark_dirty(NAV_HOME, lv_obj_get_parent(label));
     lv_label_set_text(label, buf);
@@ -871,6 +1484,7 @@ static void power_chip_create(lv_obj_t * parent)
     lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_align(chip, LV_ALIGN_TOP_RIGHT, -(th.w - S(600)), S(64));
+    power_chip = chip;
 
     theme_icon(chip, ICON_BOLT, S(22), C_WARM_A);
     lv_obj_t * watts = theme_label(chip, th.small, C_TEXT, "");
@@ -890,10 +1504,29 @@ static void header_create(lv_obj_t * screen)
     lv_obj_set_pos(clock, S(32), S(40));
     lv_subject_add_observer_obj(model_clock_min, clock_observer_cb, clock, NULL);
 
-    lv_obj_t * sub = theme_label(header, th.small, C_DIM, "");
-    lv_obj_set_pos(sub, S(34), S(112));
-    lv_subject_add_observer_obj(model_temp_x10, climate_observer_cb, sub, NULL);
-    lv_subject_add_observer_obj(model_humidity, climate_observer_cb, sub, NULL);
+    sub = theme_label(header, th.small, C_DIM, "");
+    lv_obj_set_pos(sub, S(SUB_X), S(SUB_Y));
+    lv_obj_set_size(sub, S(SUB_W), lv_font_get_line_height(th.small));   /* one line; fixed: no relayout per update */
+    lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_clickable(sub, true);   /* the room picker (more than one area) */
+    lv_obj_set_ext_click_area(sub, S(16));
+    lv_obj_add_event_cb(sub, room_tap_cb, LV_EVENT_CLICKED, NULL);
+    chev = theme_icon(header, ICON_CHEVRON_DOWN, S(CHEV_PX), C_DIM);
+    lv_obj_set_hidden(chev, true);
+    clim_lbl = theme_label(header, th.small, C_DIM, "");
+    lv_obj_set_hidden(clim_lbl, true);
+    off_dot = theme_plain(header);
+    lv_obj_set_clickable(off_dot, false);
+    lv_obj_set_size(off_dot, S(10), S(10));
+    lv_obj_set_style_radius(off_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(off_dot, AMBER, 0);
+    lv_obj_set_style_bg_opa(off_dot, LV_OPA_COVER, 0);
+    lv_obj_set_hidden(off_dot, true);
+    off_lbl = theme_label(header, th.small, C_DIM, "Offline");
+    lv_obj_set_hidden(off_lbl, true);
+    lv_subject_t * subs[] = { model_temp_x10, model_humidity, model_climate, model_climate_avail, model_room, model_link,
+                              model_rev };
+    for(size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) lv_subject_add_observer_obj(subs[i], header_observer_cb, sub, NULL);
 
     power_chip_create(header);
 
@@ -903,14 +1536,90 @@ static void header_create(lv_obj_t * screen)
     lv_obj_add_event_cb(btn, settings_cb, LV_EVENT_ALL, NULL);
 }
 
+/* Parked, Home is a snapshot: the strips still to compose go in now, before nav copies it. */
+static void live_cb(nav_id_t id, bool on)
+{
+    live = on;
+    if(!on && build_pending) cards_rebuild(true);
+    if(!on && compose_timer) bands_all();
+    assist_home_live(on);
+}
+
 void scr_home_create(lv_obj_t * screen)
 {
     if(th.square) card_h = CARD_H_SQ;
+    screen_obj = screen;
     list_create(screen);
     header_create(screen);
+    nav_set_live_cb(NAV_HOME, live_cb);
+}
+
+int scr_home_cards(entity_t ** out, int max)
+{
+    int n = 0;
+    for(int i = 0; i < ncards; i++) {
+        if(!cards[i].entity) continue;
+        if(n < max && out) out[n] = cards[i].entity;
+        n++;
+    }
+    return n;
+}
+
+bool scr_home_card_area(const entity_t * e, lv_area_t * out)
+{
+    for(int i = 0; i < ncards; i++) {
+        if(cards[i].entity != e) continue;
+        lv_obj_get_coords(cards[i].slot, out);
+        return true;
+    }
+    return false;
+}
+
+bool scr_home_card_text(const entity_t * e, const char ** name, const char ** state)
+{
+    for(int i = 0; i < ncards; i++) {
+        if(cards[i].entity != e) continue;
+        if(name) *name = lv_label_get_text(cards[i].name);
+        if(state) *state = lv_label_get_text(cards[i].state);
+        return true;
+    }
+    return false;
+}
+
+lv_area_t scr_home_room_area(void)
+{
+    lv_area_t a = { 0 };
+    if(sub) lv_obj_get_coords(sub, &a);
+    return a;
+}
+
+bool scr_home_composing(void)
+{
+    return compose_timer != NULL || rebuild_queued || build_pending;
+}
+
+bool scr_home_ready(void)
+{
+    return !rebuild_queued && !build_pending && shown_rows == INT32_MAX;
 }
 
 void scr_home_scroll_to(int32_t y, bool anim)
 {
     if(list) lv_obj_scroll_to_y(list, y, anim ? LV_ANIM_ON : LV_ANIM_OFF);
+}
+
+lv_obj_t * scr_home_header(void)
+{
+    return header_glass[0];
+}
+
+lv_area_t scr_home_assist_box(void)
+{
+    lv_area_t a = { S(ASSIST_X), S(ASSIST_Y), S(ASSIST_X + ASSIST_PX) - 1, S(ASSIST_Y + ASSIST_PX) - 1 };
+    return a;
+}
+
+bool scr_home_busy(void)
+{
+    return !live || !list || lv_obj_is_scrolling(list) || !lv_timer_get_paused(dim_timer) || lift_buf;
 }

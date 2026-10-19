@@ -136,10 +136,9 @@ void sim_services_set_speaker(bool on)
     s_speaker = on;
 }
 
-static esp_err_t home_request(const char *id, int on, int level, int setpoint_x10, muse_home_src_t src)
+static esp_err_t home_request(const muse_home_req_t *req)
 {
-    (void)src;
-    return muse_home_report(id, on, level, setpoint_x10);
+    return muse_home_report(req->id, req->on, req->level, req->setpoint_x10);
 }
 
 void sim_services_start_home(void)

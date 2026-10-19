@@ -124,6 +124,9 @@ typedef enum {
     ICON_CHEVRON_LEFT,
     ICON_POWER,
     ICON_CHIP,
+    ICON_CHEVRON_DOWN,
+    ICON_ROOM,
+    ICON_CHEVRON_RIGHT,
     ICON_COUNT,
 } icon_t;
 

@@ -32,3 +32,4 @@
 #define CONFIG_MUSE_HOME_RETURN_S 8
 #define CONFIG_MUSE_HOME_SLIDE_MS 250
 #define CONFIG_MUSE_HOME_LAB 1
+#define CONFIG_MUSE_HOME_DEMO 1   /* no Home Assistant here: the demo house */

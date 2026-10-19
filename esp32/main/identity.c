@@ -41,7 +41,9 @@ static char s_device_id[48];
 
 void identity_init(void) {
     uint8_t mac[6] = {0};
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+    /* A P4 has no Wi-Fi of its own (that's its C6), so it has no STA MAC type:
+     * fall back to its base MAC from eFuse. */
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK && esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) {
         ESP_LOGW(TAG, "esp_read_mac failed; using zeros");
     }
     snprintf(s_node_id, sizeof(s_node_id),

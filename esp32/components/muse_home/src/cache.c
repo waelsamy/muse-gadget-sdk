@@ -42,6 +42,7 @@ typedef struct {
     uint64_t ns;
     size_t bytes;
     uint32_t n;
+    uint64_t max_ns;   /* longest single step */
 } bake_rec_t;
 
 typedef struct {
@@ -71,6 +72,9 @@ static uint64_t icon_ns;
 static bool icons_frozen;
 static uint32_t icon_misses;
 static size_t mem_bytes;
+static size_t mem_peak;   /* most mem_bytes at once (bake scratch included) */
+static bool peak_new;     /* mem_peak rose since the last cache_bake_record() */
+static const char * peak_name;   /* the bake recorded first after it last rose */
 static bake_rec_t bakes[BAKE_MAX];
 static uint32_t bake_cnt;
 
@@ -85,16 +89,46 @@ static void account(size_t bytes, bool add)
 {
     if(add) mem_bytes += bytes;
     else mem_bytes -= LV_MIN(bytes, mem_bytes);
+    if(mem_bytes > mem_peak) {
+        mem_peak = mem_bytes;
+        peak_new = true;
+    }
 }
 
-lv_draw_buf_t * cache_buf_new(int32_t w, int32_t h, lv_color_format_t cf)
+lv_draw_buf_t * cache_buf_try(int32_t w, int32_t h, lv_color_format_t cf)
 {
     lv_draw_buf_t * buf = lv_draw_buf_create((uint32_t)w, (uint32_t)h, cf, LV_STRIDE_AUTO);
     if(!buf) {
         LV_LOG_ERROR("cache: out of memory for a %dx%d buffer", (int)w, (int)h);
-        abort();
+        return NULL;
     }
     account(buf->data_size, true);
+    return buf;
+}
+
+void * cache_psram_alloc(size_t bytes)
+{
+    void * p = lv_malloc(bytes);
+    if(!p) {
+        LV_LOG_ERROR("cache: out of memory for %u bytes", (unsigned)bytes);
+        return NULL;
+    }
+    lv_memzero(p, bytes);
+    account(bytes, true);
+    return p;
+}
+
+void cache_psram_free(void * p, size_t bytes)
+{
+    if(!p) return;
+    account(bytes, false);
+    lv_free(p);
+}
+
+lv_draw_buf_t * cache_buf_new(int32_t w, int32_t h, lv_color_format_t cf)
+{
+    lv_draw_buf_t * buf = cache_buf_try(w, h, cf);
+    if(!buf) abort();
     return buf;
 }
 
@@ -120,14 +154,17 @@ void cache_buf_destroy(lv_draw_buf_t * buf)
 
 void cache_bake_record(const char * name, uint64_t ns, size_t bytes)
 {
+    if(peak_new) peak_name = name;
+    peak_new = false;
     for(uint32_t i = 0; i < bake_cnt; i++) {
         if(strcmp(bakes[i].name, name)) continue;
         bakes[i].ns += ns;
         bakes[i].bytes += bytes;
         bakes[i].n++;
+        bakes[i].max_ns = LV_MAX(bakes[i].max_ns, ns);
         return;
     }
-    if(bake_cnt < BAKE_MAX) bakes[bake_cnt++] = (bake_rec_t){ name, ns, bytes, 1 };
+    if(bake_cnt < BAKE_MAX) bakes[bake_cnt++] = (bake_rec_t){ name, ns, bytes, 1, ns };
 }
 
 static void bake_record(const char * name, uint64_t t0, size_t bytes)
@@ -319,6 +356,32 @@ static void store_wall(lv_draw_buf_t * dst, int32_t x1, int32_t y, const uint8_t
         uint32_t g = (bgr[1] * (255 - a) + bg.green * a + 127) / 255;
         uint32_t b = (bgr[0] * (255 - a) + bg.blue * a + 127) / 255;
         store_px(row, x1 + i, y, r, g, b);
+    }
+}
+
+/* A glass crop with its face baked (cache_glass_bake_face): over the blurred scene, the scrim (as store_wall), the dim
+ * (C_BG at face_dim) and the tint blended at 8 bits before the single dithered store. The crop sits at face_x0, face_y0
+ * on the display. */
+static int32_t face_x0;
+static int32_t face_y0;
+static uint32_t face_dim;
+static uint32_t face_tint;
+static lv_color_t face_tint_c;
+static void store_face(lv_draw_buf_t * dst, int32_t x1, int32_t y, const uint8_t * bgr, int32_t n)
+{
+    int32_t band = face_y0 + y - (th.h - cache_scrim_h());
+    float a = band < 0 ? 0.0f : cache_scrim_alpha(band) / 255.0f, d = face_dim / 255.0f, t = face_tint / 255.0f;
+    lv_color_t bg = C_BG, tc = face_tint_c;
+    const float k[3] = { bg.red, bg.green, bg.blue }, tk[3] = { tc.red, tc.green, tc.blue };
+    /* The three blends are one affine map per row: out = in * m + b (16.16 fixed point). */
+    uint32_t m = (uint32_t)((1.0f - a) * (1.0f - d) * (1.0f - t) * 65536.0f + 0.5f), b[3];
+    for(int j = 0; j < 3; j++) {
+        b[j] = (uint32_t)(((k[j] * a * (1.0f - d) + k[j] * d) * (1.0f - t) + tk[j] * t) * 65536.0f + 32768.0f);
+    }
+    uint8_t * row = dst->data + (uint32_t)y * dst->header.stride;
+    for(int32_t i = 0; i < n; i++, bgr += 3) {
+        uint32_t r = (bgr[2] * m + b[0]) >> 16, g = (bgr[1] * m + b[1]) >> 16, bl = (bgr[0] * m + b[2]) >> 16;
+        store_px(row, x1 - face_x0 + i, y, r, g, bl);
     }
 }
 
@@ -696,8 +759,12 @@ typedef struct {
     lv_draw_buf_t * crop;   /* the blurred wallpaper under obj, baked by cache_glass_bake_step() */
     lv_state_t own;         /* state in which obj paints its own opaque face */
     lv_opa_t dim;           /* C_BG over the blurred wallpaper */
+    bool face;              /* cache_glass_bake_face(): dim and tint baked into the crop */
+    int32_t rows;           /* rows of a baked face done so far */
     bool warned;
 } glass_t;
+
+#define FACE_ROWS 48        /* rows of a baked face per bake step (the scene upsampled and blended: ~20 ms at 688 px) */
 
 #define GLASS_MAX 32
 
@@ -776,10 +843,31 @@ static void glass_draw_cb(lv_event_t * e)
     lv_draw_fill(layer, &fd, &coords);
 }
 
+/* With its crop the panel paints every pixel inside its rounded box opaque: a redraw there starts at the panel, and
+ * the wallpaper under it is not drawn (the Home header presence redraws over the header 10-20 times a second). */
+static void glass_cover_cb(lv_event_t * e)
+{
+    glass_t * gl = lv_event_get_user_data(e);
+    lv_obj_t * obj = gl->obj;
+    if(!gl->crop || lv_obj_get_style_opa(obj, LV_PART_MAIN) < LV_OPA_MAX) return;
+    if(gl->own && lv_obj_has_state(obj, gl->own)) return;   /* its own face then, maybe translucent (glass_draw_cb) */
+    lv_area_t c;
+    lv_obj_get_coords(obj, &c);
+    if(lv_area_get_width(&c) != (int32_t)gl->crop->header.w || lv_area_get_height(&c) != (int32_t)gl->crop->header.h) return;
+    if(lv_area_is_in(lv_event_get_cover_area(e), &c, lv_obj_get_style_radius(obj, LV_PART_MAIN))) cache_cover_force(e);
+}
+
 void cache_glass_set_own_face(lv_obj_t * obj, lv_state_t state)
 {
     for(uint32_t i = 0; i < glass_cnt; i++) {
         if(glass[i].obj == obj) glass[i].own = state;
+    }
+}
+
+void cache_glass_bake_face(lv_obj_t * obj)
+{
+    for(uint32_t i = 0; i < glass_cnt; i++) {
+        if(glass[i].obj == obj && !glass[i].crop) glass[i].face = true;
     }
 }
 
@@ -792,7 +880,10 @@ void cache_glass_set_dim(lv_obj_t * obj, lv_opa_t opa)
     }
 }
 
-static void glass_crop(glass_t * gl)
+/* One step of a panel's crop; true when it is done. A plain crop is copied from the full-size blurred copy at once; a
+ * baked face is upsampled from the small blurred scene FACE_ROWS rows a step, with the dim and the tint blended in, and
+ * the tint then comes off the object (LVGL would draw it again). */
+static bool glass_crop(glass_t * gl)
 {
     lv_obj_update_layout(gl->obj);
     lv_area_t c, scr = { 0, 0, th.w - 1, th.h - 1 };
@@ -800,26 +891,44 @@ static void glass_crop(glass_t * gl)
     if(!theme_area_intersect(&c, &c, &scr) || lv_area_get_width(&c) != lv_obj_get_width(gl->obj) ||
        lv_area_get_height(&c) != lv_obj_get_height(gl->obj)) {
         LV_LOG_WARN("cache: glass %u is not fully on screen; left without glass", (unsigned)(gl - glass));
-        return;
+        return true;
     }
     int32_t w = lv_area_get_width(&c);
     int32_t h = lv_area_get_height(&c);
-    gl->crop = cache_buf_new(w, h, CACHE_CF_OPAQUE);
+    if(!gl->crop) {
+        gl->crop = cache_buf_new(w, h, CACHE_CF_OPAQUE);
+        glass_bytes += gl->crop->data_size;
+    }
+    if(gl->face) {
+        face_x0 = c.x1;
+        face_y0 = c.y1;
+        face_dim = gl->dim;
+        face_tint = lv_obj_get_style_bg_opa(gl->obj, LV_PART_MAIN);
+        face_tint_c = lv_obj_get_style_bg_color(gl->obj, LV_PART_MAIN);
+        int32_t y2 = LV_MIN(gl->rows + S(FACE_ROWS), h) - 1;
+        upsample_rows(wall_blur_small, gl->crop, 3, c.x1, c.x2, gl->rows, y2, c.y1, store_face);
+        gl->rows = y2 + 1;
+        if(gl->rows < h) return false;
+        gl->dim = 0;
+        lv_obj_set_style_bg_opa(gl->obj, LV_OPA_TRANSP, 0);
+        lv_image_cache_drop(gl->crop);
+        return true;
+    }
     uint32_t px = lv_color_format_get_size(CACHE_CF_OPAQUE);
     for(int32_t y = 0; y < h; y++) {
         lv_memcpy(gl->crop->data + (uint32_t)y * gl->crop->header.stride,
                   wall_blur->data + (uint32_t)(c.y1 + y) * wall_blur->header.stride + (uint32_t)c.x1 * px, (size_t)w * px);
     }
-    glass_bytes += gl->crop->data_size;
+    return true;
 }
 
-/* Glass never moves (live views stay put), so each panel keeps only the blurred pixels under it and the
- * full-size blurred copy is freed: about half of its 2.6 MB at RGB888. */
+/* Glass keeps its size (it may move at that size, its crop with it), so each panel keeps only the blurred pixels under
+ * its baked place and the full-size blurred copy is freed: about half of its 2.6 MB at RGB888. */
 bool cache_glass_bake_step(void)
 {
     if(!wall_blur) return true;
     uint64_t t0 = pace_now_ns();
-    if(glass_baked < glass_cnt) glass_crop(&glass[glass_baked++]);
+    if(glass_baked < glass_cnt && glass_crop(&glass[glass_baked])) glass_baked++;
     if(glass_baked < glass_cnt) {
         glass_ns += pace_now_ns() - t0;
         return false;
@@ -887,6 +996,7 @@ void cache_glass_apply(lv_obj_t * obj, int32_t radius)
     glass_t * gl = &glass[glass_cnt++];
     gl->obj = obj;
     lv_obj_add_event_cb(obj, glass_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, gl);
+    lv_obj_add_event_cb(obj, glass_cover_cb, LV_EVENT_COVER_CHECK, gl);
 }
 
 lv_obj_t * cache_glass_panel(lv_obj_t * parent, const lv_area_t * area, int32_t radius)
@@ -1088,6 +1198,16 @@ size_t cache_mem_bytes(void)
     return mem_bytes;
 }
 
+size_t cache_mem_peak(void)
+{
+    return mem_peak;
+}
+
+const char * cache_mem_peak_name(void)
+{
+    return peak_name ? peak_name : "-";
+}
+
 void cache_print_report(void)
 {
     printf("boot bakes (desktop ms -> P4 est ms, K median):\n");
@@ -1095,7 +1215,10 @@ void cache_print_report(void)
         float ms = (float)bakes[i].ns / 1e6f;
         printf("  %-16s %7.2f ms -> %6.0f ms   %6.2f MB", bakes[i].name, (double)ms, (double)pace_cpu_est(ms),
                bakes[i].bytes / 1048576.0);
-        if(bakes[i].n > 1) printf("   (x%u)", (unsigned)bakes[i].n);
+        if(bakes[i].n > 1) {
+            printf("   (x%u, longest step %.0f ms)", (unsigned)bakes[i].n,
+                   (double)pace_cpu_est((float)bakes[i].max_ns / 1e6f));
+        }
         printf("\n");
     }
     float ims = (float)icon_ns / 1e6f;

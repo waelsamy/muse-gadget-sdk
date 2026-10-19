@@ -74,6 +74,9 @@ static const char * const icon_svg[ICON_COUNT] = {
     [ICON_CHIP] = SVG_OPEN
     "<path d=\"M7 7 L17 7 L17 17 L7 17 Z M10 3 L10 7 M14 3 L14 7 M10 17 L10 21 M14 17 L14 21 M3 10 L7 10 M3 14 L7 14 "
     "M17 10 L21 10 M17 14 L21 14\"/>" SVG_CLOSE,
+    [ICON_CHEVRON_DOWN] = SVG_OPEN "<path d=\"M5 9 L12 16 L19 9\"/>" SVG_CLOSE,
+    [ICON_ROOM] = SVG_OPEN "<path d=\"M4 4 L20 4 L20 20 L4 20 Z M4 12 L10 12 M14 12 L20 12 M12 4 L12 8\"/>" SVG_CLOSE,
+    [ICON_CHEVRON_RIGHT] = SVG_OPEN "<path d=\"M9 5 L16 12 L9 19\"/>" SVG_CLOSE,
 };
 
 /* Tiny TTF leaves cap_height / x_height at 0, which the 9.6 text_leading_trim style needs. */

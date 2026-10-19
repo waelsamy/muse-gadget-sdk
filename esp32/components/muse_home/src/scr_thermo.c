@@ -21,6 +21,13 @@
  * The static track is baked into an opaque dial background. A setpoint step invalidates two tight
  * boxes around the ring delta plus one digit box, whose redraw starts at an opaque wallpaper plate.
  * Chips and tiles are wallpaper glass (R3).
+ *
+ * The page shows the shown room's climate (HA_SPEC 7.3) through the model's view subjects (model_setpoint_x10,
+ * model_temp_x10, model_humidity, model_hvac, model_hvac_action): the dial edits the setpoint view while held and asks
+ * for it 600 ms after the last change and on release, snapped to the entity's step and clamped to its range (inside
+ * the baked 16-30 C scale). Mode chips show the modes the entity has; an Off button (glass, header right) shows when
+ * "off" is one of them. A room with several ACs cycles them from the subtitle. No climate in the room, or an
+ * unavailable one: the dial dims and its knob goes.
  */
 #include "ui.h"
 
@@ -41,6 +48,7 @@
 #define MODES_Y  (th.square ? DIAL_CY + 232 : 930)   /* square: inside the dial's bottom gap */
 #define TILE_Y   1056
 #define TILE_H   120
+#define SEND_MS  600     /* a setpoint goes this long after the dial's last change (and on release) */
 
 static int32_t dial_cy = 560;
 static lv_obj_t * touch;
@@ -52,9 +60,15 @@ static lv_obj_t * lbl_status;
 static lv_obj_t * lbl_now;
 static lv_obj_t * lbl_hum;
 static lv_obj_t * modes[3];
-static int32_t mode;   /* 0 Heat, 1 Cool, 2 Auto */
+static int32_t mode = -2;   /* 0 Heat, 1 Cool, 2 Auto, -1 none (off, dry, fan); -2 before the first */
 static int32_t grab;   /* finger-to-knob offset in value units, so a tap does not move the knob */
 static bool live;
+static lv_obj_t * lbl_sub;
+static lv_obj_t * off_btn;
+static lv_obj_t * info_rows[2];
+static lv_timer_t * send_timer;
+static bool held;
+static int32_t bind_key = INT32_MIN;
 
 /* Colour along the dial, t = 0 (cold, start) .. 1 (hot, end). */
 static lv_color_t dial_color(int i)
@@ -181,15 +195,44 @@ static void label_set(lv_obj_t * label, const char * text)
     nav_mark_dirty(NAV_CLIMATE, label);
 }
 
+static bool climate_usable(void)
+{
+    return model_climate_entity() && lv_subject_get_int(model_climate_avail) != MODEL_UNAVAILABLE;
+}
+
+/* hvac_action when the entity reports one ("Cooling  ·  now 23.1°"), else the setpoint against the room. */
 static void status_update(void)
 {
+    char buf[64];
+    entity_t * e = model_climate_entity();
+    if(!e) {
+        lv_snprintf(buf, sizeof(buf), "No climate in %s", model_area_name(lv_subject_get_int(model_room)));
+        label_set(lbl_status, buf);
+        return;
+    }
+    if(!climate_usable()) {
+        label_set(lbl_status, "Unavailable");
+        return;
+    }
     int32_t sp = lv_subject_get_int(model_setpoint_x10);
     int32_t now = lv_subject_get_int(model_temp_x10);
-    bool heat = sp > now && mode != 1;
-    bool cool = sp < now && mode != 0;
-    char buf[48];
-    lv_snprintf(buf, sizeof(buf), "%s  ·  now %d.%d°", heat ? "Heating" : cool ? "Cooling" : "Holding",
-                (int)(now / 10), (int)(now % 10));
+    int32_t hvac = lv_subject_get_int(model_hvac);
+    int32_t act = lv_subject_get_int(model_hvac_action);
+    const char * what;
+    if(hvac == HA_HVAC_OFF) what = "Off";
+    else if(act != HA_ACT_NONE) {
+        static const char * const names[] = { "", "Off", "Idle", "Cooling", "Heating", "Drying", "Fan" };
+        what = names[LV_CLAMP(0, act, 6)];
+    }
+    else if(hvac == HA_HVAC_DRY) what = "Dry";
+    else if(hvac == HA_HVAC_FAN_ONLY) what = "Fan";
+    else {
+        bool heat = sp > now && mode != 1;
+        bool cool = sp < now && mode != 0;
+        what = heat ? "Heating" : cool ? "Cooling" : "Holding";
+    }
+    if(now == INT32_MIN || hvac == HA_HVAC_OFF) lv_snprintf(buf, sizeof(buf), "%s", what);
+    else lv_snprintf(buf, sizeof(buf), "%s  ·  now %d.%d°", what, (int)(now / 10), (int)LV_ABS(now % 10));
     label_set(lbl_status, buf);
 }
 
@@ -264,9 +307,11 @@ static void setpoint_observer_cb(lv_observer_t * observer, lv_subject_t * subjec
 {
     int32_t sp = lv_subject_get_int(subject);
     if(!live) nav_mark_dirty(NAV_CLIMATE, glow);   /* the arcs update with invalidation off when parked */
-    label_set_int(lbl_int, sp / 10);
-    label_set_int(lbl_frac, sp % 10);
-    dial_show(sp);
+    if(climate_usable() || !model_climate_entity()) {
+        label_set_int(lbl_int, sp / 10);
+        label_set_int(lbl_frac, sp % 10);
+    }
+    dial_show(LV_CLAMP(SP_MIN, sp, SP_MAX));
     status_update();
 }
 
@@ -274,7 +319,8 @@ static void temp_observer_cb(lv_observer_t * observer, lv_subject_t * subject)
 {
     int32_t now = lv_subject_get_int(subject);
     char buf[16];
-    lv_snprintf(buf, sizeof(buf), "%d.%d°", (int)(now / 10), (int)(now % 10));
+    if(now == INT32_MIN || !model_climate_entity()) lv_snprintf(buf, sizeof(buf), "\u2014");
+    else lv_snprintf(buf, sizeof(buf), "%d.%d°", (int)(now / 10), (int)LV_ABS(now % 10));
     label_set(lbl_now, buf);
     status_update();
 }
@@ -282,7 +328,9 @@ static void temp_observer_cb(lv_observer_t * observer, lv_subject_t * subject)
 static void hum_observer_cb(lv_observer_t * observer, lv_subject_t * subject)
 {
     char buf[8];
-    lv_snprintf(buf, sizeof(buf), "%d%%", (int)lv_subject_get_int(subject));
+    int32_t h = lv_subject_get_int(subject);
+    if(h < 0 || !model_climate_entity()) lv_snprintf(buf, sizeof(buf), "\u2014");
+    else lv_snprintf(buf, sizeof(buf), "%d%%", (int)h);
     label_set(lbl_hum, buf);
 }
 
@@ -296,16 +344,56 @@ static int32_t pointer_value(void)
     return SP_MIN + rel * (SP_MAX - SP_MIN) / 270;
 }
 
+/* The setpoint view goes to the entity, snapped to its step and clamped to its range. */
+static void send_setpoint(void)
+{
+    entity_t * e = model_climate_entity();
+    if(send_timer) {
+        lv_timer_delete(send_timer);
+        send_timer = NULL;
+    }
+    if(!e) return;
+    int32_t sp = lv_subject_get_int(model_setpoint_x10);
+    int32_t step = LV_MAX(1, e->sp_step);
+    sp = (sp + step / 2) / step * step;
+    if(e->sp_max > e->sp_min) sp = LV_CLAMP(LV_MAX(SP_MIN, e->sp_min), sp, LV_MIN(SP_MAX, e->sp_max));
+    if(sp != lv_subject_get_int(model_setpoint_x10)) lv_subject_set_int(model_setpoint_x10, sp);
+    if(sp != lv_subject_get_int(e->sp_x10)) model_set_setpoint(e, sp);
+    if(!held) model_climate_edit(false);
+}
+
+static void send_timer_cb(lv_timer_t * t)
+{
+    send_timer = NULL;   /* one-shot: LVGL deletes it */
+    send_setpoint();
+}
+
 /* Relative knob drag; values clamp at the ends and never jump across the bottom gap. */
 static void knob_cb(lv_event_t * e)
 {
+    if(!climate_usable()) return;
+    lv_event_code_t code = lv_event_get_code(e);
     int32_t cur = lv_subject_get_int(model_setpoint_x10);
-    if(lv_event_get_code(e) == LV_EVENT_PRESSED) {
+    if(code == LV_EVENT_PRESSED) {
         grab = pointer_value() - cur;
+        held = true;
+        model_climate_edit(true);
+        return;
+    }
+    if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        held = false;
+        send_setpoint();
         return;
     }
     int32_t v = LV_CLAMP(SP_MIN, pointer_value() - grab, SP_MAX);
-    if(v != cur && LV_ABS(v - cur) < (SP_MAX - SP_MIN) / 2) lv_subject_set_int(model_setpoint_x10, v);
+    if(v != cur && LV_ABS(v - cur) < (SP_MAX - SP_MIN) / 2) {
+        lv_subject_set_int(model_setpoint_x10, v);
+        if(send_timer) lv_timer_reset(send_timer);
+        else {
+            send_timer = lv_timer_create(send_timer_cb, SEND_MS, NULL);
+            lv_timer_set_repeat_count(send_timer, 1);
+        }
+    }
 }
 
 /* Parked, this view is shown by cached images. Changes are reported with nav_mark_dirty (box before and
@@ -315,28 +403,143 @@ static void live_cb(nav_id_t id, bool on)
     live = on;
 }
 
+/* Chip i: Heat, Cool, Auto (heat_cool, else auto). */
+static int32_t chip_mode(int i, const entity_t * e)
+{
+    if(i == 0) return HA_HVAC_HEAT;
+    if(i == 1) return HA_HVAC_COOL;
+    return e && !(e->hvac_modes & (1u << HA_HVAC_HEAT_COOL)) && (e->hvac_modes & (1u << HA_HVAC_AUTO)) ? HA_HVAC_AUTO :
+           HA_HVAC_HEAT_COOL;
+}
+
 static void mode_cb(lv_event_t * e)
 {
     lv_obj_t * t = lv_event_get_current_target_obj(e);
-    nav_mark_dirty(NAV_CLIMATE, lv_obj_get_parent(t));
+    entity_t * c = model_climate_entity();
+    if(!c || !climate_usable()) return;
     for(int i = 0; i < 3; i++) {
-        lv_obj_set_state(modes[i], LV_STATE_CHECKED, modes[i] == t);
-        if(modes[i] == t) mode = i;
+        if(modes[i] == t) model_set_hvac(c, chip_mode(i, c));
+    }
+}
+
+/* The checked chip follows the entity's mode. */
+static void hvac_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    int32_t hvac = lv_subject_get_int(model_hvac);
+    int32_t m = hvac == HA_HVAC_HEAT ? 0 : hvac == HA_HVAC_COOL ? 1 : hvac == HA_HVAC_HEAT_COOL || hvac == HA_HVAC_AUTO ? 2 : -1;
+    if(m != mode) {
+        nav_mark_dirty(NAV_CLIMATE, lv_obj_get_parent(modes[0]));
+        for(int i = 0; i < 3; i++) lv_obj_set_state(modes[i], LV_STATE_CHECKED, i == m);
+        mode = m;
+    }
+    if(off_btn) {
+        bool on = hvac != HA_HVAC_OFF;
+        lv_obj_t * icon = lv_obj_get_child(off_btn, 0);
+        nav_mark_dirty(NAV_CLIMATE, off_btn);
+        theme_icon_set(icon, ICON_POWER, S(28), on ? C_TEXT : C_DIM);
     }
     status_update();
+}
+
+static void off_cb(lv_event_t * e)
+{
+    entity_t * c = model_climate_entity();
+    if(c && climate_usable()) model_set_hvac(c, lv_subject_get_int(model_hvac) == HA_HVAC_OFF ? -1 : HA_HVAC_OFF);
+}
+
+static void sub_cb(lv_event_t * e)
+{
+    model_climate_cycle();
 }
 
 static void create_header(lv_obj_t * screen)
 {
     lv_obj_t * title = theme_label(screen, th.title, C_TEXT, "Climate");
-    lv_obj_t * sub = theme_label(screen, th.small, C_DIM, "Living room");
+    lbl_sub = theme_label(screen, th.small, C_DIM, "");
+    lv_obj_add_event_cb(lbl_sub, sub_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_ext_click_area(lbl_sub, S(16));
     if(th.square) {
         lv_obj_set_pos(title, S(T_HDR_TITLE_X), S(T_HDR_TITLE_Y));
-        lv_obj_set_pos(sub, S(T_HDR_TITLE_X + 2), S(T_HDR_SUB_Y));
+        lv_obj_set_pos(lbl_sub, S(T_HDR_TITLE_X + 2), S(T_HDR_SUB_Y));
         return;
     }
     lv_obj_set_pos(title, S(32), S(48));
-    lv_obj_set_pos(sub, S(34), S(92));
+    lv_obj_set_pos(lbl_sub, S(34), S(92));
+}
+
+/* Off: a glass power button at the header's right (the square page's readouts move left of it). */
+static void create_off(lv_obj_t * screen)
+{
+    int32_t d = th.square ? T_HDR_BTN : 72;
+    off_btn = theme_glass_button(screen, ICON_POWER, S(d), S(28));
+    lv_obj_set_pos(off_btn, S(688 - d), S(th.square ? T_HDR_BTN_Y : 48));
+    lv_obj_set_style_bg_opa(off_btn, 64, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(off_btn, off_cb, LV_EVENT_CLICKED, NULL);
+    cache_icon(ICON_POWER, S(28), C_DIM);
+    lv_obj_set_hidden(off_btn, true);
+}
+
+/* The room, the AC (several: "Reception AC  ·  1 of 2 ›", a tap shows the next), the chips and Off it has, the dial
+ * dimmed without a usable one. */
+static void bind_refresh(void)
+{
+    entity_t * e = model_climate_entity();
+    int32_t slot = lv_subject_get_int(model_climate);
+    int32_t key = slot * 64 + model_climate_count() * 8 + model_climate_index() * 2 + climate_usable() +
+                  (int32_t)(model_revision() << 16);
+    if(key == bind_key) return;
+    bind_key = key;
+    char buf[80];
+    const char * room = model_area_name(lv_subject_get_int(model_room));
+    if(e && model_climate_count() > 1)
+        lv_snprintf(buf, sizeof(buf), "%s  ·  %d of %d  \u203a", e->name, model_climate_index() + 1, model_climate_count());
+    else lv_snprintf(buf, sizeof(buf), "%s", room);
+    label_set(lbl_sub, buf);
+    lv_obj_set_clickable(lbl_sub, model_climate_count() > 1);
+
+    bool usable = climate_usable();
+    nav_mark_dirty(NAV_CLIMATE, lv_obj_get_parent(modes[0]));
+    for(int i = 0; i < 3; i++) {
+        bool has = !e || (e->hvac_modes & (1u << chip_mode(i, e))) || (i == 2 && (e->hvac_modes & (1u << HA_HVAC_AUTO)));
+        lv_obj_set_hidden(modes[i], !has || !e);
+    }
+    nav_mark_dirty(NAV_CLIMATE, lv_obj_get_parent(modes[0]));
+    bool off = e && (e->flags & HA_F_OFF);
+    if(lv_obj_is_hidden(off_btn) == off) {
+        nav_mark_dirty(NAV_CLIMATE, off_btn);
+        lv_obj_set_hidden(off_btn, !off);
+        for(int i = 0; i < 2 && th.square; i++) {
+            if(!info_rows[i]) continue;
+            nav_mark_dirty(NAV_CLIMATE, info_rows[i]);
+            lv_obj_align(info_rows[i], LV_ALIGN_TOP_RIGHT, off ? -S(32 + T_HDR_BTN + 16) : -S(32), lv_obj_get_y(info_rows[i]));
+            lv_obj_update_layout(info_rows[i]);
+            nav_mark_dirty(NAV_CLIMATE, info_rows[i]);
+        }
+    }
+    /* dimmed dial, no knob: nothing to set */
+    if(!live) nav_mark_dirty(NAV_CLIMATE, glow);
+    lv_obj_set_style_arc_opa(dial, usable ? LV_OPA_COVER : 70, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(glow, usable ? 190 : 0, LV_PART_INDICATOR);
+    lv_obj_set_style_opa(dial, usable ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_clickable(touch, usable);
+    if(!usable) {
+        label_set(lbl_int, "\u2013");
+        label_set(lbl_frac, "\u2013");
+    }
+    else {
+        int32_t sp = lv_subject_get_int(model_setpoint_x10);
+        label_set_int(lbl_int, sp / 10);
+        label_set_int(lbl_frac, sp % 10);
+    }
+    lv_obj_invalidate(dial);
+    temp_observer_cb(NULL, model_temp_x10);
+    hum_observer_cb(NULL, model_humidity);
+    status_update();
+}
+
+static void bind_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    bind_refresh();
 }
 
 /* Rows of a dial-centred square of size `size` that a 270-degree arc of `width` can touch (+2 px): the
@@ -381,6 +584,8 @@ static void create_dial(lv_obj_t * screen)
     lv_obj_set_ext_click_area(touch, S(16));
     lv_obj_add_event_cb(touch, knob_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(touch, knob_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(touch, knob_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(touch, knob_cb, LV_EVENT_PRESS_LOST, NULL);
     nav_claim_drag(touch);
 }
 
@@ -454,7 +659,6 @@ static void create_modes(lv_obj_t * screen)
         lv_obj_center(l);
         modes[i] = chip;
     }
-    lv_obj_set_state(modes[0], LV_STATE_CHECKED, true);
 }
 
 static lv_obj_t * create_tile(lv_obj_t * screen, int32_t x, icon_t icon, lv_color_t tint, const char * caption)
@@ -491,6 +695,7 @@ static lv_obj_t * create_info(lv_obj_t * screen, int32_t y, icon_t icon, lv_colo
     theme_icon(row, icon, S(icon_px), tint);
     lv_obj_t * value = theme_label(row, font, color, "");
     lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -S(32), S(y));
+    info_rows[info_rows[0] ? 1 : 0] = row;
     return value;
 }
 
@@ -502,6 +707,7 @@ void scr_thermo_create(lv_obj_t * screen)
     create_readout(screen);
     create_ends(screen);
     create_modes(screen);
+    create_off(screen);
     if(th.square) {
         lbl_hum = create_info(screen, T_HDR_TITLE_Y, ICON_DROP, lv_color_hex(0x7dd3fc), th.title, C_TEXT, 28);
         lbl_now = create_info(screen, T_HDR_SUB_Y, ICON_THERMO, lv_color_hex(0xfdba74), th.small, C_DIM, 22);
@@ -514,5 +720,9 @@ void scr_thermo_create(lv_obj_t * screen)
     lv_subject_add_observer_obj(model_setpoint_x10, setpoint_observer_cb, lbl_frac, NULL);
     lv_subject_add_observer_obj(model_temp_x10, temp_observer_cb, lbl_now, NULL);
     lv_subject_add_observer_obj(model_humidity, hum_observer_cb, lbl_hum, NULL);
+    lv_subject_t * binds[] = { model_climate, model_climate_avail, model_room, model_rev };
+    for(size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); i++) lv_subject_add_observer_obj(binds[i], bind_observer_cb, lbl_sub, NULL);
+    lv_subject_add_observer_obj(model_hvac, hvac_observer_cb, modes[0], NULL);
+    lv_subject_add_observer_obj(model_hvac_action, hvac_observer_cb, modes[0], NULL);
     nav_set_live_cb(NAV_CLIMATE, live_cb);
 }

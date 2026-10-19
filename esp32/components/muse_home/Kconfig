@@ -68,4 +68,61 @@ menu "Muse home panel"
             The fifth page compares the P4 techniques the other pages use
             with costlier live effects (a research page, not for a product).
 
+    config MUSE_HOME_HA
+        bool "Home Assistant"
+        depends on MUSE_HOME_PANEL
+        default y
+        help
+            The pages show the house's Home Assistant entities, room by room,
+            over its WebSocket API (port/ha_port.c, HA_SPEC in the room-panel
+            simulator). Set it up with the ha.url, ha.token and ha.room
+            commands over USB serial or the Muse app's BLE command
+            characteristic, then ha.connect; the settings are kept in NVS
+            (namespace muse_home). The panel connects once it has an IP.
+
+    config MUSE_HOME_HA_URL
+        string "Home Assistant URL seed"
+        depends on MUSE_HOME_HA
+        default ""
+        help
+            Used while NVS holds no ha_url (e.g. http://homeassistant.local:8123).
+            Set it only in a build directory's sdkconfig, never in a tracked
+            overlay.
+
+    config MUSE_HOME_HA_TOKEN
+        string "Home Assistant token seed"
+        depends on MUSE_HOME_HA
+        default ""
+        help
+            A long-lived access token, used while NVS holds no ha_token. A bin
+            built with one holds the token: don't share it, and set it only
+            in a build directory's sdkconfig, never in a tracked overlay.
+            Prefer a dedicated non-admin Home Assistant user for the panel.
+
+    config MUSE_HOME_HA_ROOM
+        string "Default room seed (area id)"
+        depends on MUSE_HOME_HA
+        default ""
+        help
+            The panel's room, as a Home Assistant area id ("reception"),
+            used while NVS holds no ha_room. Empty: the first area.
+
+    config MUSE_HOME_HA_DEBUG
+        bool "Home Assistant test commands"
+        depends on MUSE_HOME_HA
+        default n
+        help
+            Adds ha.req (a request for any entity), ha.test (light.storage_spot
+            on/off, the bench's test light) and ha.drop (closes the socket to
+            test the reconnect) to the setup commands. Not for a product.
+
+    config MUSE_HOME_DEMO
+        bool "Demo home without Home Assistant"
+        depends on MUSE_HOME_PANEL
+        default n
+        help
+            Without Home Assistant set up, the pages show the simulator's
+            demo home (ten entities and a thermostat) instead of a "Set up
+            Home Assistant" card.
+
 endmenu

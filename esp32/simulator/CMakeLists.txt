@@ -165,6 +165,9 @@ set(MUSE_HOME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../components/muse_home")
 include("${MUSE_HOME_DIR}/muse_home_assets.cmake")
 muse_home_assets("${CMAKE_CURRENT_BINARY_DIR}/muse_home_assets" MUSE_HOME_ASSET_SOURCES)
 file(GLOB MUSE_HOME_PAGE_SOURCES CONFIGURE_DEPENDS "${MUSE_HOME_DIR}/src/*.c")
+# Home Assistant's protocol (src/ha.c, cJSON) needs the firmware's transport,
+# port/ha_port.c: the simulator runs the store without it.
+list(FILTER MUSE_HOME_PAGE_SOURCES EXCLUDE REGEX "/src/ha\\.c$")
 set(MUSE_HOME_SOURCES
     "${MUSE_HOME_DIR}/muse_home.c"
     "${MUSE_HOME_DIR}/muse_home_store.c"
@@ -176,7 +179,7 @@ set(MUSE_HOME_SOURCES
 set_source_files_properties(${MUSE_HOME_PAGE_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-missing-field-initializers")
 set_source_files_properties(${MUSE_HOME_SOURCES} ${MUSE_HOME_ASSET_SOURCES} PROPERTIES
-    COMPILE_DEFINITIONS "LV_DISABLE_API_MAPPING;UI_LAB=1")
+    COMPILE_DEFINITIONS "LV_DISABLE_API_MAPPING;UI_LAB=1;UI_ORB=0")
 
 add_executable(muse_simulator
     src/main.c

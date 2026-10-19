@@ -13,10 +13,19 @@
 # limitations under the License.
 
 # The same LVGL as components/muse, and only where Muse runs: Link-only builds
-# register this component empty.
+# register this component empty. Home Assistant's client (port/ha_port.c) uses
+# the same WebSocket client and cJSON as main.
 dependencies:
   lvgl/lvgl:
     version: "9.6.0"
     public: true
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} != \"none\""
+  espressif/esp_websocket_client:
+    version: "~1.2"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} != \"none\""
+  espressif/cjson:
+    version: "~1.7"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} != \"none\""

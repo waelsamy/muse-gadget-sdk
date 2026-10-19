@@ -36,6 +36,10 @@ extern const spring_cfg_t SPRING_PAGE;   /* page swipe and every programmatic pa
 extern const spring_cfg_t SPRING_SNAP;   /* dimmer release to nearest 5 % */
 extern const spring_cfg_t SPRING_SETTLE; /* value follows external change */
 extern const spring_cfg_t SPRING_PRESS;  /* card scale back after press */
+extern const spring_cfg_t SPRING_ORB;    /* orb state: palette and motion lerp, ~400 ms, no overshoot */
+extern const spring_cfg_t SPRING_ORB_SIZE; /* orb size: crossfade between baked sets */
+extern const spring_cfg_t SPRING_ORB_POKE; /* orb poke: bounce, overshoots */
+extern const spring_cfg_t SPRING_SHEET;   /* assistant voice sheet: rise, fall, spring back after a drag */
 
 /* v0 = initial velocity in value units per second (gesture hand-off). ready_cb may be NULL. */
 void spring_start_ex(void * var, spring_exec_cb_t exec_cb, int32_t from, int32_t to, float v0,

@@ -27,6 +27,12 @@
  *
  * Root page 1 (NAV5_SPEC 8.2, 7.3): the pill owns vertical drags only, so a horizontal drag anywhere swipes
  * the page. The level follows the finger once nav has classified the drag as vertical; a tap sets it on release.
+ *
+ * Kinds (HA_SPEC 7.2): a light (brightness), a fan (speed) or a cover (position; the power button opens or closes it,
+ * stops it while it moves). A light with a colour temperature gets a horizontal track (a warm-to-cool strip baked once,
+ * a white knob with a hairline and no shadow: the power glow stays the page's one live shadow); its request goes on
+ * release. The selection observes only its own entity; a room change selects that room's first dimmable entity.
+ * Without one the page says so and the pill and the power button do nothing; an unavailable entity is shown dimmed.
  */
 #include "ui.h"
 
@@ -41,6 +47,8 @@
 #define PILL_ICON_Y 40
 #define OFF_OPA     56
 #define POWER_D     112
+#define CT_H        10    /* colour temperature track */
+#define CT_KNOB     32
 
 static int32_t pill_x = 230, pill_y = 360, pill_w = 260, pill_h = 660;
 static entity_t * cur;
@@ -61,6 +69,17 @@ static float drag_v;
 static int32_t press_y;
 static int32_t press_level;
 static bool engaged;               /* the current pill touch is a vertical drag (nav gave it up) */
+static lv_observer_t * obs[6];     /* on the selected entity only */
+static uint32_t sel_rev;           /* model revision of the selection */
+static char sel_id[HA_ID_MAX];     /* its id: a catalogue change rewrites the slots */
+static int32_t sel_room = INT32_MIN;
+static lv_obj_t * ct_row;          /* colour temperature: label, track, knob */
+static lv_obj_t * ct_lbl;
+static lv_obj_t * ct_track;
+static lv_obj_t * ct_knob;
+static lv_draw_buf_t * ct_strip;
+static int32_t ct_shown = -1;      /* K under the knob */
+static bool ct_dragging;
 
 static const uint8_t bayer8[8][8] = {
     { 0, 48, 12, 60, 3, 51, 15, 63 }, { 32, 16, 44, 28, 35, 19, 47, 31 },
@@ -69,9 +88,14 @@ static const uint8_t bayer8[8][8] = {
     { 10, 58, 6, 54, 9, 57, 5, 53 },  { 42, 26, 38, 22, 41, 25, 37, 21 },
 };
 
+static bool usable(void)
+{
+    return cur && lv_subject_get_int(cur->avail) != MODEL_UNAVAILABLE;
+}
+
 static bool is_on(void)
 {
-    return cur && lv_subject_get_int(cur->on);
+    return usable() && lv_subject_get_int(cur->on);
 }
 
 static int32_t fill_px(int32_t level)
@@ -81,7 +105,7 @@ static int32_t fill_px(int32_t level)
 
 static icon_t kind_icon(void)
 {
-    return cur && cur->kind == ENT_FAN ? ICON_FAN : ICON_BULB;
+    return cur && cur->kind == ENT_FAN ? ICON_FAN : cur && cur->kind == ENT_COVER ? ICON_BLINDS : ICON_BULB;
 }
 
 /* Dark icon once the fill reaches the icon centre (iOS style), white over glass. */
@@ -89,11 +113,11 @@ static void pill_icon_refresh(void)
 {
     static int32_t key = -1;
     bool covered = is_on() && fill_px(shown) >= S(PILL_ICON_Y + PILL_ICON / 2);
-    int32_t k = kind_icon() * 2 + covered;
+    int32_t k = kind_icon() * 3 + (usable() ? covered : 2);
     if(k == key) return;
     key = k;
     nav_mark_dirty(NAV_DIMMER, pill_icon);   /* same box for every icon */
-    theme_icon_set(pill_icon, kind_icon(), S(PILL_ICON), covered ? C_DARK_TEXT : C_TEXT);
+    theme_icon_set(pill_icon, kind_icon(), S(PILL_ICON), !usable() ? C_DIM : covered ? C_DARK_TEXT : C_TEXT);
 }
 
 /* Redraws only the rows between the old and the new top edge of the fill. */
@@ -199,13 +223,54 @@ static void refresh_mark(void)
     nav_mark_dirty(NAV_DIMMER, lv_obj_get_parent(lbl_value));
 }
 
+/* The state line: a note (2 s), unavailable, a cover's movement, else on / off. */
+static void state_text(char * buf, size_t len)
+{
+    int32_t note = lv_subject_get_int(cur->note);
+    int32_t moving = lv_subject_get_int(cur->moving);
+    if(note != MODEL_NOTE_NONE) lv_snprintf(buf, len, "%s", note == MODEL_NOTE_OFFLINE ? "Offline" :
+                                            note == MODEL_NOTE_FAILED ? "Didn\u2019t respond" : "Not responding");
+    else if(!usable()) lv_snprintf(buf, len, "Unavailable");
+    else if(cur->kind == ENT_COVER) lv_snprintf(buf, len, "%s", moving > 0 ? "Opening\u2026" : moving < 0 ? "Closing\u2026" :
+                                                is_on() ? "Open" : "Closed");
+    else lv_snprintf(buf, len, "%s", is_on() ? "On" : "Off");
+}
+
+static void ct_refresh(void);
+
+/* No dimmable entity in the room: the page says so, the pill and the power button do nothing. */
+static void refresh_empty(void)
+{
+    char buf[64];
+    refresh_mark();
+    lv_snprintf(buf, sizeof(buf), "No dimmable lights in %s", model_area_name(lv_subject_get_int(model_room)));
+    lv_label_set_text(lbl_name, "Dimmer");
+    lv_label_set_text(lbl_state, buf);
+    lv_obj_set_style_text_opa(lbl_value, 110, 0);
+    lv_obj_set_style_text_opa(lbl_pct, 110, 0);
+    if(lv_obj_has_state(power_btn, LV_STATE_CHECKED)) {
+        lv_obj_set_state(power_btn, LV_STATE_CHECKED, false);
+        theme_icon_set(lv_obj_get_child(power_btn, 0), ICON_POWER, S(44), C_TEXT);
+        fill_invalidate(0, shown);
+        nav_mark_dirty(NAV_DIMMER, pill);
+    }
+    pill_icon_refresh();
+    ct_refresh();
+    refresh_mark();
+}
+
 static void refresh(void)
 {
-    if(!cur) return;
+    if(!cur) {
+        refresh_empty();
+        return;
+    }
     bool on = is_on();
+    char st[48];
+    state_text(st, sizeof(st));
     refresh_mark();
     lv_label_set_text(lbl_name, cur->name);
-    lv_label_set_text(lbl_state, on ? "On" : "Off");
+    lv_label_set_text(lbl_state, st);
     lv_obj_set_style_text_opa(lbl_value, on ? LV_OPA_COVER : 110, 0);
     lv_obj_set_style_text_opa(lbl_pct, on ? LV_OPA_COVER : 110, 0);
     if(lv_obj_has_state(power_btn, LV_STATE_CHECKED) != on) {
@@ -215,6 +280,7 @@ static void refresh(void)
         nav_mark_dirty(NAV_DIMMER, pill);
     }
     pill_icon_refresh();
+    ct_refresh();
     refresh_mark();
 }
 
@@ -230,7 +296,174 @@ static void level_observer_cb(lv_observer_t * observer, lv_subject_t * subject)
 
 static void on_observer_cb(lv_observer_t * observer, lv_subject_t * subject)
 {
-    if(cur && subject == cur->on) refresh();
+    if(cur) refresh();
+}
+
+/* ---- colour temperature ---- */
+
+static int32_t ct_min(void)
+{
+    return cur && cur->ct_max > cur->ct_min ? cur->ct_min : 2000;
+}
+
+static int32_t ct_max(void)
+{
+    return cur && cur->ct_max > cur->ct_min ? cur->ct_max : 6500;
+}
+
+static void ct_place(int32_t k)
+{
+    int32_t w = lv_obj_get_width(ct_track);
+    int32_t x = lv_obj_get_x(ct_track) + (LV_CLAMP(ct_min(), k, ct_max()) - ct_min()) * w / LV_MAX(1, ct_max() - ct_min());
+    nav_mark_dirty(NAV_DIMMER, ct_knob);
+    lv_obj_set_x(ct_knob, x - S(CT_KNOB) / 2);
+    nav_mark_dirty(NAV_DIMMER, ct_knob);
+}
+
+static void ct_show(int32_t k)
+{
+    char buf[24];
+    if(k < 0) lv_snprintf(buf, sizeof(buf), "Colour");
+    else if(k == 0) lv_snprintf(buf, sizeof(buf), "Colour temperature");
+    else lv_snprintf(buf, sizeof(buf), "%d K", (int)((k + 25) / 50 * 50));
+    if(!lv_streq(lv_label_get_text(ct_lbl), buf)) {
+        nav_mark_dirty(NAV_DIMMER, ct_lbl);
+        lv_label_set_text(ct_lbl, buf);
+        nav_mark_dirty(NAV_DIMMER, ct_lbl);
+    }
+    bool knob = k > 0;
+    if(lv_obj_is_hidden(ct_knob) == knob) {
+        nav_mark_dirty(NAV_DIMMER, ct_knob);
+        lv_obj_set_hidden(ct_knob, !knob);
+    }
+    if(knob && k != ct_shown) ct_place(k);
+    ct_shown = k;
+}
+
+/* The row shows for a light with a colour temperature; the knob follows the confirmed value unless held. */
+static void ct_refresh(void)
+{
+    if(!ct_row) return;
+    bool show = cur && cur->kind == ENT_LIGHT && (cur->flags & HA_F_CT);
+    if(lv_obj_is_hidden(ct_row) == show) {
+        nav_mark_dirty(NAV_DIMMER, ct_row);
+        lv_obj_set_hidden(ct_row, !show);
+    }
+    if(!show || ct_dragging) return;
+    ct_shown = -2;
+    ct_show(lv_subject_get_int(cur->ct));
+}
+
+static int32_t ct_at_pointer(void)
+{
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t a;
+    lv_obj_get_coords(ct_track, &a);
+    int32_t k = ct_min() + (p.x - a.x1) * (ct_max() - ct_min()) / LV_MAX(1, lv_area_get_width(&a));
+    return LV_CLAMP(ct_min(), k, ct_max());
+}
+
+static void ct_event_cb(lv_event_t * e)
+{
+    if(!usable()) return;
+    switch(lv_event_get_code(e)) {
+        case LV_EVENT_PRESSED:
+        case LV_EVENT_PRESSING:
+            ct_dragging = true;
+            lv_obj_set_hidden(ct_knob, false);
+            ct_show(ct_at_pointer());
+            break;
+        case LV_EVENT_RELEASED:
+            ct_dragging = false;
+            model_set_ct(cur, (ct_shown + 25) / 50 * 50);
+            break;
+        case LV_EVENT_PRESS_LOST:
+        case LV_EVENT_INDEV_RESET:
+            ct_dragging = false;
+            ct_refresh();
+            break;
+        default:
+            break;
+    }
+}
+
+/* Warm (2000 K) to cool (6500 K) across the track, R1 ordered dither at RGB565. */
+static void ct_bake(int32_t w, int32_t h)
+{
+    static const uint32_t stops[3] = { 0xff9b3d, 0xfff1df, 0xcfe0ff };
+    ct_strip = cache_buf_new(w, h, CACHE_CF_OPAQUE);
+    for(int32_t x = 0; x < w; x++) {
+        float t = (float)x / (float)LV_MAX(1, w - 1) * 2.0f;
+        int i = t < 1.0f ? 0 : 1;
+        float k = t - (float)i;
+        lv_color_t a = lv_color_hex(stops[i]), b = lv_color_hex(stops[i + 1]);
+        float r = a.red + (b.red - a.red) * k, g = a.green + (b.green - a.green) * k, bl = a.blue + (b.blue - a.blue) * k;
+        for(int32_t y = 0; y < h; y++) {
+            uint8_t * row = ct_strip->data + (uint32_t)y * ct_strip->header.stride;
+#if SIM_DEPTH == 16
+            float d = (bayer8[y & 7][x & 7] + 0.5f) / 64.0f;
+            uint16_t v = (uint16_t)(((uint32_t)LV_MIN(31.0f, r * 31.0f / 255.0f + d) << 11) |
+                                    ((uint32_t)LV_MIN(63.0f, g * 63.0f / 255.0f + d) << 5) |
+                                    (uint32_t)LV_MIN(31.0f, bl * 31.0f / 255.0f + d));
+            row[x * 2] = (uint8_t)v;
+            row[x * 2 + 1] = (uint8_t)(v >> 8);
+#else
+            row[x * 3] = (uint8_t)(bl + 0.5f);
+            row[x * 3 + 1] = (uint8_t)(g + 0.5f);
+            row[x * 3 + 2] = (uint8_t)(r + 0.5f);
+#endif
+        }
+    }
+}
+
+static void ct_draw_cb(lv_event_t * e)
+{
+    lv_area_t c;
+    lv_obj_get_coords(ct_track, &c);
+    lv_draw_image_dsc_t d;
+    lv_draw_image_dsc_init(&d);
+    d.src = ct_strip;
+    d.image_area = c;
+    d.clip_radius = S(CT_H) / 2;
+    d.opa = usable() ? LV_OPA_COVER : 110;
+    lv_draw_image(lv_event_get_layer(e), &d, &c);
+}
+
+/* Square: in the left column between the numerals and the power button; portrait: left of the power button. */
+static void ct_create(lv_obj_t * screen)
+{
+    int32_t x = T_MARGIN, y = 424, w = 392;
+    if(!th.square) {
+        y = 1060;
+        w = 240;
+    }
+    ct_row = theme_plain(screen);
+    lv_obj_set_pos(ct_row, S(x), S(y));
+    lv_obj_set_size(ct_row, S(w) + S(CT_KNOB), S(40) + S(CT_KNOB));
+    lv_obj_set_clickable(ct_row, true);
+    lv_obj_set_ext_click_area(ct_row, S(12));
+    nav_claim_drag(ct_row);
+    lv_obj_add_event_cb(ct_row, ct_event_cb, LV_EVENT_ALL, NULL);
+    ct_lbl = theme_label(ct_row, th.small, C_DIM, "");
+    lv_obj_set_pos(ct_lbl, 0, 0);
+    ct_track = theme_plain(ct_row);
+    lv_obj_set_clickable(ct_track, false);
+    lv_obj_set_pos(ct_track, S(CT_KNOB) / 2, S(40) + (S(CT_KNOB) - S(CT_H)) / 2);
+    lv_obj_set_size(ct_track, S(w), S(CT_H));
+    lv_obj_add_event_cb(ct_track, ct_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    ct_bake(S(w), S(CT_H));
+    ct_knob = theme_plain(ct_row);
+    lv_obj_set_clickable(ct_knob, false);
+    lv_obj_set_size(ct_knob, S(CT_KNOB), S(CT_KNOB));
+    lv_obj_set_y(ct_knob, S(40));
+    lv_obj_set_style_radius(ct_knob, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(ct_knob, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(ct_knob, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(ct_knob, lv_color_black(), 0);
+    lv_obj_set_style_border_opa(ct_knob, 50, 0);
+    lv_obj_set_style_border_width(ct_knob, 1, 0);
+    lv_obj_set_hidden(ct_row, true);
 }
 
 static int32_t pointer_y(void)
@@ -265,13 +498,17 @@ static void drag_track(int32_t level, bool first)
     drag_tick = now;
 }
 
+/* One request: the level (0 turns it off; a fan snaps to its speed steps). */
 static void pill_release(void)
 {
     float v = lv_tick_elaps(drag_tick) > 80 ? 0.0f : drag_v;
     aim = (shown + 2) / 5 * 5;
+    if(cur->kind == ENT_FAN && cur->step > 0 && aim > 0) {
+        int32_t steps = LV_MAX(1, (100 + cur->step / 2) / cur->step);
+        aim = LV_CLAMP(1, (aim * steps + 50) / 100, steps) * 100 / steps;
+    }
     spring_start_ex(&shown, show_level, shown, aim, v, &SPRING_SNAP, NULL);
     model_set_level(cur, aim);
-    if(aim == 0 && is_on()) model_toggle(cur);
 }
 
 static void pill_follow(int32_t level, bool first)
@@ -289,7 +526,7 @@ static void pill_drop(void)
 
 static void pill_event_cb(lv_event_t * e)
 {
-    if(!cur) return;
+    if(!usable()) return;
     switch(lv_event_get_code(e)) {
         case LV_EVENT_PRESSED:
             spring_stop(&shown);
@@ -322,7 +559,7 @@ static void pill_event_cb(lv_event_t * e)
 
 static void power_cb(lv_event_t * e)
 {
-    if(cur) model_toggle(cur);
+    if(cur) model_toggle(cur);   /* refused when unavailable (noted); a moving cover stops */
 }
 
 static void back_cb(lv_event_t * e)
@@ -347,10 +584,11 @@ static lv_obj_t * pill_create(lv_obj_t * screen)
 
     pill_icon = theme_icon(obj, ICON_BULB, S(PILL_ICON), C_TEXT);
     lv_obj_align(pill_icon, LV_ALIGN_BOTTOM_MID, 0, -S(PILL_ICON_Y));
-    for(int i = 0; i < 2; i++) {
-        icon_t icon = i ? ICON_FAN : ICON_BULB;
+    for(int i = 0; i < 3; i++) {
+        icon_t icon = i == 2 ? ICON_BLINDS : i ? ICON_FAN : ICON_BULB;
         cache_icon(icon, S(PILL_ICON), C_TEXT);
         cache_icon(icon, S(PILL_ICON), C_DARK_TEXT);
+        cache_icon(icon, S(PILL_ICON), C_DIM);
     }
     return obj;
 }
@@ -432,21 +670,69 @@ static void numerals_create(lv_obj_t * screen)
     lv_obj_set_style_margin_left(lbl_pct, S(6), 0);
 }
 
-/* Same entity, settled: nothing to do, so a pre-rendered view (Home press) stays valid. */
+static void observe(entity_t * e)
+{
+    for(int i = 0; i < 6; i++) {
+        if(obs[i]) lv_observer_delete(obs[i]);
+        obs[i] = NULL;
+    }
+    if(!e) return;
+    obs[0] = lv_subject_add_observer(e->level, level_observer_cb, NULL);
+    lv_subject_t * subs[5] = { e->on, e->avail, e->note, e->moving, e->ct };
+    for(int i = 0; i < 5; i++) obs[i + 1] = lv_subject_add_observer(subs[i], on_observer_cb, NULL);
+}
+
+/* Same entity, settled: nothing to do, so a pre-rendered view (Home press) stays valid. NULL: nothing to dim. */
 void scr_dimmer_set_entity(entity_t * e)
 {
-    if(e == cur && !spring_running(&shown) && shown == lv_subject_get_int(e->level)) return;
+    if(e == cur && e && sel_rev == model_revision() && !spring_running(&shown) && shown == lv_subject_get_int(e->level)) return;
     cur = e;
+    sel_rev = model_revision();
+    lv_strlcpy(sel_id, e ? e->id : "", sizeof(sel_id));
     spring_stop(&shown);
-    aim = lv_subject_get_int(e->level);
+    observe(NULL);
+    aim = e ? lv_subject_get_int(e->level) : 0;
     show_level(NULL, aim);
+    if(e) observe(e);
     refresh();
     lv_obj_invalidate(pill);
+}
+
+/* The room's first entity the pill can drive: a dimmable light, a fan with a speed, a cover with a position. */
+static entity_t * room_first(void)
+{
+    entity_t * list[HA_ENTITIES_MAX + MODEL_LOCAL_MAX];
+    int n = LV_MIN(model_room_cards(lv_subject_get_int(model_room), list, HA_ENTITIES_MAX + MODEL_LOCAL_MAX),
+                   HA_ENTITIES_MAX + MODEL_LOCAL_MAX);
+    for(int i = 0; i < n; i++) {
+        entity_t * e = list[i];
+        if((e->kind == ENT_LIGHT && (e->flags & HA_F_LEVEL)) || (e->kind == ENT_FAN && (e->flags & HA_F_SPEED)) ||
+           (e->kind == ENT_COVER && (e->flags & HA_F_POSITION))) return e;
+    }
+    return NULL;
+}
+
+/* A room change selects that room's first; a catalogue change keeps the selection by id (its slot may have moved). */
+static void rooms_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    int32_t room = lv_subject_get_int(model_room);
+    if(room == sel_room && sel_rev == model_revision()) return;
+    entity_t * keep = room == sel_room && sel_id[0] ? model_find(sel_id) : NULL;
+    sel_room = room;
+    if(cur && sel_rev != model_revision()) observe(NULL);
+    scr_dimmer_set_entity(keep && keep->area == room ? keep : room_first());
 }
 
 entity_t * scr_dimmer_entity(void)
 {
     return cur;
+}
+
+void scr_dimmer_ct_preview(int32_t kelvin)
+{
+    ct_dragging = kelvin > 0;
+    if(ct_dragging) ct_show(LV_CLAMP(ct_min(), kelvin, ct_max()));
+    else ct_refresh();
 }
 
 void scr_dimmer_create(lv_obj_t * screen)
@@ -469,17 +755,18 @@ void scr_dimmer_create(lv_obj_t * screen)
 
     lbl_name = theme_label(screen, th.title, C_TEXT, "");
     lv_obj_set_pos(lbl_name, S(text_x), S(title_y));
+    /* one line up to the pill (square) or the margin: a long name ends in an ellipsis */
+    lv_obj_set_size(lbl_name, S((th.square ? pill_x - 16 : 720 - T_MARGIN) - text_x), lv_font_get_line_height(th.title));
+    lv_label_set_long_mode(lbl_name, LV_LABEL_LONG_MODE_DOTS);
     lbl_state = theme_label(screen, th.small, C_DIM, "");
     lv_obj_set_pos(lbl_state, S(text_x), S(sub_y));
 
     numerals_create(screen);
     pill = pill_create(screen);
     power_btn = power_create(screen);
+    ct_create(screen);
     if(CACHE_CF_OPAQUE == LV_COLOR_FORMAT_RGB565) fill_bake_rgb565();
 
-    for(int i = 0; i < MODEL_ENTITY_COUNT; i++) {
-        lv_subject_add_observer_obj(model_entities[i].level, level_observer_cb, pill, NULL);
-        lv_subject_add_observer_obj(model_entities[i].on, on_observer_cb, pill, NULL);
-    }
-    scr_dimmer_set_entity(&model_entities[0]);
+    lv_subject_add_observer_obj(model_room, rooms_observer_cb, pill, NULL);
+    lv_subject_add_observer_obj(model_rev, rooms_observer_cb, pill, NULL);
 }

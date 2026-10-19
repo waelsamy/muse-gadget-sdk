@@ -17,15 +17,23 @@
 # rule keeps it out of Link-only builds.
 set(srcs)
 set(priv_includes)
+# Requirements don't follow the config: they're read before it's settled.
+set(priv_requires esp_timer nvs_flash esp_netif esp_event mbedtls)
 if(CONFIG_MUSE_HOME_PANEL)
     list(APPEND srcs
         "muse_home.c"
         "muse_home_store.c"
         "port/pace_device.c"
+        "src/assist.c"
         "src/cache.c"
+        "src/ha.c"
         "src/model.c"
         "src/motion.c"
         "src/nav.c"
+        "src/orb.c"
+        "src/presence.c"
+        "src/presence_dot.c"
+        "src/room_picker.c"
         "src/scr_dimmer.c"
         "src/scr_home.c"
         "src/scr_settings.c"
@@ -34,6 +42,9 @@ if(CONFIG_MUSE_HOME_PANEL)
         "src/ui.c")
     if(CONFIG_MUSE_HOME_LAB)
         list(APPEND srcs "src/scr_lab.c")
+    endif()
+    if(CONFIG_MUSE_HOME_HA)
+        list(APPEND srcs "port/ha_port.c")
     endif()
     if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         include("${CMAKE_CURRENT_LIST_DIR}/muse_home_assets.cmake")
@@ -47,18 +58,33 @@ idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS ${priv_includes}
-    PRIV_REQUIRES esp_timer
+    PRIV_REQUIRES ${priv_requires}
 )
 
 if(CONFIG_MUSE_HOME_PANEL)
     # The pages are the simulator's, built as it builds them: no deprecated
-    # LVGL names, and the Effects lab only when it's wanted.
+    # LVGL names, and the Effects lab only when it's wanted. The assistant's
+    # presence is the dot: the orb's bakes cost PSRAM and boot time, and
+    # nothing drives the assistant here yet (Muse's face does the talking).
     if(CONFIG_MUSE_HOME_LAB)
         set(lab 1)
     else()
         set(lab 0)
     endif()
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_DISABLE_API_MAPPING UI_LAB=${lab})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_DISABLE_API_MAPPING UI_LAB=${lab} UI_ORB=0)
+endif()
+
+if(CONFIG_MUSE_HOME_PANEL AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    # The pages' and Home Assistant's zero-initialised statics (the model's
+    # slots, ha.c's context, the Lottie canvases: about 85 KB) go to PSRAM.
+    # Internal RAM is what Wi-Fi, TLS and ESP-Hosted run short of on the P4,
+    # and the sources are the simulator's, without EXT_RAM_BSS_ATTR. (The
+    # extram_bss linker fragment scheme isn't applied on the P4 by IDF 6.0.)
+    idf_build_get_property(python PYTHON)
+    add_custom_command(TARGET ${COMPONENT_LIB} POST_BUILD
+        COMMAND ${python} "${CMAKE_CURRENT_LIST_DIR}/port/ext_ram_bss.py" "${CMAKE_OBJDUMP}" "${CMAKE_OBJCOPY}"
+                "$<TARGET_FILE:${COMPONENT_LIB}>"
+        VERBATIM)
 endif()
 
 if(CONFIG_LV_USE_SVG AND NOT CMAKE_BUILD_EARLY_EXPANSION)

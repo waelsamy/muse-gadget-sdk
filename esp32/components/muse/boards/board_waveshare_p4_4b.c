@@ -49,11 +49,13 @@
 #include "bsp/touch.h"
 #include "driver/gpio.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
+#include "esp_pthread.h"
 #include "esp_sleep.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
@@ -228,7 +230,19 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     adapter_cfg.task_core_id = MUSE_UI_CORE;
     adapter_cfg.task_priority = MUSE_UI_PRIORITY;
-    if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
+    /* lv_init starts ThorVG's workers, one per draw unit, as pthreads, and its
+     * rasterizer takes ~19 KB of stack: the 3 KB pthread default overflowed on
+     * the home pages' first SVG icon. The threads made here get 32 KB in PSRAM,
+     * then the default comes back. */
+    esp_pthread_cfg_t tvg_cfg = esp_pthread_get_default_config();
+    tvg_cfg.stack_size = 32 * 1024;
+    tvg_cfg.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    tvg_cfg.thread_name = "thorvg";
+    esp_pthread_set_cfg(&tvg_cfg);
+    esp_err_t err = esp_lv_adapter_init(&adapter_cfg);
+    esp_pthread_cfg_t default_cfg = esp_pthread_get_default_config();
+    esp_pthread_set_cfg(&default_cfg);
+    if (err != ESP_OK) {
         return NULL;
     }
 

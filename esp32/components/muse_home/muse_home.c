@@ -109,6 +109,9 @@ void muse_home_start(lv_obj_t *screen, lv_indev_t *indev, const char *board, voi
     s_board = board;
     s_ready_cb = ready;
     muse_home_store_init();
+#if CONFIG_MUSE_HOME_HA
+    ha_port_start();   /* before the pages: the store's init reads its settings */
+#endif
     lv_timer_create(bake, BAKE_PERIOD_MS, NULL);
 }
 

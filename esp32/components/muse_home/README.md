@@ -34,9 +34,11 @@ stays, with the name the Muse app pairs by.
 
 | Path | What | Source |
 |---|---|---|
-| `src/` | the pages: theme, caches, navigation, springs, the entity model, the five screens | copied unchanged from the desktop simulator (`~/muse-sdk/lvgl-sim-p4/src`) by `tools/muse/sync_home.sh` |
+| `src/` | the pages: theme, caches, navigation, springs, the entity model, the five screens, the room picker, the assistant's surfaces, Home Assistant's protocol (`ha.c`) | copied unchanged from the desktop simulator (`~/muse-sdk/lvgl-sim-p4/src`) by `tools/muse/sync_home.sh` |
 | `muse_home.c` | starts the pages and bakes them in chunks from an LVGL timer | here |
-| `muse_home_store.c` | the entity store (`include/muse_home.h`), in place of the simulator's `fake_backend.c` | here |
+| `muse_home_store.c` | the entity store (`include/muse_home.h`), the model's backend in place of the simulator's `fake_backend.c` | here |
+| `port/ha_port.c` | Home Assistant on the device: WebSocket transport, the `muse_ha` task running `src/ha.c`, settings, catalogue cache, `ha.*` commands | here |
+| `port/ext_ram_bss.py` | a build step that moves the component's zero-initialised statics to PSRAM (see Start-up and memory) | here |
 | `port/pace_device.c` | the clock and refresh hooks the pages use (`src/pace_api.h`): `esp_timer`, real refreshes, no frame-time model | here |
 | `port/model_extra.h` | the board's own entities after the demo ones: the 86 panel's relays | here |
 | `port/lv_svg_render_fix.h` | lets LVGL 9.6's SVG renderer build without a warning (see the file) | here |
@@ -62,7 +64,11 @@ blur, the five pages, then one glass crop at a time. The boot log shows how
 long that took and a table of every bake (`muse_home: pages ready in ...`).
 In the simulator the caches take about 10 MB at RGB565 (the P4 overlays'
 format), all in PSRAM through Muse's LVGL allocator, plus the panel's frame
-buffers. Neither the bake time nor the memory has been measured on the P4.
+buffers. Their zero-initialised statics (the model's slots, Home Assistant's
+context, the Lottie canvases, kerning tables: about 130 KB) are moved to
+PSRAM after the library is built (`port/ext_ram_bss.py`, renaming `.bss.*`
+to `.ext_ram.bss.*`): in internal RAM they left Wi-Fi, TLS and ESP-Hosted's
+RPC too little on the 86 panel (free internal 6 KB instead of about 130 KB).
 
 `CONFIG_MUSE_P4_TEAR_MODE` picks how LVGL draws into the panel: two frame
 buffers drawn in place (the default with the pages, as the simulator was
@@ -72,23 +78,32 @@ work.
 
 ## Entity store
 
-Entities have Home Assistant style ids: the demo home's ten (`light.ceiling`,
-`switch.coffee`, `fan.purifier`, `cover.blinds`...), the 86 panel's
-`switch.relay_1` and `switch.relay_2`, and `climate.thermostat` for the
-setpoint. `include/muse_home.h` has the API:
+Entities have Home Assistant ids. The catalogue is Home Assistant's
+(`CONFIG_MUSE_HOME_HA`): every area and its lights, switches, fans, covers
+and ACs, which change at run time; the 86 panel's `switch.relay_1` and
+`switch.relay_2` are the model's locals, always in the panel's room.
+`include/muse_home.h` has the API:
 
-- `muse_home_request(id, on, level, setpoint_x10, src)` asks for a change and
-  `muse_home_report(...)` gives a backend's confirmed state. Both queue and
-  never block, from any task. A 20 ms LVGL timer drains the queues: it calls
-  the backend registered for the id's prefix (`muse_home_add_backend`), sets
-  the pages' `lv_subject_t`s from reports and calls the listeners
-  (`muse_home_add_listener`). Nothing touches a subject off the LVGL task.
-- The pages' own taps and drags go through the store as
-  `MUSE_HOME_SRC_UI`, so a card shows what the backend confirmed. An entity
-  without a backend takes a request at once. `model_toggle()` and
-  `model_set_level()` always send `MUSE_HOME_SRC_UI`: call them only from a
-  touch handler, never from firmware or a command.
-- `muse_home_get(id, &entity)` reads the confirmed state from any task.
+- `muse_home_request_ex(&req)` (or `muse_home_request(id, on, level,
+  setpoint_x10, src)`) asks for a change and `muse_home_report(...)` gives a
+  backend's confirmed state. Both queue and never block, from any task. A
+  20 ms LVGL timer drains the queues: a request goes through the model, which
+  shows it at once and waits up to 5 s for the confirmation (else the card
+  goes back with "Didn't respond"); the backend registered for the id's
+  longest prefix (`muse_home_add_backend`) carries it out: `""` is Home
+  Assistant, `switch.relay_` the relays. Nothing touches a subject off the
+  LVGL task.
+- Home Assistant's task hands catalogues, states and call results to the
+  store through one ordered 64-deep queue in PSRAM; when it's full, the
+  newest state per entity waits in the HA task.
+- The pages' own taps and drags go through the store as `MUSE_HOME_SRC_UI`.
+  `model_toggle()` and `model_set_level()` always send `MUSE_HOME_SRC_UI`:
+  call them only from a touch handler, never from firmware or a command.
+- `muse_home_get(id, &entity)` reads the confirmed state (never an
+  unconfirmed request) from any task, as a copy; listeners hear confirmed
+  changes only.
+- Without Home Assistant set up the Home page asks for it and lists the
+  relays; `CONFIG_MUSE_HOME_DEMO` shows the simulator's demo house instead.
 
 `components/muse/muse_home_relays.c` is the relays' backend. The relay cards
 are `confirm_on` (`port/model_extra.h`): one closes its relay only after a
@@ -99,6 +114,37 @@ a stray touch never closes one. A card's request goes through
 always shows the relay's real state: after a refused tap, and after a change
 on the Relays page in settings. The backend takes only `MUSE_HOME_SRC_UI`: only a person closes a relay (`AGENTS.md`,
 "The 86 panel's relays").
+
+## Home Assistant
+
+`port/ha_port.c` runs the simulator's `src/ha.c` (the protocol, the house
+catalogue, the service calls; HA_SPEC.md in the simulator) on a `muse_ha`
+task (6 KB internal stack, core 0, below LVGL) over `esp_websocket_client`
+(`ws://`, or `wss://` with the certificate bundle). The client's task copies
+each received chunk to PSRAM and queues it; the HA task assembles messages,
+parses them with cJSON (hooked to PSRAM) and reconnects with backoff
+(1 s to 60 s). It connects once the station has an IP. A token Home
+Assistant rejects stops it until the settings change: no retry loop that
+could get the panel's IP banned.
+
+Settings (NVS namespace `muse_home`; a key that exists wins, even empty,
+else the Kconfig seed):
+
+| Key | Seed | Set with |
+|---|---|---|
+| `ha_url` | `CONFIG_MUSE_HOME_HA_URL` | `>ha.url=http://192.168.1.10:8123` |
+| `ha_token` | `CONFIG_MUSE_HOME_HA_TOKEN` | `>ha.token=...`, `>ha.token+=...` (chunks, for BLE) |
+| `ha_room` | `CONFIG_MUSE_HOME_HA_ROOM` | `>ha.room=reception` (area id or name), or Settings > Room |
+| `ha_cat` | | the catalogue cache: rooms and names show at boot, states "unknown" until the sync |
+
+The commands work over USB serial and the BLE CMD characteristic.
+`>ha.connect` applies a new URL or token, `>ha.forget` erases the three
+settings, `>ha.status` prints `@ha {...}` (never the token). The token is
+never echoed or logged. Seeds belong only in a build directory's
+`sdkconfig`, never in `devices/`: a bin built with a token seed holds it.
+`CONFIG_MUSE_HOME_HA_DEBUG` adds `>ha.req=ID,on=1,level=30,ct=2700,sp=215`,
+`>ha.test=1|0` (light.storage_spot) and `>ha.drop`, and logs memory once a
+minute.
 
 ## The AI link (not implemented)
 
@@ -123,11 +169,11 @@ confirmation path, not just a new command.
 
 ## Not verified
 
-Everything here has run in the desktop simulators only. On the P4: the bake
-time and PSRAM high-water mark, frame times against the simulator's
-estimates, the frame time of the live face-to-Home slide (both screens
-redrawn each frame; `CONFIG_MUSE_HOME_SLIDE_MS=0` switches at once if it's
-too slow), the polled GT911's touch latency, the screen copy in both tear
-modes, ThorVG's stack use in the draw threads, and the relay cards with the
-relays' real active level. The clock on the Home page shows 12:00 until the
-system time is set, and nothing in the firmware sets it yet.
+The pages' bake time and frame times against the simulator's estimates, the
+live face-to-Home slide (`CONFIG_MUSE_HOME_SLIDE_MS=0` switches at once if
+it's too slow), the polled GT911's touch latency, the screen copy in both
+tear modes, ThorVG's stack use in the draw threads, and the relay cards with
+the relays' real active level. Home Assistant has run on the 86 panel
+(sync, inbound and outbound changes, reconnect, a Home Assistant restart);
+a debug build logs memory once a minute (`muse_ha: mem:`). The clock on the Home page shows 12:00 until the system
+time is set, and nothing in the firmware sets it yet.

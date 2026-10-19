@@ -16,8 +16,9 @@ dependencies:
   espressif/esp_websocket_client: "~1.2"
   espressif/cjson: "~1.7"
   espressif/led_strip: "~3.0"
+  # 2.x to match the P4 panels' C6 firmware (components/muse/idf_component.yml).
   espressif/esp_hosted:
-    version: "^3.0.0"
+    version: "~2.13.0"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_p4_4b\", \"waveshare_p4_86\"]"
   idf:

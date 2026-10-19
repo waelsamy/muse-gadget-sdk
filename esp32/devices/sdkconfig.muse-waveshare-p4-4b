@@ -50,8 +50,14 @@ CONFIG_MUSE_VECTOR_AVATAR=y
 # Radio comes from the ESP32-C6 module over SDIO through esp_hosted, with
 # the transport defaults the vendor's own Wi-Fi example relies on: no local
 # controller, NimBLE host only, peripheral-only like the example.
+# ESP-Hosted 2.x, to match the C6's firmware. The 4B base board wires the C6
+# like Espressif's P4 Function EV Board (SDIO on GPIO14-19, reset on GPIO54).
 CONFIG_ESP_HOSTED=y
-CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
+CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE=y
+# Its SDIO buffers (~48 KB) don't fit in internal DMA RAM this early in boot;
+# the P4's DMA reaches PSRAM.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_CONTROLLER_DISABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y

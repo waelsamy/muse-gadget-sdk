@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -77,36 +78,39 @@ void muse_home_set_brightness_cb(void (*cb)(int pct));
 /* ---- Entity store: home entities by Home Assistant style id ---- */
 
 /*
- * Entities have ids like "light.ceiling", "switch.relay_1" or
- * "climate.thermostat". The pages read each one's confirmed state and ask for
- * changes through the store; a backend registered for the id's prefix carries
- * out a request and reports the result, which is what the pages then show. An
- * entity without a backend takes a request at once (the panel's own demo
- * entities).
+ * Entities have Home Assistant ids like "light.ceiling", "switch.relay_1" or
+ * "climate.living_room_ac". The catalogue changes at run time: Home
+ * Assistant's entities (port/ha_port.c) come and go with its registries, the
+ * panel's own (its relays) are always there. The pages read each one's
+ * confirmed state and ask for changes through the store; a backend registered
+ * for the id's prefix carries out a request and reports the result, which is
+ * what the pages then show. Home Assistant's backend has the prefix "" (every
+ * id the longer prefixes don't take).
  *
  * muse_home_request() and muse_home_report() never block and can be called
  * from any task: they queue, and a 20 ms LVGL timer drains the queues, calls
  * the backends, updates the pages and calls the listeners, all on the LVGL
- * task. muse_home_get() can be called from any task too.
+ * task. muse_home_get() can be called from any task too, and returns copies.
  *
  * Future AI link (not implemented): advertise "home.list" and "home.set" with
  * add_command() in build_register_json() (main/noise_control.cpp), and handle
  * them in on_ws_command() (main/app.c): "home.list" reads each entity with
- * muse_home_get(), "home.set" validates its parameters and calls
- * muse_home_request(..., MUSE_HOME_SRC_AI). The relay backend refuses anything
- * but MUSE_HOME_SRC_UI (only a person closes a relay): a command that switches
- * mains needs its own decision and confirmation path first. The pages'
- * model_toggle() and model_set_level() (src/model.h) send MUSE_HOME_SRC_UI, so
- * call them only from a touch handler. See README.md.
+ * muse_home_get_index(), "home.set" validates its parameters and calls
+ * muse_home_request_ex() with MUSE_HOME_SRC_AI. The relay backend refuses
+ * anything but MUSE_HOME_SRC_UI (only a person closes a relay): a command that
+ * switches mains needs its own decision and confirmation path first. The
+ * pages' model_toggle() and model_set_level() (src/model.h) send
+ * MUSE_HOME_SRC_UI, so call them only from a touch handler. See README.md.
  */
 
-#define MUSE_HOME_ID_MAX 32         /* including the terminating NUL */
+#define MUSE_HOME_ID_MAX 64         /* including the terminating NUL */
+#define MUSE_HOME_NAME_MAX 48       /* bytes including the NUL */
 #define MUSE_HOME_UNCHANGED (-1)    /* request/report: leave this field as it is */
 
 typedef enum {
     MUSE_HOME_SRC_UI,       /* a touch on the panel */
     MUSE_HOME_SRC_AI,       /* Muse, over the Link session (not wired up yet) */
-    MUSE_HOME_SRC_DEVICE,   /* firmware: a backend, a restore, a schedule */
+    MUSE_HOME_SRC_DEVICE,   /* firmware: a backend, a restore, a schedule, a console command */
 } muse_home_src_t;
 
 typedef enum {
@@ -117,32 +121,60 @@ typedef enum {
     MUSE_HOME_CLIMATE,
 } muse_home_kind_t;
 
+typedef enum {
+    MUSE_HOME_AVAILABLE,
+    MUSE_HOME_UNAVAILABLE,
+    MUSE_HOME_UNKNOWN,      /* not reported yet (a cached catalogue before the first sync) */
+} muse_home_avail_t;
+
 typedef struct {
-    const char *id;         /* static: valid for the life of the program */
-    const char *name;
+    char id[MUSE_HOME_ID_MAX];
+    char name[MUSE_HOME_NAME_MAX];
     muse_home_kind_t kind;
-    bool on;
+    muse_home_avail_t avail;
+    bool on;                /* cover: open; climate: a mode other than off */
     int level;              /* 0..100: brightness, speed or position */
-    int setpoint_x10;       /* climate only: target in 0.1 C */
+    int ct;                 /* light: colour temperature in K, 0 unknown */
+    int setpoint_x10;       /* climate: target in 0.1 C */
+    int cur_x10;            /* climate: room temperature in 0.1 C, INT32_MIN unknown */
+    int hvac;               /* climate: mode (off, cool, heat, heat_cool, auto, dry, fan_only), -1 unknown */
 } muse_home_entity_t;
 
-/* Carries out a request on the LVGL task: switch on/off (0/1), level 0..100
- * and setpoint (0.1 C), each MUSE_HOME_UNCHANGED when not asked for. Reports
- * the result with muse_home_report(), now or later; an error return means
- * nothing changed. Mustn't block. */
-typedef esp_err_t (*muse_home_backend_t)(const char *id, int on, int level, int setpoint_x10,
-                                         muse_home_src_t src);
+/* A change: every field but id and src MUSE_HOME_UNCHANGED when not asked for. */
+typedef struct {
+    char id[MUSE_HOME_ID_MAX];
+    int on;                 /* 0/1 (cover: open / close; climate: off / its last mode) */
+    int level;              /* 0..100 */
+    int ct;                 /* K */
+    int setpoint_x10;       /* 0.1 C */
+    int hvac;               /* climate mode, as muse_home_entity_t.hvac */
+    int stop;               /* 1: stop a moving cover */
+    muse_home_src_t src;
+    uint32_t tag;           /* the store's: backends pass it on, nobody else sets it */
+} muse_home_req_t;
+
+/* Carries out a request on the LVGL task. Reports the result with
+ * muse_home_report() (or, for Home Assistant, its own state updates), now or
+ * later; an error return means nothing changed and the card says so. Mustn't
+ * block. */
+typedef esp_err_t (*muse_home_backend_t)(const muse_home_req_t *req);
 /* Called on the LVGL task after an entity's confirmed state changed. */
 typedef void (*muse_home_listener_t)(const muse_home_entity_t *entity, void *arg);
 
-/* Queues a change; ESP_ERR_NOT_FOUND for an unknown id, ESP_ERR_NO_MEM when
- * the queue is full, ESP_ERR_INVALID_STATE before muse_home_start(). */
+/* Every field MUSE_HOME_UNCHANGED, src MUSE_HOME_SRC_DEVICE. */
+void muse_home_req_init(muse_home_req_t *req, const char *id);
+/* Queues a change; ESP_ERR_NOT_FOUND for an unknown id, ESP_ERR_INVALID_ARG
+ * for a value out of range, ESP_ERR_NO_MEM when the queue is full,
+ * ESP_ERR_INVALID_STATE before muse_home_start(). */
+esp_err_t muse_home_request_ex(const muse_home_req_t *req);
+/* The same, for on/off, level and setpoint only. */
 esp_err_t muse_home_request(const char *id, int on, int level, int setpoint_x10, muse_home_src_t src);
 /* A backend's confirmed state; same fields and errors as a request. */
 esp_err_t muse_home_report(const char *id, int on, int level, int setpoint_x10);
 /* The confirmed state; false for an unknown id or before the pages exist. */
 bool muse_home_get(const char *id, muse_home_entity_t *out);
-/* Entities by index, 0 up to muse_home_count() - 1. */
+/* Entities by index, 0 up to muse_home_count() - 1 (the catalogue can change
+ * between two calls: then an index names another entity or none). */
 int muse_home_count(void);
 bool muse_home_get_index(int index, muse_home_entity_t *out);
 /* `prefix` matches the start of an id ("switch.relay_"); the longest match
@@ -150,6 +182,22 @@ bool muse_home_get_index(int index, muse_home_entity_t *out);
  * listeners. */
 esp_err_t muse_home_add_backend(const char *prefix, muse_home_backend_t fn);
 esp_err_t muse_home_add_listener(muse_home_listener_t fn, void *arg);
+
+/* ---- Home Assistant (CONFIG_MUSE_HOME_HA) ---- */
+
+/*
+ * A setup command, "ha.url", "ha.token", "ha.token+", "ha.room", "ha.connect",
+ * "ha.forget" and, with CONFIG_MUSE_HOME_HA_DEBUG, "ha.req", "ha.test" and
+ * "ha.drop" (HA_SPEC 9.2), from the serial console or the BLE CMD
+ * characteristic: false when `cmd` isn't one. `res` gets "ok" or "error: ...".
+ * The token is never echoed or logged.
+ */
+bool muse_home_command(const char *cmd, const char *value, char *res, size_t len);
+/* full: {"state":"online","version":...,"areas":15,"entities":93,
+ * "room":"reception","cards":14,"token":true,"url":...}, else only state,
+ * entities and room (the BLE status). Never the token itself. Returns
+ * snprintf's count. */
+int muse_home_ha_status_json(char *out, size_t len, bool full);
 
 #ifdef __cplusplus
 }

@@ -54,19 +54,18 @@ static void report(int ch)
     muse_home_report(id, muse_board->relay_get(ch), MUSE_HOME_UNCHANGED, MUSE_HOME_UNCHANGED);
 }
 
-static esp_err_t relay_request(const char *id, int on, int level, int setpoint_x10, muse_home_src_t src)
+static esp_err_t relay_request(const muse_home_req_t *req)
 {
-    (void)level;
-    (void)setpoint_x10;
-    int ch = channel(id);
+    int ch = channel(req->id);
     if (ch < 0) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (src != MUSE_HOME_SRC_UI) {
-        ESP_LOGW(TAG, "relay %d: request from source %d refused, only a touch switches a relay", ch + 1, (int)src);
+    if (req->src != MUSE_HOME_SRC_UI) {
+        ESP_LOGW(TAG, "relay %d: request from source %d refused, only a touch switches a relay", ch + 1,
+                 (int)req->src);
         return ESP_ERR_NOT_ALLOWED;
     }
-    esp_err_t err = on == MUSE_HOME_UNCHANGED ? ESP_OK : muse_relays_set(ch, on, "home");
+    esp_err_t err = req->on == MUSE_HOME_UNCHANGED ? ESP_OK : muse_relays_set(ch, req->on, "home");
     report(ch);   /* the card shows the relay, refused or not */
     return err;
 }

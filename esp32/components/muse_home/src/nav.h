@@ -45,11 +45,19 @@ typedef void (*nav_live_cb_t)(nav_id_t id, bool live);
  * band; the touch is released from LVGL), false for the rubber band. Called from the indev read: defer heavy work
  * (e.g. a screen change) with lv_async_call(). */
 typedef bool (*nav_edge_cb_t)(int dir);
+/* A page change is starting: anything drawn over the pages (an overlay) must go now, before the screen is copied. */
+typedef void (*nav_leave_cb_t)(void);
 
-/* Takes over `root` (a screen: styles removed, not scrollable) and creates xfer, the page dots under it and the
- * five page containers (parked). indev may be NULL (headless without touch); otherwise its read_cb is wrapped
- * for gesture tracking. */
+/* Takes over `root` (a screen: styles removed, not scrollable) and creates xfer, the page dots under it, the overlay
+ * over them and the five page containers (parked). indev may be NULL (headless without touch); otherwise its read_cb is
+ * wrapped for gesture tracking. */
 void nav_init(lv_obj_t * root, lv_indev_t * indev);
+
+/* A transparent, unclickable display-sized layer over the pages and the dots, in root: content over the pages (the
+ * assistant's sheet). Unlike lv_layer_top(), where LVGL draws the page under every redraw, an opaque object here passes
+ * the cover check, so a redraw inside it skips the page. It is not part of a page: a slide copies it with the screen
+ * (nav_add_leave_cb), and presses on it go through nav (claim what must not swipe). */
+lv_obj_t * nav_overlay(void);
 
 /* The container a page builds into: display-sized at (0,0), wallpaper image at child 0 (cache_wallpaper_add),
  * bg transparent, not scrollable, pad 0, no layout. Screens may set layout, pad and children. They must not
@@ -96,6 +104,10 @@ void nav_mark_dirty(nav_id_t id, lv_obj_t * obj);
  * Default active. */
 void nav_set_active(bool on);
 void nav_set_edge_cb(nav_edge_cb_t cb);     /* NULL (default): rubber band at both ends */
+/* Called first by every page change (nav_goto, a swipe or rubber band starting, nav_preview): a slide starts from a
+ * copy of the screen as shown, so content over the pages would be carried with the outgoing page. Up to four (the
+ * assistant's sheet, the room picker), in the order added; adding one twice keeps one. */
+void nav_add_leave_cb(nav_leave_cb_t cb);
 
 /* Headless only: build the transition current -> to (any page) and freeze it at permille (0..1000). */
 void nav_preview(nav_id_t to, int32_t permille);

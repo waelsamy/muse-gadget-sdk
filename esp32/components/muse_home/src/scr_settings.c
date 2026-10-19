@@ -20,6 +20,9 @@
  * Live parts are small: RSSI label/bars (1 Hz), switch, slider (one knob shadow geometry, R4)
  * and a 40 px (portrait 44) Lottie (recoloured to the app's green) that plays once per live and is idle otherwise (R10).
  * Every change while parked is reported to nav (nav_mark_dirty), which keeps the page snapshot in step.
+ *
+ * Group 1 (HA_SPEC 7.4): Wi-Fi; Home Assistant (the link's state and a coloured dot; a tap retries while offline or
+ * after a rejected token); Room (the panel's own room: a tap opens the room picker in "set default" mode).
  */
 #include "ui.h"
 #include "src/widgets/lottie/lv_lottie_private.h"
@@ -37,7 +40,11 @@
 static lv_obj_t * lbl_wifi;
 static lv_obj_t * bars[4];
 static int32_t bars_level = -1;
-static lv_obj_t * sw_local;
+static lv_obj_t * lbl_ha;
+static lv_obj_t * ha_halo;
+static lv_obj_t * ha_dot;
+static lv_obj_t * lbl_room;
+static lv_obj_t * room_chev;
 static lv_obj_t * slider;
 static lv_obj_t * lbl_bright;
 static lv_obj_t * lottie;
@@ -63,7 +70,7 @@ typedef struct {
 
 static const badge_t B_WIFI = { ICON_WIFI, 0x5ea8ff, 0x2f6fe4, false };
 static const badge_t B_HA = { ICON_HOME, 0x4fd4ea, 0x1590b8, false };
-static const badge_t B_LOCAL = { ICON_SHIELD, 0x5be39a, 0x17a35a, false };
+static const badge_t B_ROOM = { ICON_ROOM, 0x5be39a, 0x17a35a, false };
 static const badge_t B_DISPLAY = { ICON_BULB, 0xffe3a3, 0xff9a4a, true };
 static const badge_t B_FW = { ICON_BOLT, 0xb39cff, 0x7a4fe6, false };
 static const badge_t B_DEVICE = { ICON_CHIP, 0xa3adbb, 0x5d6676, false };
@@ -77,6 +84,7 @@ static lv_obj_t * row_create(lv_obj_t * group, const badge_t * b, const char * t
     lv_obj_set_style_border_width(row, 0, 0);
 
     lv_obj_t * badge = theme_plain(row);
+    lv_obj_set_clickable(badge, false);   /* a tap anywhere on a row is the row's */
     lv_obj_set_size(badge, S(BADGE), S(BADGE));
     lv_obj_set_style_radius(badge, S(16), 0);
     lv_obj_set_style_bg_color(badge, lv_color_hex(b->top), 0);
@@ -86,6 +94,7 @@ static lv_obj_t * row_create(lv_obj_t * group, const badge_t * b, const char * t
     lv_obj_center(theme_icon(badge, b->icon, S(30), b->dark_ink ? C_DARK_TEXT : C_TEXT));
 
     lv_obj_t * col = theme_plain(row);
+    lv_obj_set_clickable(col, false);
     lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_grow(col, 1);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -147,48 +156,80 @@ static void wifi_bars_create(lv_obj_t * row)
 
 static void status_dot_create(lv_obj_t * row)
 {
-    lv_obj_t * halo = theme_plain(row);
-    lv_obj_set_size(halo, S(30), S(30));
-    lv_obj_set_style_radius(halo, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(halo, C_GREEN, 0);
-    lv_obj_set_style_bg_opa(halo, 46, 0);
-    lv_obj_t * dot = theme_plain(halo);
-    lv_obj_set_size(dot, S(14), S(14));
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(dot, C_GREEN, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_center(dot);
+    ha_halo = theme_plain(row);
+    lv_obj_set_clickable(ha_halo, false);
+    lv_obj_set_size(ha_halo, S(30), S(30));
+    lv_obj_set_style_radius(ha_halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(ha_halo, C_GREEN, 0);
+    lv_obj_set_style_bg_opa(ha_halo, 46, 0);
+    ha_dot = theme_plain(ha_halo);
+    lv_obj_set_clickable(ha_dot, false);
+    lv_obj_set_size(ha_dot, S(14), S(14));
+    lv_obj_set_style_radius(ha_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(ha_dot, C_GREEN, 0);
+    lv_obj_set_style_bg_opa(ha_dot, LV_OPA_COVER, 0);
+    lv_obj_center(ha_dot);
 }
 
-static void local_observer_cb(lv_observer_t * o, lv_subject_t * s)
+/* The Home Assistant row: the link's state, a dot in grey (not set up), amber (on its way, offline), green or red. */
+static void link_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
-    lv_obj_set_state(sw_local, LV_STATE_CHECKED, lv_subject_get_int(s) != 0);
-    nav_mark_dirty(NAV_SETTINGS, sw_local);
+    int32_t link = lv_subject_get_int(model_link);
+    int32_t n = lv_subject_get_int(model_link_count);
+    char buf[64];
+    lv_color_t c = lv_color_hex(0xf5a524);
+    switch(link) {
+        case MODEL_LINK_NONE:
+            lv_snprintf(buf, sizeof(buf), "Not set up \xc2\xb7 use the Muse app or USB");
+            c = lv_color_hex(0x8a93a0);
+            break;
+        case MODEL_LINK_CONNECTING: lv_snprintf(buf, sizeof(buf), "Connecting\xe2\x80\xa6"); break;
+        case MODEL_LINK_SYNCING: lv_snprintf(buf, sizeof(buf), "Syncing\xe2\x80\xa6"); break;
+        case MODEL_LINK_ONLINE:
+            lv_snprintf(buf, sizeof(buf), "Connected \xc2\xb7 %d devices", (int)n);
+            c = C_GREEN;
+            break;
+        case MODEL_LINK_STARTING: lv_snprintf(buf, sizeof(buf), "Home Assistant is starting"); break;
+        case MODEL_LINK_OFFLINE: lv_snprintf(buf, sizeof(buf), "Offline \xc2\xb7 retrying \xc2\xb7 tap to retry now"); break;
+        case MODEL_LINK_AUTH_FAILED:
+            lv_snprintf(buf, sizeof(buf), "Token rejected \xc2\xb7 tap to retry");
+            c = lv_color_hex(0xef4444);
+            break;
+        default:
+            lv_snprintf(buf, sizeof(buf), "Home too large for the panel");
+            c = lv_color_hex(0xef4444);
+            break;
+    }
+    label_mark_set(lbl_ha, buf);
+    if(!lv_color_eq(lv_obj_get_style_bg_color(ha_dot, 0), c)) {
+        lv_obj_set_style_bg_color(ha_halo, c, 0);
+        lv_obj_set_style_bg_color(ha_dot, c, 0);
+        nav_mark_dirty(NAV_SETTINGS, ha_halo);
+    }
 }
 
-static void local_changed_cb(lv_event_t * e)
+static void ha_tap_cb(lv_event_t * e)
 {
-    lv_subject_set_int(model_local_ctrl, lv_obj_has_state(sw_local, LV_STATE_CHECKED) ? 1 : 0);
+    int32_t link = lv_subject_get_int(model_link);
+    if(link == MODEL_LINK_OFFLINE || link == MODEL_LINK_AUTH_FAILED) model_retry();
 }
 
-static void switch_create(lv_obj_t * row)
+/* The panel's room; with more than one area a chevron says the row opens the picker. */
+static void room_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
-    sw_local = lv_switch_create(row);
-    lv_obj_remove_style_all(sw_local);
-    lv_obj_set_size(sw_local, S(76), S(44));
-    lv_obj_set_style_radius(sw_local, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(sw_local, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(sw_local, 40, 0);
-    lv_obj_set_style_anim_duration(sw_local, 180, 0);
-    lv_obj_set_style_radius(sw_local, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(sw_local, C_TEAL_B, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_opa(sw_local, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_add_style(sw_local, &th.st_knob, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(sw_local, -S((44 - KNOB_D) / 2), LV_PART_KNOB);
-    lv_obj_set_ext_click_area(sw_local, S(12));
-    nav_claim_drag(sw_local);
-    lv_obj_add_event_cb(sw_local, local_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_subject_add_observer_obj(model_local_ctrl, local_observer_cb, sw_local, NULL);
+    char buf[80];
+    lv_snprintf(buf, sizeof(buf), "%s \xc2\xb7 this panel", model_area_name(model_default_room()));
+    label_mark_set(lbl_room, buf);
+    bool pick = model_area_count() > 1;
+    if(lv_obj_is_hidden(room_chev) == pick) {
+        nav_mark_dirty(NAV_SETTINGS, room_chev);
+        lv_obj_set_hidden(room_chev, !pick);
+    }
+}
+
+static void room_tap_cb(lv_event_t * e)
+{
+    if(model_area_count() > 1 && !nav_busy()) ui_open_room_picker(true);
 }
 
 static void bright_observer_cb(lv_observer_t * o, lv_subject_t * s)
@@ -347,14 +388,24 @@ static void group_network_create(lv_obj_t * screen)
     sep_add(wifi, S(24), S(ROW_H));
     lv_subject_add_observer_obj(model_wifi_rssi, rssi_observer_cb, lbl_wifi, NULL);
 
-    lv_obj_t * ha = row_create(g, &B_HA, "Home Assistant", &v);
-    lv_label_set_text(v, "Native API \xc2\xb7 connected");
+    lv_obj_t * ha = row_create(g, &B_HA, "Home Assistant", &lbl_ha);
     status_dot_create(ha);
     sep_add(ha, S(24), S(ROW_H));
+    lv_obj_set_clickable(ha, true);
+    lv_obj_set_style_bg_opa(ha, 20, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(ha, ha_tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_subject_add_observer_obj(model_link, link_observer_cb, lbl_ha, NULL);
+    lv_subject_add_observer_obj(model_link_count, link_observer_cb, lbl_ha, NULL);
 
-    lv_obj_t * local = row_create(g, &B_LOCAL, "Local control", &v);
-    lv_label_set_text(v, "Switches keep working offline");
-    switch_create(local);
+    lv_obj_t * room = row_create(g, &B_ROOM, "Room", &lbl_room);
+    lv_obj_set_clickable(room, true);
+    lv_obj_set_style_bg_opa(room, 20, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(room, room_tap_cb, LV_EVENT_CLICKED, NULL);
+    room_chev = theme_icon(room, ICON_CHEVRON_RIGHT, S(28), C_DIM);
+    lv_obj_set_hidden(room_chev, true);
+    lv_subject_add_observer_obj(model_rev, room_observer_cb, lbl_room, NULL);
+    lv_subject_add_observer_obj(model_room, room_observer_cb, lbl_room, NULL);
+    (void)v;
 }
 
 static void group_device_create(lv_obj_t * screen)

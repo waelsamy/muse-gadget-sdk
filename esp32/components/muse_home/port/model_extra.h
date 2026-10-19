@@ -18,9 +18,10 @@
 
 #include "sdkconfig.h"
 
-/* The board's own entities after the panel's demo ones (src/model.h): the 86
- * panel's two relays, as Home cards, driven by muse_home_relays.c. A card
- * closes its relay only after a hold (confirm_on); a tap opens it. */
+/* The board's own entities, the model's locals (src/model.h): the 86 panel's
+ * two relays, as Home cards in the panel's room, driven by
+ * muse_home_relays.c. A card closes its relay only after a hold (confirm_on);
+ * a tap opens it. */
 #if CONFIG_MUSE_RELAYS
 #define MODEL_EXTRA_ENTITY_COUNT 2
 #define MODEL_EXTRA_ENTITIES                                                               \

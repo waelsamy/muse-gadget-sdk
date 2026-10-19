@@ -17,8 +17,9 @@
 /**
  * Snapshot-based navigation over five pages (R7, NAV5_SPEC.md).
  *
- * Root children: [0] live page, [1] xfer, [2] page dots. Live pages never move. A page change draws two full-screen
- * snapshots on `xfer`, each clipped to its visible slice, so every frame is one opaque blit. When the spring
+ * Root children: [0] live page, [1] xfer, [2] page dots, [3] overlay (nav_overlay). Live pages never move. A page
+ * change draws two full-screen snapshots on `xfer`, each clipped to its visible slice, so every frame is one opaque
+ * blit. When the spring
  * settles, the final page is swapped in with invalidation disabled: the framebuffer already shows its pixels,
  * and only what changed meanwhile (nav_mark_dirty) is repainted.
  *
@@ -94,7 +95,17 @@ static lv_indev_t * indev;
 static lv_obj_t * root;
 static bool is_active = true;
 static nav_edge_cb_t edge_cb;
+#define LEAVE_CBS 4
+static nav_leave_cb_t leave_cbs[LEAVE_CBS];
+
+static void leave_call(void)
+{
+    for(int i = 0; i < LEAVE_CBS; i++) {
+        if(leave_cbs[i]) leave_cbs[i]();
+    }
+}
 static lv_obj_t * xfer;
+static lv_obj_t * overlay;
 static lv_obj_t * dots_row;
 static lv_obj_t * dots[NAV_COUNT];
 static lv_obj_t * cont[NAV_COUNT];
@@ -162,6 +173,7 @@ static void snap_unwarm(nav_id_t id)
 static void view_switch(nav_id_t id)
 {
     nav_id_t from = live_view;
+    leave_call();
     job_cancel();
     call_live(from, false);
     view_hide();
@@ -411,6 +423,7 @@ static bool xfer_begin(nav_id_t to, int dir)
 {
     if(!is_active || live_view == NAV_COUNT || x.on) return false;
     nav_id_t from = live_view;
+    leave_call();   /* before screen_copy(): its pace_refr_sync() repaints where the overlay was */
     gesture_drop();
     if(job.on && job.id == to) {
         while(job.on) job_prewarm_step();   /* the rest of a press pre-render: cheaper than a snapshot */
@@ -839,6 +852,9 @@ void nav_init(lv_obj_t * r, lv_indev_t * in)
     for(int i = 0; i < NAV_COUNT; i++) cont[i] = create_page();
 
     create_dots();
+    overlay = theme_plain(root);
+    lv_obj_set_size(overlay, th.w, th.h);
+    lv_obj_set_clickable(overlay, false);
     lv_display_add_event_cb(disp, refr_ready_cb, LV_EVENT_REFR_READY, NULL);
     idle_timer = lv_timer_create(idle_timer_cb, 30, NULL);
     start_timer = lv_timer_create(spring_start_cb, 0, NULL);
@@ -859,6 +875,11 @@ void nav_init(lv_obj_t * r, lv_indev_t * in)
 lv_obj_t * nav_container(nav_id_t id)
 {
     return id < NAV_COUNT ? cont[id] : NULL;
+}
+
+lv_obj_t * nav_overlay(void)
+{
+    return overlay;
 }
 
 void nav_set_live_cb(nav_id_t id, nav_live_cb_t cb)
@@ -955,6 +976,19 @@ void nav_preview_end(bool commit)
 void nav_set_edge_cb(nav_edge_cb_t cb)
 {
     edge_cb = cb;
+}
+
+void nav_add_leave_cb(nav_leave_cb_t cb)
+{
+    for(int i = 0; i < LEAVE_CBS; i++) {
+        if(leave_cbs[i] == cb) return;
+    }
+    for(int i = 0; i < LEAVE_CBS; i++) {
+        if(!leave_cbs[i]) {
+            leave_cbs[i] = cb;
+            return;
+        }
+    }
 }
 
 void nav_set_active(bool on)
