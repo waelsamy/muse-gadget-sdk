@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -41,6 +42,20 @@ def _function_body(source: str, signature: str) -> str:
             if depth == 0:
                 return source[brace + 1 : i]
     raise AssertionError(f"could not find end of {signature}")
+
+
+def _preprocess(code: str, *defines: str) -> str:
+    """CODE as the compiler sees it with DEFINES, its #includes kept as
+    `included "file";` lines."""
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    if not cc or shutil.which(cc[0]) is None:
+        raise unittest.SkipTest("C compiler not available")
+    code = re.sub(r"^\s*#\s*include\s+(\S+)", r"included \1;", code, flags=re.M)
+    proc = subprocess.run([*cc, "-E", "-P", "-x", "c", *(f"-D{d}=1" for d in defines), "-"],
+                          input=code, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr)
+    return proc.stdout
 
 
 class LinkBleLifecycleContractTest(unittest.TestCase):
@@ -311,6 +326,36 @@ int main(void) {
         self.assertIn("s_advertising_enabled = true", begin_adv)
         self.assertIn("s_advertising_enabled = false", stop_adv)
         self.assertIn("ble_gap_adv_stop()", stop_adv)
+
+    def test_hosted_controller_starts_before_nimble_and_stops_after_it(self) -> None:
+        # The ESP32-P4 panels' controller is their C6's, over ESP-Hosted
+        # (CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE): ble_server_start() starts it
+        # before NimBLE, and shutdown_stack() stops it after, in place of
+        # esp_bt_mem_release. Factory C6 firmware has no controller RPCs and
+        # starts its controller itself, so a failed start only warns.
+        source = BLE_SERVER_C.read_text()
+        hosted = _preprocess(source, "CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE")
+        local = _preprocess(source)
+        self.assertIn('included "esp_hosted_misc.h";', hosted)
+        self.assertNotIn('included "esp_bt.h";', hosted)
+        self.assertIn('included "esp_bt.h";', local)
+        self.assertNotIn("esp_hosted", local)
+
+        start = _function_body(hosted, "void ble_server_start(")
+        self.assertLess(start.index("esp_hosted_bt_controller_init()"),
+                        start.index("esp_hosted_bt_controller_enable()"))
+        self.assertLess(start.index("esp_hosted_bt_controller_enable()"), start.index("nimble_port_init()"))
+        self.assertNotIn("ESP_ERROR_CHECK", start)
+        self.assertIn('"hosted bt controller start: %s, assuming it\'s already up"', start)
+
+        shutdown = _function_body(hosted, "static void shutdown_stack(bool release_memory) {")
+        self.assertLess(shutdown.index("nimble_port_deinit()"),
+                        shutdown.index("esp_hosted_bt_controller_disable()"))
+        self.assertLess(shutdown.index("esp_hosted_bt_controller_disable()"),
+                        shutdown.index("esp_hosted_bt_controller_deinit(release_memory)"))
+        self.assertNotIn("esp_bt_mem_release", shutdown)
+        self.assertIn("esp_bt_mem_release(ESP_BT_MODE_BLE)",
+                      _function_body(local, "static void shutdown_stack(bool release_memory) {"))
 
     def test_ble_server_copies_callbacks_instead_of_borrowing_stack_pointer(self) -> None:
         source = BLE_SERVER_C.read_text()

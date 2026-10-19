@@ -26,7 +26,13 @@
 
 #include "esp_log.h"
 #include "esp_err.h"
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+// The controller is a co-processor's, over ESP-Hosted (the ESP32-P4 panels'
+// C6); the chip has none of its own, nor esp_bt.h.
+#include "esp_hosted_misc.h"
+#else
 #include "esp_bt.h"
+#endif
 #include "esp_app_desc.h"
 #include "mbedtls/platform_util.h"
 #include "freertos/FreeRTOS.h"
@@ -805,6 +811,18 @@ static void shutdown_stack(bool release_memory) {
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
     }
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+    // Then the co-processor's controller, which ble_server_start() starts
+    // again. Its memory goes only with release_memory, as esp_bt_mem_release
+    // does a local controller's.
+    err = esp_hosted_bt_controller_disable();
+    if (err == ESP_OK) {
+        err = esp_hosted_bt_controller_deinit(release_memory);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "hosted bt controller stop: %s", esp_err_to_name(err));
+    }
+#endif
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s_subscribed = false;
     s_started = false;
@@ -829,10 +847,12 @@ static void shutdown_stack(bool release_memory) {
         return;
     }
     s_shutting_down = true;   // released for good: no restart
+#if !CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
     err = esp_bt_mem_release(ESP_BT_MODE_BLE);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "esp_bt_mem_release: %s", esp_err_to_name(err));
     }
+#endif
 
     ESP_LOGI(TAG, "BLE shut down, memory released");
 }
@@ -1001,6 +1021,20 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     s_advertising_enabled = false;
     s_advertising_active = false;
 
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
+    // The co-processor is the controller: start it over ESP-Hosted's VHCI,
+    // then NimBLE as usual.
+    esp_err_t bt_err = esp_hosted_bt_controller_init();
+    if (bt_err == ESP_OK) {
+        bt_err = esp_hosted_bt_controller_enable();
+    }
+    if (bt_err != ESP_OK) {
+        // Co-processor firmware older than the controller RPCs (ESP-Hosted
+        // 2.0.17 and before, as the P4 panels' C6 ships with) starts its
+        // controller itself: carry on with NimBLE.
+        ESP_LOGW(TAG, "hosted bt controller start: %s, assuming it's already up", esp_err_to_name(bt_err));
+    }
+#endif
     nimble_port_init();
     ble_svc_gap_init();
     ble_svc_gatt_init();
