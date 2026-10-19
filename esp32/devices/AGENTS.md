@@ -32,6 +32,8 @@ code for it. Clone the repo rather than reading it on the web, and search it.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | [waveshareteam/ESP32-S3-Touch-AMOLED-1.75](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75) | The 1.75C's chips on other pins (LCD and touch reset on GPIO 39 and 40, MCLK on 42), plus an SD slot on GPIO 1 to 3 and a TCA9554 expander. PWR reaches the ESP32 only through the AXP2101. Muse uses the 1.75C driver with its BSP, `waveshare/esp32_s3_touch_amoled_1_75`. |
 | Waveshare ESP32-C6-Touch-AMOLED-2.06 | [waveshareteam/ESP32-C6-Touch-AMOLED-2.06](https://github.com/waveshareteam/ESP32-C6-Touch-AMOLED-2.06), [Waveshare-ESP32-components](https://github.com/waveshareteam/Waveshare-ESP32-components/tree/master/bsp/esp32_c6_touch_amoled_2_06) | `Schematic/ESP32-C6-Touch-AMOLED-2.06-Schematic-V1.0.pdf` for BOOT GPIO9, the PWR circuit, and ES7210 MIC1/MIC2. Muse polls PWR edges through the AXP2101. Muse uses the published v2.0.0 BSP for display, touch, ES8311 speaker and ES7210 capture. Set `CONFIG_BSP_I2S_NUM=0` and `CONFIG_BSP_DISPLAY_LVGL_BUF_HEIGHT=8`: the BSP defaults to I2S1 and ignores runtime draw-buffer settings. |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | [waveshareteam/ESP32-S3-Touch-AMOLED-2.16](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.16) | `schematic/`. `examples/esp-idf/` for the AXP2101 power chip (`01_AXP2101`) and the QMI8658 IMU (`04_Immersive_block`). Muse drives the display, touch and codec through its BSP, `waveshare/esp32_s3_touch_amoled_2_16`. |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | [Waveshare wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-4B) (GPIO table, schematic PDF and examples ZIP under Resources), [waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B) | The wiki's GPIO table for every pin (BOOT on GPIO35, amp enable on GPIO53, GT911 without INT, CH343P UART on GPIO37/38, ESP32-C6 on SDIO). `ESP-IDF/06_I2SCodec` for the amp enable, `ESP-IDF/05_wifistation` for the ESP-Hosted Wi-Fi bring-up. Muse drives the display, touch and codec through its BSP, `waveshare/esp32_p4_wifi6_touch_lcd_4b` (select the 720x720 panel: the BSP defaults to 800x800). The C6 ships with old ESP-Hosted firmware: `tools/muse/c6_update` updates it. |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-P4-86-Panel-ETH-2RO) (its schematic and demo links point to the 4B's files, plus the "86 Panel Bottom Board" schematic) | The 4B's board and BSP, plus relays on GPIO32 and GPIO46 (active level not given; the bottom board schematic shows HLS8L-family relays, variant and contact rating unconfirmed, and a 26 V input TVS against Waveshare's 30 V input rating), RS485 on UART1 (TXD GPIO47, RXD GPIO48, on LDO VO4) and an IP101GRI PHY over RMII (TXD GPIO34/35, RXD GPIO30/29, TX_EN 49, CRS_DV 28, REF_CLK 50, MDIO 52, MDC 31, reset 51). Muse drives only the relays, from `boards/board_waveshare_p4_4b.c`; read "The 86 panel's relays" in `../AGENTS.md` before touching them. |
 | Seeed SenseCAP Watcher | [Seeed-Studio/SenseCAP-Watcher-Firmware](https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware) | `components/sensecap-watcher/` is Seeed's BSP. `include/sensecap-watcher.h` has the pins for the LCD, touch, knob, IO expander, audio, battery, SD card and the Himax camera chip (driven through `components/sscma_client/`). `examples/factory_firmware/` is the firmware it ships with. xiaozhi-esp32's [sensecap-watcher board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/sensecap-watcher) is a second reference. |
 | Seeed reTerminal Sticky | Seeed's `Seeed-reTerminal-E10xx-Firmware` `factory_fw` checkout; [hardware overview](https://www.seeedstudio.com/sticky/docs/en/device-guide/hardware-overview/) | `main/boards/reterminal_e1005/config.h` defines GPIOs; `reterminal_e1005.cpp` drives GPIO45/46 power hold and selects a 480×800 portrait UI (270° rotation and panel X mirror). `components/seeed_epaper/driver/ssd1677.c` supplies SSD1677 full/partial refresh on SPI2 (GPIO13–18, enable GPIO47, active-high BUSY); the SHT40 is on I2C1 (SDA GPIO1, SCL GPIO0), AI button on GPIO4. |
 | Every M5Stack board (StickS3, StickC Plus2, Cardputer ADV, StopWatch, CoreS3, Core2) | [m5stack/M5Unified](https://github.com/m5stack/M5Unified), and [M5GFX](https://github.com/m5stack/M5GFX) for the panels | `src/M5Unified.inl` for pins, buttons and audio. `src/utility/` for power and the battery (`Power_Class.inl`), the IMU, RTC, mic, speaker and LEDs. `src/M5GFX.cpp` in M5GFX for the panel. Search both for the model's `board_M5...` name. For the StopWatch, M5's factory firmware [m5stack/M5StopWatch-UserDemo](https://github.com/m5stack/M5StopWatch-UserDemo): `main/hal/` for the power chip, IO expander, buttons and audio, and `main/apps/app_stopwatch/view/view.cpp` for where the buttons sit. For the Core2, Espressif's BSP [esp-bsp/bsp/m5stack_core_2](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_2): `m5stack_core_2.c` for the AXP rail setup, display, touch and speaker init. |
@@ -68,6 +70,10 @@ guess pins.
 - The display: controller, bus (SPI, QSPI, RGB, I80), resolution, pins and
   backlight. Touch controller and pins.
 - Audio codec, mic and speaker. The PMU or battery sense.
+- Relays, or anything else that can switch mains: pins and active level.
+  They start off (set the level before the pin becomes an output), change
+  only when a person asks, and are tested with no load first. Mains wiring is
+  for a qualified electrician. See "The 86 panel's relays" in `../AGENTS.md`.
 - Whether the vendor publishes a BSP in the ESP Component Registry.
 
 For an M5Stack board, or any board from a vendor under Vendor sources, start
@@ -83,8 +89,9 @@ from that vendor's code.
 | UI | LVGL avatar, voice and settings | an overlay on top of `sdkconfig.muse` and a `muse_board_t` | `sdkconfig.muse-*` |
 
 A board with a screen, mic and speaker should run the full UI. The UI needs 8 MB
-of flash or more: 16 MB boards use `partitions_muse.csv`, and 8 MB boards
-`partitions_muse_8mb.csv`. Without PSRAM it loses the tunnel and images, and voice
+of flash or more: 16 MB boards use `partitions_muse.csv`, 8 MB boards
+`partitions_muse_8mb.csv`, and the 32 MB Waveshare P4 panels
+`partitions_muse_p4.csv`. Without PSRAM it loses the tunnel and images, and voice
 notes go over Link's session with text-only replies. Link builds need 8 MB or
 more, since `partitions.csv` ends past 4 MB and its offsets must not move.
 
@@ -233,7 +240,7 @@ The fields of `muse_board_t`:
 | `poll_buttons` | Called every 10 ms, or 50 ms while the display is paused and `wait_buttons` is NULL. Returns `MUSE_BTN_*` edges. Use `muse_gpio_button_*` for GPIO buttons, or `muse_pmu_poll_key()` for an AXP2101 PWR key |
 | `wait_buttons` | While the display is paused: blocks until a button changes, so the chip light-sleeps instead of waking to poll. `muse_gpio_buttons_wait()` for GPIO buttons; a key only the PMU sees has to be polled, unless the PMU can interrupt (the StopWatch's M5PM1 pulls GPIO12 low on a click). May be NULL: polled every 50 ms |
 | `read_power` | May be NULL (no battery). `muse_pmu_read_power` on an AXP2101. Leave `battery_mv` 0 if the board can't measure the voltage in millivolts. The battery meter (`muse_battery.h`: Settings → Battery, `tools/muse/power.py`) reads it |
-| `power_off` | Required. Returns only if it fails; return `ESP_ERR_NOT_SUPPORTED` when no software power mechanism is verified (EchoEar-2ST). Do not guess a latch GPIO. |
+| `power_off` | Required. Returns only if it fails; return `ESP_ERR_NOT_SUPPORTED` when no software power mechanism is verified (EchoEar-2ST). Do not guess a latch GPIO. Leave it NULL, so Settings has no Power off, only where nothing but RESET would wake the board, or deep sleep would let go of its relays (the Waveshare P4 panels: a P4 wakes from deep sleep only on GPIO0-15). |
 
 On a classic ESP32 (see `board_m5stack_stickc_plus2.c`):
 

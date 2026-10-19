@@ -196,6 +196,8 @@ status screen.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental) | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build p4-4b` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO | UI, touch, screen microphone push-to-talk, settings, images, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#the-86-panels-relays)) | `tools/muse/board.sh build p4-86` |
 | OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/ostb-echoear-2st.md) |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | AIPI Lite | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -260,9 +262,10 @@ board's pixel avatar, checks the result, then builds and flashes it. Your avatar
 stays out of git. See [`tools/muse/AVATAR_RECIPE.md`](tools/muse/AVATAR_RECIPE.md)
 for how it works and for boards that need the manual steps.
 
-To give Muse a command of its own, such as reading a sensor or switching a
-relay, advertise it in `link.register` and handle it in `main/app.c`.
-[`AGENTS.md`](AGENTS.md#adding-a-command) walks through it.
+To give Muse a command of its own, such as reading a sensor, advertise it in
+`link.register` and handle it in `main/app.c`.
+[`AGENTS.md`](AGENTS.md#adding-a-command) walks through it. Never one that
+switches the 86 panel's relays: see "The 86 panel's relays" there.
 
 To show your phone's camera on a board's screen, build it with
 `MUSE_VIDEO=1 tools/muse/board.sh build <board>` and run Muse Gadgets Test
@@ -273,8 +276,9 @@ VP8, the board decodes and draws it, 30 fps on the round 466 px boards. [`../pro
 
 To work on the UI without a board, use the
 [`simulator/`](simulator/README.md) desktop preview. It runs the production UI
-and avatar renderer in a 412 x 412 SenseCAP Watcher window, supports mouse and
-keyboard input, and can render scripted screenshots without a display server.
+and avatar renderer in a 412 x 412 SenseCAP Watcher window (or a 720 x 720
+Waveshare P4 4B one), supports mouse and keyboard input, and can render
+scripted screenshots without a display server.
 
 Replies from Muse are text: push-to-talk sends your voice note, Muse
 transcribes it and answers in writing, and boards with a screen show the

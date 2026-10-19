@@ -45,6 +45,8 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-1.85C** | ESP32-S3 | 1.85" 360x360 round LCD, touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.85C) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-1-85c.htm) |
 | **Waveshare ESP32-S3-Touch-AMOLED-1.75** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75), [GitHub](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) |
 | **Waveshare ESP32-S3-Touch-AMOLED-2.16** | ESP32-S3 | 2.16" 480×480 AMOLED, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-2.16), [GitHub](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.16) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-2.16.htm) |
+| **Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental)** | ESP32-P4 | 4" 720×720 IPS LCD, touch | 32 MB / 32 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-4B), [GitHub](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B) | [Waveshare](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4b.htm) |
+| **Waveshare ESP32-P4-86-Panel-ETH-2RO** | ESP32-P4 | 4" 720×720 IPS LCD, touch, two relays | 32 MB / 32 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-P4-86-Panel-ETH-2RO) | — |
 | **Espressif ESP-Mosaico (experimental)** | ESP32-S31 | 2.16" 480×480 AMOLED, touch | 16 MB / 16 MB | [Espressif BSP](https://github.com/esp-mosaico/esp-mosaico-bsp), [esp-mosaico-vibe](https://github.com/espressif2022/esp-mosaico-vibe) | — |
 | **OSTB EchoEar-2ST (experimental)** | ESP32-S3 rev 0.2 | 1.85" 360×360 round ST77916 LCD, touch | 16 MB / 8 MB octal (measured) | [Product](https://docs.yishierniao.cn/details/ai/echoear-2st/product.html), [setup](ostb-echoear-2st.md) | — |
 | **Espressif ESP32-S3-BOX-3** | ESP32-S3 | 2.4" 320×240 LCD, touch | 16 MB / 16 MB | [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/esp-box-3), [ESP-BOX](https://github.com/espressif/esp-box) | — |
@@ -71,20 +73,20 @@ are documented separately; this is not a generic ESP-VoCat profile.
 
 ## Features
 
-|  | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | reTerminal E1001 | reTerminal E1002 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 2.16 | AIPI Lite | Waveshare C6 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | BOX-3 | StopWatch | CoreS3 | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | AI Passport | EchoEar-2ST* |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| Home-network tunnel | ✅ | — | — | — | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled |
-| Shows status on | Light | Light | Screen | Screen | Screen | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar |
-| Images from Muse | — | — | ✅ | ✅ | ✅ | Black and white | Black and white | Six colours | Four grays (checked on one unit) | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | Enabled |
-| UI and settings | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental |
-| Push-to-talk | — | — | — | — | — | — | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | ✅ | ✅ | ✅ | ✅ | ✅ | Text replies | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | ✅ | ✅ | ✅ | ✅ | ✅ | — | With an added I2S mic | ✅ | — | — | Text replies (experimental) | Screen mic |
-| Speaker and mic | — | — | — | — | — | — | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | ✅ | ✅ | ✅ | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ES8311 (experimental) | ES8311 / ES7210 |
-| Air sensors | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | Built, not run | — | — | — | — | — | — | — | — | — | — |
-| Touch | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | — | ✅ |
-| Battery status | — | — | — | — | — | — | — | — | BQ27220 %/mV and charging checked | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | ✅ | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | No charging state | Unverified |
-| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | On | On | On | On | On | On | On | On | On | On | Off | On | On | On | On | On | Off | On | On | On | On | Off | On |
-| Buttons | BOOT | BOOT | BOOT | BOOT | Top | BOOT | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | BOOT, PWR (talk), KEY (talk) on top | Two | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (press to talk, turn to sleep) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | BOOT/CONFIG (talk) | Blue top-right (talk), yellow top-left (speaker), red bottom-left (power) | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | OK (talk), UP/DOWN (menu) | Touch; bottom power button |
+|  | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | reTerminal E1001 | reTerminal E1002 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 2.16 | AIPI Lite | Waveshare C6 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | BOX-3 | StopWatch | CoreS3 | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | AI Passport | EchoEar-2ST* | Waveshare P4 4B | Waveshare P4 86 panel |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Home-network tunnel | ✅ | — | — | — | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | ✅ | ✅ |
+| Shows status on | Light | Light | Screen | Screen | Screen | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar |
+| Images from Muse | — | — | ✅ | ✅ | ✅ | Black and white | Black and white | Six colours | Four grays (checked on one unit) | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | Enabled | ✅ | ✅ |
+| UI and settings | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | ✅ | ✅ |
+| Push-to-talk | — | — | — | — | — | — | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | ✅ | ✅ | ✅ | ✅ | ✅ | Text replies | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | ✅ | ✅ | ✅ | ✅ | ✅ | — | With an added I2S mic | ✅ | — | — | Text replies (experimental) | Screen mic | ✅ | Screen mic |
+| Speaker and mic | — | — | — | — | — | — | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | ✅ | ✅ | ✅ | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ES8311 (experimental) | ES8311 / ES7210 | ES8311, ES7210 | ES8311, ES7210 |
+| Air sensors | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — |
+| Touch | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| Battery status | — | — | — | — | — | — | — | — | BQ27220 %/mV and charging checked | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | ✅ | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | No charging state | Unverified | — | — |
+| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | On | On | On | On | On | On | On | On | On | On | Off | On | On | On | On | On | Off | On | On | On | On | Off | On | On | On |
+| Buttons | BOOT | BOOT | BOOT | BOOT | Top | BOOT | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | BOOT, PWR (talk), KEY (talk) on top | Two | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (press to talk, turn to sleep) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | BOOT/CONFIG (talk) | Blue top-right (talk), yellow top-left (speaker), red bottom-left (power) | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | OK (talk), UP/DOWN (menu) | Touch; bottom power button | BOOT (talk) | Screen mic (talk), BOOT (talk) in the wall box |
 
 *Sticky entries describe an experimental Muse port, not Seeed's factory
 firmware. On one unit the display, touch, voice notes/CJK replies, SHT40,
@@ -580,6 +582,125 @@ requests pairing confirmation. The bottom button controls physical power.
 Firmware power-off is unsupported; battery telemetry, IMU and SD are unverified.
 See [EchoEar setup](ostb-echoear-2st.md) for pins, builds and validation limits.
 
+## Waveshare ESP32-P4 panels
+
+The ESP32-P4-WIFI6-Touch-LCD-4B and the ESP32-P4-86-Panel-ETH-2RO share one
+design on different main boards, with the same pins and BSP: an ESP32-P4NRW32
+(32 MB of flash and of PSRAM) behind a 4" 720×720 IPS touch screen, an ES8311
+speaker codec and an ES7210 microphone array, with an ESP32-C6 on SDIO for
+Wi-Fi 6 and Bluetooth through ESP-Hosted. The 86 panel's main board sits on a
+base that fits a standard 86 mm wall box, with two relays, an RS485 port,
+Ethernet and a DC input. Both run the full UI with a 512 px Muse, from one
+driver
+([`board_waveshare_p4_4b.c`](../components/muse/boards/board_waveshare_p4_4b.c)).
+Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
+alone. An earlier build of this port ran on an 86 panel; this one is built and
+tested on the desktop but hasn't run on a panel yet, so read what follows as
+what to expect. The 4B port hasn't been tried on a 4B.
+
+- **Talking.** Hold BOOT on the 4B. The 86 panel's BOOT is inside the wall box
+  (it still talks if you can reach it, though GPIO35 is also the Ethernet
+  PHY's TXD1), so hold the microphone in the bottom right corner of its face
+  instead, which should keep the press while a finger drifts off it. To
+  confirm a pairing from the Muse app, press BOOT on the 4B, or tap anywhere
+  on the 86 panel's screen.
+- **Power.** Neither panel turns itself off, so Settings has no Power off: a
+  P4 wakes from deep sleep only on GPIO0 to GPIO15, and BOOT is GPIO35, so
+  nothing but RESET would bring one back (and on the 86 panel, deep sleep
+  would let go of the relays). The screen sleeps after the Sleep setting's
+  time and wakes on a tap.
+- **Console.** The USB-C port marked for USB-UART, not the USB OTG one, goes
+  to a WCH CH343P bridge (`1a86:55d3`, "USB Single Serial" on the 86 panel).
+  Opening it resets the panel. The two panels look alike on USB, so
+  `tools/muse/board.sh flash p4-4b|p4-86` warns; the `muse: board:` line a
+  reset logs says which one it is.
+- **Flash.** Both use [`partitions_muse_p4.csv`](../partitions_muse_p4.csv):
+  12 MB app slots, with NVS where the other boards with the full UI have it,
+  so moving between firmware for these panels keeps pairing and Wi-Fi. Coming
+  from Waveshare's firmware or another partition table, back up the flash and
+  erase it once before the first flash, which wipes pairing and Wi-Fi. Never
+  erase a panel that already runs Muse.
+
+  ```sh
+  python -m esptool --chip esp32p4 -p PORT -b 460800 read-flash 0 0x2000000 waveshare-p4-backup.bin
+  tools/muse/board.sh build p4-86                              # or p4-4b
+  idf.py -B build-muse-waveshare-p4-86 -p PORT erase-flash    # first time only
+  tools/muse/board.sh flash p4-86
+  ```
+
+- **Chip revision.** The P4NRW32 on these panels is silicon v1.x, which the
+  overlays build for (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`); a board with a
+  P4NRW32X (v3) needs that line removed.
+
+### The 86 panel's relays
+
+**Safety first.** The relays can switch mains voltage, which can kill.
+
+- Bench work: power it from **12 to 24 V DC** on the power terminal, or from
+  the USB-C port, with nothing connected to the relay terminals. Waveshare
+  rates the input at 6 to 30 V, but the input's surge protector (TVS) is
+  rated for 26 V, so stay below that.
+- Check the relays with no load first: each one's LED, its click and a
+  multimeter across its contacts. If a relay's LED or click comes on at
+  power-up, remove power at once; don't use the screen to turn it off.
+- Mains wiring only after you've confirmed the relays' contact rating, and
+  only installed by a **qualified electrician**, with the power off. The
+  base board's schematic ("86 Panel Bottom Board" on the Waveshare wiki)
+  shows HLS8L-family relays but not the variant, so the rating is
+  unconfirmed.
+- Before working on anything wired to the relays, switch off its circuit
+  breaker. An open relay doesn't isolate the wiring: its contact isn't an
+  isolator, it may switch only one pole, and the panel's own supply and the
+  load circuit stay live. Turning a relay or restore off in software never
+  makes the wiring safe to touch.
+
+How Muse treats the relays:
+
+- Both start open (off). The firmware sets each relay pin to its off level
+  before making it an output, early in the app's start-up, after the ROM
+  and the bootloader. Until then only the base board's own circuit holds the
+  relays, which hasn't been checked on hardware.
+- Relay 1 is GPIO32 and relay 2 is GPIO46. Waveshare doesn't say which level
+  closes a relay. The firmware assumes high
+  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, under **Muse** in `menuconfig`).
+  Check it with no load: if a relay's LED lights at boot, remove power, then
+  set the option to 0 and rebuild. With the wrong level every control is
+  inverted.
+- Switch them in Settings > Relays. A tap opens a relay; closing one takes a
+  second tap on its switch within 4 s. A relay closes at most once every
+  half second and opens at once, and every change is logged
+  (`muse_relays: relay 1: close from settings`, then `board: relay 1
+  closed`). For loads that mustn't run together,
+  `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one relay while the other
+  is closed or within 200 ms of it opening.
+- **Restore after power loss**, on the same page, is off by default. On, the
+  relays go back to how they were 10 s after the power comes back, unless
+  you switch one, turn restore off or tap Cancel first: a banner over every
+  screen counts down the relays about to turn on. They stay open after a
+  crash, a watchdog reset, a brownout or a restart. A RESET press or a
+  reflash counts as power returning (the P4 can't tell them apart, and the
+  serial port's auto-reset drives RESET when flashing or opening the
+  monitor): with restore on, the relays close again. Turn restore off
+  before flashing or pressing RESET.
+- A restart, an update or a crash opens both relays and leaves them open: a
+  load turns off mid-operation. If the UI hangs for 10 s, a watchdog
+  restarts the panel, which opens them too.
+- Muse can't switch them: no command over Link touches the relays, only a
+  person at the panel.
+
+### The C6 co-processor
+
+The C6 ships with old ESP-Hosted co-processor firmware (2.0.17 or before; on
+the 86 panel it didn't answer the version request). Muse runs the 2.13 host
+and works with it, but logs `Version mismatch`, stalls about 5 s each time
+Bluetooth starts, and gets a slower, lossier link.
+[`tools/muse/c6_update`](../tools/muse/c6_update/README.md) updates the C6 to
+2.13.0 over SDIO from the P4, with no soldering and NVS untouched; flash
+Muse again afterwards. The host and the C6 have to stay on the same
+ESP-Hosted major.minor (a 3.x host gets no replies from a 2.x C6), so
+`espressif/esp_hosted` stays at `~2.13.0` in `components/muse`, `main` and
+the updater until the C6 is updated to match.
+
 ## Build
 
 From the `esp32` directory, load `sdkconfig.defaults` first and then the
@@ -622,6 +743,8 @@ board's overlays, in order:
 | Freenove FNK0104B | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-fnk0104b`](sdkconfig.muse-fnk0104b) | `tools/muse/board.sh build fnk0104b` |
 | VN ESP32-S3 1.83-inch NV3023 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-vn-s3-183`](sdkconfig.muse-vn-s3-183) | `tools/muse/board.sh build vn183` |
 | FoloToy AI Passport | `esp32c3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-ai-passport`](sdkconfig.muse-ai-passport) | `tools/muse/board.sh build ai-passport` |
+| Waveshare P4 4B (experimental) | `esp32p4` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-p4-4b`](sdkconfig.muse-waveshare-p4-4b) | `tools/muse/board.sh build p4-4b` |
+| Waveshare P4 86 panel | `esp32p4` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-p4-86`](sdkconfig.muse-waveshare-p4-86) | `tools/muse/board.sh build p4-86` |
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory. For the boards with the full UI, run `idf.py`
@@ -635,7 +758,9 @@ idf.py -B build-muse-aipi -DIDF_TARGET=esp32s3 \
 
 To flash, add `-p PORT flash` with the same arguments. Boards with the full UI need 16 MB
 of flash or more, except the StickS3, StickC Plus2, Cardputer ADV and AI Passport, whose overlays switch
-to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
+to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv). The two
+Waveshare P4 panels use [`partitions_muse_p4.csv`](../partitions_muse_p4.csv): 12 MB app
+slots, with NVS where the others have it (see [the P4 panels](#waveshare-esp32-p4-panels)).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
 
