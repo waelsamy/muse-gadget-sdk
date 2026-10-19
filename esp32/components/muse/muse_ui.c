@@ -23,6 +23,9 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#if CONFIG_ESP_TASK_WDT_INIT
+#include "esp_task_wdt.h"
+#endif
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -478,7 +481,16 @@ static void build_button_icons(lv_obj_t *face)
     set_mic_color(COLOR_DIM);
     if (muse_board->touch_talk) {
         lv_obj_add_flag(s_mic_icon, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(s_mic_icon, 12);
+        if (s_w >= 600) {
+            /* A big panel's 26 px icon is a small target: about 86 px wide on
+             * 720 px. And a finger that drifts mustn't scroll the screen, which
+             * would lose the press and end the turn. */
+            lv_obj_set_ext_click_area(s_mic_icon, s_w / 24);
+            lv_obj_remove_flag(s_mic_icon,
+                               LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_GESTURE_BUBBLE);
+        } else {
+            lv_obj_set_ext_click_area(s_mic_icon, 12);
+        }
         for (uint32_t i = 0; i < lv_obj_get_child_count(s_mic_icon); i++) {
             lv_obj_remove_flag(lv_obj_get_child(s_mic_icon, i), LV_OBJ_FLAG_CLICKABLE);
         }
@@ -1592,7 +1604,18 @@ static void send_snapshot(void)
     int n = snprintf(hdr, sizeof(hdr), "\nSNAP BEGIN %d %d %d\n", (int)buf->header.w, (int)buf->header.h, RAW);
     muse_console_write(hdr, n);
     static unsigned char b64[4 * RAW / 3 + 4];
+#if CONFIG_ESP_TASK_WDT_INIT
+    /* 720x720 takes about two minutes over a UART: feed the task watchdog each
+     * row if it watches this task. Feeding it otherwise would log an error
+     * for every row, in the middle of the snapshot. */
+    bool watched = esp_task_wdt_status(NULL) == ESP_OK;
+#endif
     for (uint32_t y = 0; y < buf->header.h; y++) {
+#if CONFIG_ESP_TASK_WDT_INIT
+        if (watched) {
+            esp_task_wdt_reset();
+        }
+#endif
         const unsigned char *p = buf->data + y * buf->header.stride;
         size_t left = buf->header.w * 2;
         while (left) {

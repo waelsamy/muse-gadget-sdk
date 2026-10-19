@@ -15,7 +15,8 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: ESP32-P4NRW32 (P4, 32 MB octal
 # PSRAM, 32 MB flash), 4 inch 720x720 touch LCD, CH343P console UART.
 # Load last, after sdkconfig.muse. Wi-Fi 6 and BLE come from the ESP32-C6
-# module over SDIO through ESP-Hosted.
+# module over SDIO through ESP-Hosted. Everything after the board line is
+# the same in devices/sdkconfig.muse-waveshare-p4-86 (tests/test_p4_panels.py).
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_MUSE_BOARD_WAVESHARE_P4_4B=y
 

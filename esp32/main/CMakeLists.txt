@@ -105,7 +105,7 @@ endif()
 
 # The Waveshare ESP32-P4 panels' Bluetooth controller is their C6's, which
 # ble_server.c starts over ESP-Hosted (idf_component.yml).
-if(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B)
+if(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B OR CONFIG_MUSE_BOARD_WAVESHARE_P4_86)
     list(APPEND GADGET_REQUIRES esp_hosted)
 endif()
 

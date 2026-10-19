@@ -1,0 +1,89 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Waveshare ESP32-P4-86-Panel-ETH-2RO: the 4B's ESP32-P4NRW32 board (32 MB
+# octal PSRAM, 32 MB flash, 4 inch 720x720 touch LCD, CH343P console UART)
+# on an 86 wall-box base with two relays, RS485, Ethernet and a DC input
+# (6-30 V per Waveshare; its input TVS is rated 26 V, so bench at 12-24 V).
+# Load last, after sdkconfig.muse. Its relays' and watchdog's lines come
+# first; everything after them is the same as in
+# devices/sdkconfig.muse-waveshare-p4-4b (tests/test_p4_panels.py).
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y
+# Unconfirmed: check with no load connected before wiring anything to the
+# relays. If a relay's LED or click comes on at power-up, remove power at once;
+# don't use the screen to turn it off.
+CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1
+# A task watchdog on the LVGL task only (board_waveshare_p4_4b.c feeds it):
+# a UI hung for 10 s panics and restarts, which opens the relays and skips a
+# restore. The idle tasks aren't watched, so PSRAM cache stalls can't trip
+# it (sdkconfig.defaults).
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
+# 12 MB app slots, NVS where partitions_muse.csv has it. A board coming from
+# factory firmware or another table needs a full erase before its first flash.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_p4.csv"
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# ESP32-P4NRW32 (no X suffix) is silicon v1.x; IDF 6.0 builds for v3.1+ by
+# default and the two images are mutually exclusive. A board with a P4NRW32X
+# needs this line removed.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+# The P4's hex PSRAM speed (v1.x caps it at 200 MHz), not the S3 quad default
+# from sdkconfig.defaults.
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+# The vendor example's cache sizing for the P4.
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# The BSP covers two panels and defaults to the 800x800 3.4 inch one.
+CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
+# Two frame buffers, which LVGL draws into in place (board_waveshare_p4_4b.c);
+# a third would sit unused, 1 MB of PSRAM.
+CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2
+
+# Radio from the ESP32-C6 module over SDIO through ESP-Hosted 2.x, to match
+# the C6's firmware. The base board wires the C6 like Espressif's P4 Function
+# EV Board (SDIO on GPIO14-19, reset on GPIO54). No local controller: NimBLE
+# runs as host only, peripheral only.
+CONFIG_ESP_HOSTED_ENABLED=y
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
+CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE=y
+# Its SDIO buffers (~48 KB) don't fit in internal DMA RAM this early in boot;
+# the P4's DMA reaches PSRAM.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_DISABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_TRANSPORT_UART=n
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+
+CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Static buffers in PSRAM: lwIP's and BT's, and those marked EXT_RAM_BSS_ATTR
+# (Muse's chat turn, the tunnel batch). The chip always has PSRAM.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y

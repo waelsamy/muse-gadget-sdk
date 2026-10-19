@@ -29,14 +29,18 @@ PANELS = {
     # board.sh name: (overlay profile, MUSE_BOARD_ID, Kconfig board symbol, driver .name)
     "p4-4b": ("waveshare-p4-4b", "waveshare_p4_4b", "MUSE_BOARD_WAVESHARE_P4_4B",
               "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B"),
+    "p4-86": ("waveshare-p4-86", "waveshare_p4_86", "MUSE_BOARD_WAVESHARE_P4_86",
+              "Waveshare ESP32-P4-86-Panel-ETH-2RO"),
 }
 P4_IDS = [ids[1] for ids in PANELS.values()]
 # What a P4 panel's overlay may set: the board, its chip, flash and PSRAM, its
-# panel, the C6's ESP-Hosted and Bluetooth, and LVGL's draw units. Everything
-# else comes from the shared overlays loaded before it.
+# panel, the C6's ESP-Hosted and Bluetooth, LVGL's draw units, and the 86
+# panel's relay level and watchdog. Everything else comes from the shared
+# overlays loaded before it.
 BOARD_OVERLAY_KEY = re.compile(
     r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*|PARTITION_TABLE_CUSTOM_FILENAME"
-    r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT)")
+    r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT"
+    r"|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+)")
 # Lines that had no effect in the build the 86 panel was verified with.
 DEAD = ("CONFIG_ESP_HOSTED=", "CONFIG_BT_NIMBLE_42_FEATURE_SUPPORT", "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM",
         "CONFIG_SPIRAM_IGNORE_NOTFOUND")
@@ -117,6 +121,16 @@ class P4KconfigTest(unittest.TestCase):
                 self.assertIn("depends on IDF_TARGET_ESP32P4", kconfig_block(self.kconfig, symbol))
                 self.assertIn(f'default "{ident}" if {symbol}', board_id)
 
+    def test_only_the_86_has_relays(self) -> None:
+        self.assertEqual(re.findall(r"default y if (.*)", kconfig_block(self.kconfig, "MUSE_RELAYS")),
+                         ["MUSE_BOARD_WAVESHARE_P4_86"])
+        level = kconfig_block(self.kconfig, "MUSE_P4_86_RELAY_ACTIVE_LEVEL")
+        self.assertIn("depends on MUSE_BOARD_WAVESHARE_P4_86", level)
+        self.assertIn("range 0 1", level)
+        self.assertIn("default 1", level)
+        self.assertIn("Unconfirmed", level)
+        self.assertIn("default n", kconfig_block(self.kconfig, "MUSE_RELAYS_INTERLOCK"))
+
     def test_console_is_the_ch343p_uart(self) -> None:
         console = kconfig_block(self.kconfig, "MUSE_CONSOLE_UART")
         defaults = re.findall(r"default y if (.*)", console)
@@ -142,6 +156,22 @@ class P4OverlayTest(unittest.TestCase):
                             "CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE", "CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM",
                             "CONFIG_BT_CONTROLLER_DISABLED", "CONFIG_BT_NIMBLE_ENABLED"):
                     self.assertEqual(values[key], "y", key)
+
+    def test_the_86_overlay_is_the_4bs_plus_relays_and_watchdog(self) -> None:
+        four, eighty_six = overlay("waveshare-p4-4b"), overlay("waveshare-p4-86")
+        del four["CONFIG_MUSE_BOARD_WAVESHARE_P4_4B"]
+        own = {key: eighty_six.pop(key) for key in list(eighty_six) if key not in four}
+        self.assertEqual(eighty_six, four)
+        self.assertEqual(own, {
+            "CONFIG_MUSE_BOARD_WAVESHARE_P4_86": "y",
+            "CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL": "1",
+            "CONFIG_ESP_TASK_WDT_EN": "y",
+            "CONFIG_ESP_TASK_WDT_INIT": "y",
+            "CONFIG_ESP_TASK_WDT_PANIC": "y",
+            "CONFIG_ESP_TASK_WDT_TIMEOUT_S": "10",
+            "CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0": "n",
+            "CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1": "n",
+        })
 
     def test_overlays_are_the_boards_alone(self) -> None:
         for profile, *_ in PANELS.values():

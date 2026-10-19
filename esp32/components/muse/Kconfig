@@ -120,6 +120,9 @@ menu "Muse"
         config MUSE_BOARD_WAVESHARE_P4_4B
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720 touch LCD)"
             depends on IDF_TARGET_ESP32P4
+        config MUSE_BOARD_WAVESHARE_P4_86
+            bool "Waveshare ESP32-P4-86-Panel-ETH-2RO (720x720 touch LCD, two relays)"
+            depends on IDF_TARGET_ESP32P4
     endchoice
 
     config MUSE_ENABLED
@@ -155,6 +158,7 @@ menu "Muse"
         default "vn_s3_183" if MUSE_BOARD_VN_S3_183
         default "ai_passport" if MUSE_BOARD_AI_PASSPORT
         default "waveshare_p4_4b" if MUSE_BOARD_WAVESHARE_P4_4B
+        default "waveshare_p4_86" if MUSE_BOARD_WAVESHARE_P4_86
         default "none"
 
     config MUSE_STICKY_SD
@@ -174,7 +178,7 @@ menu "Muse"
     # chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WAVESHARE_P4_4B || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WAVESHARE_P4_4B || MUSE_BOARD_WAVESHARE_P4_86 || !SOC_USB_SERIAL_JTAG_SUPPORTED
 
     # A board overlay can raise this for a quiet speaker.
     config MUSE_DEFAULT_VOLUME
@@ -207,10 +211,26 @@ menu "Muse"
             memory and preview decoding shares CPU time with voice and Link.
             Leave disabled to build without camera support.
 
-    # Selected by a board with relays: Settings > Relays and restore after
-    # power loss (muse_relays.c), through muse_board_t's relay_* functions.
+    # On for a board with relays: Settings > Relays and restore after power
+    # loss (muse_relays.c), through muse_board_t's relay_* functions.
     config MUSE_RELAYS
         bool
+        default y if MUSE_BOARD_WAVESHARE_P4_86
+
+    config MUSE_P4_86_RELAY_ACTIVE_LEVEL
+        int "86 panel: GPIO level that closes a relay"
+        depends on MUSE_BOARD_WAVESHARE_P4_86
+        range 0 1
+        default 1
+        help
+            The level on GPIO32 and GPIO46 that energises relay 1 and relay
+            2. Unconfirmed: Waveshare doesn't say, and the base board's
+            schematic hasn't been checked for the driver. 1 is a guess to
+            check with no load connected (the relay's LED and click). Both
+            relays are driven to the other level before their pins become
+            outputs, so they start open. If a relay's LED or click comes on
+            at power-up, the level is wrong and every control is inverted:
+            remove power at once, don't use the screen to turn it off.
 
     config MUSE_RELAYS_INTERLOCK
         bool "Never close two relays at once"

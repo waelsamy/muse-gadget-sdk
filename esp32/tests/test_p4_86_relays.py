@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The relays: Muse's restore after power loss and its Relays page, compiled
-against fakes, and the rules that keep a relay from closing on its own."""
+"""The relays: the 86 panel's driver, Muse's restore after power loss and its
+Relays page, compiled against fakes, and the rules that keep a relay from
+closing on its own."""
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,125 @@ typedef int esp_err_t;
 static void fake_log(const char *tag, const char *fmt, ...) { (void)tag; (void)fmt; }
 #define ESP_LOGI fake_log
 #define ESP_LOGW fake_log
+'''
+
+DRIVER_FAKES = COMMON + r'''
+#define CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL ACTIVE
+#define ESP_RETURN_ON_ERROR(x, tag, msg) do { esp_err_t e_ = (x); (void)(tag); if (e_ != ESP_OK) return e_; } while (0)
+typedef int gpio_num_t;
+#define GPIO_NUM_32 32
+#define GPIO_NUM_46 46
+typedef enum { GPIO_MODE_DISABLE, GPIO_MODE_INPUT, GPIO_MODE_OUTPUT } gpio_mode_t;
+typedef struct {
+    uint64_t pin_bit_mask;
+    gpio_mode_t mode;
+    int pull_up_en, pull_down_en, intr_type;
+} gpio_config_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+static int s_critical;
+#define portENTER_CRITICAL(m) ((void)(m), assert(!s_critical), s_critical = 1)
+#define portEXIT_CRITICAL(m) ((void)(m), assert(s_critical), s_critical = 0)
+static const char *TAG = "board";
+typedef struct { int chan_id, voltage_mv; } esp_ldo_channel_config_t;
+typedef struct ldo *esp_ldo_channel_handle_t;
+static bool ldo_on;
+static esp_err_t esp_ldo_acquire_channel(const esp_ldo_channel_config_t *c, esp_ldo_channel_handle_t *h) {
+    assert(c->chan_id == 4 && c->voltage_mv == 3300);
+    ldo_on = true;
+    *h = (esp_ldo_channel_handle_t)&ldo_on;
+    return ESP_OK;
+}
+static int level[64], set_count[64], closes[64];
+static bool output[64];
+static int64_t now_us;
+static int64_t esp_timer_get_time(void) { return now_us; }
+static esp_err_t gpio_set_level(gpio_num_t pin, uint32_t l) {
+    level[pin] = (int)l;
+    set_count[pin]++;
+    if (output[pin] && (int)l == ACTIVE) closes[pin]++;
+    return ESP_OK;
+}
+static esp_err_t gpio_config(const gpio_config_t *c) {
+    for (int pin = 0; pin < 64; pin++) {
+        if (!(c->pin_bit_mask & (1ULL << pin))) continue;
+        assert(c->mode == GPIO_MODE_OUTPUT);
+        assert(!c->pull_up_en && !c->pull_down_en);
+        assert(set_count[pin] == 1 && level[pin] == !ACTIVE);   /* open before it drives */
+        assert(ldo_on);   /* GPIO46's pad is powered before it's set */
+        output[pin] = true;
+    }
+    return ESP_OK;
+}
+static bool sleep_held[64];
+static esp_err_t gpio_sleep_sel_dis(gpio_num_t pin) { assert(output[pin]); sleep_held[pin] = true; return ESP_OK; }
+'''
+
+DRIVER_TESTS = r'''
+static void boot_open(void) {
+    assert(relays_init() == ESP_OK);
+    for (int i = 0; i < RELAYS; i++) {
+        int pin = RELAY_GPIO[i];
+        assert(output[pin] && level[pin] == !ACTIVE && closes[pin] == 0 && sleep_held[pin]);
+        assert(!relay_get(i));
+    }
+    assert(RELAY_GPIO[0] == 32 && RELAY_GPIO[1] == 46);
+}
+/* A relay closes at most once every 500 ms after its last change; it opens at once. */
+static void rate_limit(void) {
+    assert(relays_init() == ESP_OK);
+    now_us = 1000000;
+    assert(relay_set(0, true) == ESP_OK && level[32] == ACTIVE && relay_get(0));
+    now_us += 100000;
+    assert(relay_set(0, false) == ESP_OK && level[32] == !ACTIVE && !relay_get(0));   /* a mis-tap undone */
+    now_us += 100000;
+    assert(relay_set(0, true) == ESP_ERR_INVALID_STATE && level[32] == !ACTIVE && !relay_get(0));
+    now_us += 399999;
+    assert(relay_set(0, true) == ESP_ERR_INVALID_STATE);
+    now_us += 1;
+    assert(relay_set(0, true) == ESP_OK && level[32] == ACTIVE);
+    assert(relay_set(0, false) == ESP_OK && !relay_get(0));
+    int sets = set_count[32];
+    assert(relay_set(0, false) == ESP_OK && set_count[32] == sets);   /* unchanged: no write */
+    assert(closes[32] == 2);
+    assert(!s_critical);
+}
+static void bad_channels(void) {
+    assert(relays_init() == ESP_OK);
+    assert(relay_set(-1, true) == ESP_ERR_INVALID_ARG && relay_set(2, true) == ESP_ERR_INVALID_ARG);
+    assert(!relay_get(-1) && !relay_get(2));
+    assert(closes[32] == 0 && closes[46] == 0);
+}
+/* CONFIG_MUSE_RELAYS_INTERLOCK: one relay closes only while the other is open, and 200 ms after it opened. */
+static void interlock(void) {
+    assert(relays_init() == ESP_OK);
+    now_us = 1000000;
+    assert(relay_set(0, true) == ESP_OK);
+#if CONFIG_MUSE_RELAYS_INTERLOCK
+    assert(relay_set(1, true) == ESP_ERR_NOT_ALLOWED && !relay_get(1) && closes[46] == 0);
+    assert(relay_set(1, false) == ESP_OK);   /* opening is never refused */
+    now_us += 600000;
+    assert(relay_set(0, false) == ESP_OK);
+    now_us += 199999;
+    assert(relay_set(1, true) == ESP_ERR_NOT_ALLOWED && closes[46] == 0);
+    now_us += 1;
+    assert(relay_set(1, true) == ESP_OK && relay_get(1));
+#else
+    assert(relay_set(1, true) == ESP_OK && relay_get(0) && relay_get(1));
+#endif
+    assert(!s_critical);
+}
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    switch (atoi(argv[1])) {
+    case 0: boot_open(); break;
+    case 1: rate_limit(); break;
+    case 2: bad_channels(); break;
+    case 3: interlock(); break;
+    default: return 2;
+    }
+    return 0;
+}
 '''
 
 RESTORE_FAKES = COMMON + r'''
@@ -413,6 +533,13 @@ int main(int argc, char **argv) {
 '''
 
 
+def relay_block(board):
+    """The 86 panel's relay functions from the board driver."""
+    start = board.index("#define RELAY_ON")
+    end = board.index("#endif", board.index("static bool relay_get(int ch)"))
+    return board[start:end]
+
+
 def without_includes(source):
     return re.sub(r"^#(?:include|pragma once).*$", "", source, flags=re.M)
 
@@ -441,11 +568,101 @@ def build(tmp, name, source, *defines):
     return binary
 
 
+def preprocess(path, *defines):
+    """PATH as the compiler sees it with DEFINES (NAME or NAME=VALUE), its
+    #includes left out; raises CalledProcessError on an #error."""
+    source = re.sub(r"^\s*#\s*include\s+\S+", "", path.read_text(), flags=re.M)
+    return subprocess.run([*compiler(), "-E", "-P", "-x", "c", *(f"-D{d}" for d in defines), "-"],
+                          input=source, check=True, capture_output=True, text=True).stdout
+
+
 def code(path):
     """A C file without its comments and string literals."""
     text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
     text = re.sub(r"//[^\n]*", "", text)
     return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+
+
+class P4_86Driver(unittest.TestCase):
+    DRIVER = MUSE / "boards/board_waveshare_p4_4b.c"
+    P4_86 = ("CONFIG_MUSE_BOARD_WAVESHARE_P4_86=1", "CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1",
+             "CONFIG_ESP_TASK_WDT_INIT=1", "CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        driver = DRIVER_FAKES + relay_block(cls.DRIVER.read_text()) + DRIVER_TESTS
+        cls.drivers = {level: build(cls.tmp.name, f"relays_{level}", driver, f"-DACTIVE={level}")
+                       for level in (0, 1)}
+        cls.interlocked = build(cls.tmp.name, "relays_interlocked", driver, "-DACTIVE=1",
+                                "-DCONFIG_MUSE_RELAYS_INTERLOCK=1")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_driver(self, case):
+        for level, binary in self.drivers.items():
+            with self.subTest(active_level=level):
+                subprocess.run([str(binary), str(case)], check=True)
+
+    def test_relays_are_open_before_their_pins_drive(self):
+        self.run_driver(0)
+
+    def test_each_relay_closes_at_most_every_500_ms_and_opens_at_once(self):
+        self.run_driver(1)
+
+    def test_bad_channels_are_refused(self):
+        self.run_driver(2)
+
+    def test_interlock_keeps_one_relay_open_with_a_dead_time(self):
+        for binary in (self.drivers[1], self.interlocked):
+            with self.subTest(binary=binary.name):
+                subprocess.run([str(binary), "3"], check=True)
+
+    def test_relays_open_before_app_main_and_init_checks_they_did(self):
+        p4_86 = preprocess(self.DRIVER, *self.P4_86)
+        self.assertRegex(p4_86, r"__attribute__\(\(constructor\)\) static void relays_early\(void\)\s*\{"
+                                r"\s*s_relays_err = relays_init\(\);\s*\}")
+        init = re.search(r"static esp_err_t init\(void\)\s*\{(.*?)\n\}", p4_86, flags=re.S).group(1)
+        self.assertRegex(init, r"^\s*ESP_RETURN_ON_ERROR\(s_relays_err, ")
+
+    def test_the_86_has_no_power_off_and_talks_on_the_screen(self):
+        p4_86 = preprocess(self.DRIVER, *self.P4_86)
+        board = re.search(r"static const muse_board_t s_board = \{(.*?)\n\};", p4_86, flags=re.S).group(1)
+        self.assertIn('.name = "Waveshare ESP32-P4-86-Panel-ETH-2RO"', board)
+        self.assertIn(".touch_talk = true", board)
+        self.assertIn('.talk_button = "screen microphone"', board)
+        self.assertIn(".talk_hint = { LV_ALIGN_BOTTOM_RIGHT, -24, -24 }", board)
+        self.assertIn(".relay_count = 2,", board)
+        self.assertNotIn(".power_off", board)
+        self.assertNotIn("esp_deep_sleep_start", p4_86)   # it would let go of the relays
+        p4_4b = preprocess(self.DRIVER, "CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2")
+        self.assertNotIn("relay", p4_4b.lower())
+
+    def test_the_lvgl_task_is_watched(self):
+        p4_86 = preprocess(self.DRIVER, *self.P4_86)
+        start = re.search(r"static lv_display_t \*display_start\(lv_indev_t \*\*touch\)\s*\{(.*?)\n\}",
+                          p4_86, flags=re.S).group(1)
+        self.assertIn("lv_timer_create(feed_watchdog, 1000, NULL);", start)
+        # A build directory without the watchdog stops with an #error.
+        with self.assertRaises(subprocess.CalledProcessError) as stopped:
+            preprocess(self.DRIVER, *(d for d in self.P4_86 if "TASK_WDT" not in d))
+        self.assertIn("needs its task watchdog", stopped.exception.stderr)
+
+    def test_a_drifting_finger_keeps_the_screens_microphone(self):
+        # On a screen 600 px wide or more, such as the 86 panel's 720, the
+        # microphone's target grows to about 86 px, and a finger drifting off
+        # it mustn't scroll the screen, which would lose the press and end the
+        # turn. Smaller touch-talk screens keep the 12 px margin.
+        ui = code(MUSE / "muse_ui.c")
+        talk = re.search(r"if \(muse_board->touch_talk\) \{(.*?)\n    \}\n", ui, flags=re.S).group(1)
+        big, small = re.search(r"if \(s_w >= 600\) \{(.*?)\} else \{(.*?)\}", talk, flags=re.S).groups()
+        self.assertIn("lv_obj_set_ext_click_area(s_mic_icon, s_w / 24);", big)
+        flags = re.search(r"lv_obj_remove_flag\(s_mic_icon,\s*(.*?)\);", big, flags=re.S).group(1)
+        self.assertEqual(set(re.split(r"\s*\|\s*", flags.strip())),
+                         {"LV_OBJ_FLAG_SCROLLABLE", "LV_OBJ_FLAG_SCROLL_CHAIN", "LV_OBJ_FLAG_GESTURE_BUBBLE"})
+        self.assertIn("lv_obj_set_ext_click_area(s_mic_icon, 12);", small)
 
 
 class RelayRestore(unittest.TestCase):

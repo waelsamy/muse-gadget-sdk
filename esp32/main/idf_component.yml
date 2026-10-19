@@ -22,6 +22,6 @@ dependencies:
   espressif/esp_hosted:
     version: "~2.13.0"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} == \"waveshare_p4_4b\""
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_p4_4b\", \"waveshare_p4_86\"]"
   idf:
     version: ">=5.1"
