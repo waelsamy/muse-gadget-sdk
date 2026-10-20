@@ -43,6 +43,9 @@
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_pixel.h"
+#if CONFIG_MUSE_VECTOR_AVATAR
+#include "muse_vector.h"
+#endif
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
@@ -223,6 +226,7 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
 #define DIRTY_RECTS_MAX 8       /* with the meter and labels, well inside LVGL's 32 areas */
 #define DIRTY_MERGE_PX 2048     /* pixels that cost about one walk of the widget tree */
 
+#if !CONFIG_MUSE_VECTOR_AVATAR
 static lv_image_dsc_t s_muse_src;
 static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
@@ -398,6 +402,7 @@ static void invalidate_muse(void)
         lv_obj_invalidate_area(s_canvas, &a);
     }
 }
+#endif   /* !CONFIG_MUSE_VECTOR_AVATAR */
 
 static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color);
 
@@ -628,6 +633,12 @@ static void build_speaker(lv_obj_t *face, int x, int y)
 
 static void set_canvas_px(int px)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    if (lv_obj_get_width(s_canvas) == px) {
+        return;
+    }
+    lv_obj_set_size(s_canvas, px, px);   /* the next update re-poses to fit */
+#else
     if ((int)s_muse_src.header.w == px) {
         return;
     }
@@ -636,6 +647,7 @@ static void set_canvas_px(int px)
     s_muse_src.header.stride = px * sizeof(uint16_t);
     muse_pixel_set_size(px);
     lv_image_set_src(s_canvas, &s_muse_src);   /* picks up the new size */
+#endif
 }
 
 static void move_muse_t(void *obj, int32_t t)
@@ -649,7 +661,11 @@ static void move_muse_t(void *obj, int32_t t)
 /* Eases Muse to `px` centred at `y`, from wherever it is now. */
 static void move_muse(int px, int y)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    s_from_px = lv_obj_get_width(s_canvas);
+#else
     s_from_px = s_muse_src.header.w;
+#endif
     s_from_y = s_muse_y;
     s_to_px = px;
     s_to_y = y;
@@ -938,9 +954,17 @@ static void build_screen(void)
     s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
 
     /* The character. */
+#if CONFIG_MUSE_VECTOR_AVATAR
+    s_canvas = lv_obj_create(face);
+    lv_obj_remove_style_all(s_canvas);
+    lv_obj_set_scrollable(s_canvas, false);
+    lv_obj_set_size(s_canvas, s_canvas_px, s_canvas_px);
+    muse_vector_build(s_canvas);
+#else
     muse_image_init();
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
+#endif
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
     s_muse_y = s_big_y;
     lv_obj_set_clickable(s_canvas, true);
@@ -1481,7 +1505,11 @@ static void update_power(float now)
 
 static void update_status(muse_mode_t mode, float now)
 {
+#if CONFIG_MUSE_VECTOR_AVATAR
+    uint32_t accent = muse_vector_accent(mode);
+#else
     uint32_t accent = muse_pixel_accent(mode);
+#endif
     const char *name = mode == MUSE_MODE_IDLE ? s_idle_name : MODE_NAMES[mode];
 
     if (name != s_shown_name) {
@@ -1704,8 +1732,12 @@ static void frame_tick(lv_timer_t *timer)
         .happy = muse_state_happiness(),
     };
     if (!muse_board->epaper || mode != s_last_epaper_pose) {
+#if CONFIG_MUSE_VECTOR_AVATAR
+        muse_vector_update(s_canvas, &pose, lv_obj_get_width(s_canvas));
+#else
         muse_pixel_render(&pose);
         invalidate_muse();
+#endif
         s_last_epaper_pose = mode;
     }
 

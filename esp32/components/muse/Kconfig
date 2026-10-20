@@ -259,6 +259,19 @@ menu "Muse"
             Without it those characters show as boxes. Hangul isn't
             included.
 
+    config MUSE_VECTOR_AVATAR
+        bool "Smooth LVGL-native character instead of the pixel avatar"
+        depends on MUSE_ENABLED
+        default n
+        help
+            Draws Muse from anti-aliased LVGL circles, arcs and rounded
+            rectangles at the display's own resolution (avatar/muse_vector.c)
+            instead of scaling up the 64-cell pixel avatar. Same poses, same
+            palette, finer curves. Costs extra CPU per frame (a few dozen
+            widgets to pose and redraw), so it suits boards with PSRAM and
+            CPU to spare: the P4 panels' overlays turn it on. The desktop
+            simulator always uses it.
+
     config MUSE_JC3248W535_MIC_GPIO
         int "JC3248W535: GPIO for an external I2S mic's data (SD) line"
         depends on MUSE_BOARD_GUITION_JC3248W535

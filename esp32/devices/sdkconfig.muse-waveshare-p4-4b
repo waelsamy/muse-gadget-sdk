@@ -49,6 +49,8 @@ CONFIG_BSP_LCD_TYPE_720_720_4_INCH=y
 # Two frame buffers, which LVGL draws into in place (board_waveshare_p4_4b.c);
 # a third would sit unused, 1 MB of PSRAM.
 CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2
+# Muse drawn with LVGL's anti-aliased shapes at the panel's own resolution.
+CONFIG_MUSE_VECTOR_AVATAR=y
 
 # Radio from the ESP32-C6 module over SDIO through ESP-Hosted 2.x, to match
 # the C6's firmware. The base board wires the C6 like Espressif's P4 Function

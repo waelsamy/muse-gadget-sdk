@@ -65,6 +65,9 @@ if(CONFIG_MUSE_ENABLED)
     else()
         list(APPEND srcs "../../avatar/muse_pixel.c")
     endif()
+    if(CONFIG_MUSE_VECTOR_AVATAR)
+        list(APPEND srcs "../../avatar/muse_vector.c")   # draws Muse in place of muse_pixel.c's frames
+    endif()
     if(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C OR CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
         # One driver: the 1.75 differs only in pins (its BSP's) and its PWR key.
         list(APPEND srcs "boards/board_waveshare_s3_175c.c" "boards/muse_lcd_bands.c")
