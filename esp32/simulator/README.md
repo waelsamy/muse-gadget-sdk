@@ -88,8 +88,11 @@ boards remain distinct. It also checks each board's layout: a 256 px Muse on
 the Watcher, a 512 px one on the 4B, and where each sits, which moves with the
 captions. The scenarios in `tests/scenarios/home/` run on `p4-4b` only: each
 of the five home pages, a talk that shows the face, the return to the home
-pages after the turn and the swipes both ways; the return and the swipes
-must end on exactly the same pixels as the page they land on.
+pages after the turn and the swipes both ways. The return and the swipe that
+opens the pages must end on exactly the same pixels as `home.txt`, and the
+swipe on to the Dimmer as `dimmer.txt`. The swipe back lands on the animated
+face, so it's checked like the rest: the same pixels twice, and different
+from every other scenario.
 
 For a checked build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
