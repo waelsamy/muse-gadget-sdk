@@ -15,13 +15,14 @@
  */
 
 /*
- * Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: ESP32-P4NRW32 (P4 plus 32 MB octal
- * PSRAM and 32 MB flash), 4 inch 720x720 ST7703 IPS over 2-lane MIPI-DSI,
- * GT911 touch without an interrupt line (polled), ES8311 speaker plus
- * ES7210 triple mic, NS4150B amp enabled from GPIO53, BOOT button on
+ * Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: ESP32-P4NRW32 (P4 plus 32 MB
+ * 16-line hex PSRAM and 32 MB flash), 4 inch 720x720 ST7703 IPS over 2-lane
+ * MIPI-DSI, GT911 touch without an interrupt line (polled), ES8311 speaker
+ * plus an ES7210 with two mics (MIC1, MIC2) and the speaker's echo
+ * reference on MIC3, NS4150B amp enabled from GPIO53, BOOT button on
  * GPIO35, CH343P console UART on GPIO37/38. An ESP32-C6 module on SDIO
  * gives Wi-Fi 6 and BLE through ESP-Hosted. The panel has no battery, PMU
- * or status LED; it is always on mains power.
+ * or status LED; it runs from USB-C, or the 86 panel's DC terminal.
  *
  * Facts from the Waveshare wiki's GPIO table (pins, BOOT, UART, TP_INT
  * unconnected), the BSP waveshare/esp32_p4_wifi6_touch_lcd_4b 3.0.1

@@ -595,11 +595,11 @@ See [EchoEar setup](ostb-echoear-2st.md) for pins, builds and validation limits.
 The ESP32-P4-WIFI6-Touch-LCD-4B and the ESP32-P4-86-Panel-ETH-2RO share one
 design on different main boards, with the same pins and BSP: an ESP32-P4NRW32
 (32 MB of flash and of PSRAM) behind a 4" 720×720 IPS touch screen, an ES8311
-speaker codec and an ES7210 microphone array, with an ESP32-C6 on SDIO for
-Wi-Fi 6 and Bluetooth through ESP-Hosted. The 86 panel's main board sits on a
-base that fits a standard 86 mm wall box, with two relays, an RS485 port,
-Ethernet and a DC input. Both run the full UI with a 512 px Muse, from one
-driver
+speaker codec and an ES7210 that takes two microphones and the speaker's echo
+reference, with an ESP32-C6 on SDIO for Wi-Fi 6 and Bluetooth through
+ESP-Hosted. The 86 panel's main board sits on a base that fits a standard
+86 mm wall box, with two relays, an RS485 port, Ethernet and a DC input. Both
+run the full UI with a 512 px Muse, from one driver
 ([`board_waveshare_p4_4b.c`](../components/muse/boards/board_waveshare_p4_4b.c)).
 Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
 alone. This port has run on one 86 panel: relay pins driven open at boot,
@@ -638,9 +638,14 @@ expect. The 4B port hasn't been tried on a 4B.
   tools/muse/board.sh flash p4-86
   ```
 
-- **Chip revision.** The P4NRW32 on these panels is silicon v1.x, which the
-  overlays build for (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`); a board with a
-  P4NRW32X (v3) needs that line removed.
+- **Chip revision.** The overlays build for silicon v1.x
+  (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`), because the one 86 panel tried
+  reports v1.3. Waveshare's examples build for v3.x by default, and the two
+  builds don't run on each other's chips, so check a panel's revision before
+  its first flash, a 4B's especially:
+  `python -m esptool --chip esp32p4 -p PORT chip-id` prints it (and resets
+  the panel). On v3.x (an ESP32-P4NRW32X), remove that line from the
+  overlay.
 
 ### The 86 panel's relays
 

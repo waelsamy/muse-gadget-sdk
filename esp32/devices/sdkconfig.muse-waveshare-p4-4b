@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: ESP32-P4NRW32 (P4, 32 MB octal
+# Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: ESP32-P4NRW32 (P4, 32 MB 16-line hex
 # PSRAM, 32 MB flash), 4 inch 720x720 touch LCD, CH343P console UART.
 # Load last, after sdkconfig.muse. Wi-Fi 6 and BLE come from the ESP32-C6
 # module over SDIO through ESP-Hosted. Everything after the board line is
@@ -30,9 +30,11 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
-# ESP32-P4NRW32 (no X suffix) is silicon v1.x; IDF 6.0 builds for v3.1+ by
-# default and the two images are mutually exclusive. A board with a P4NRW32X
-# needs this line removed.
+# Silicon v1.x: the one 86 panel tried reports v1.3 (esptool chip-id).
+# Waveshare's examples build for v3.x by default, as IDF 6.0 does, and the
+# two images don't run on each other's chips: check a board's revision with
+# esptool before its first flash, and on v3.x (an ESP32-P4NRW32X) remove this
+# line.
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 # The P4's hex PSRAM speed (v1.x caps it at 200 MHz), not the S3 quad default
 # from sdkconfig.defaults.
