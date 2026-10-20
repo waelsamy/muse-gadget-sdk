@@ -30,6 +30,18 @@
  * it went with it, the key may have expired or been revoked), waiting twice as long each time up to
  * an hour, so an outage doesn't restart it every two minutes.
  *
+ * MicroLink notes what the control server made of each registration (microlink_t.muse_reg, a Muse
+ * patch). A way the server turns down, an auth key it refuses (bad, used, expired, revoked) or a node key
+ * it no longer takes, isn't tried again until a setting changes: a joined panel tries the other way if it
+ * has one, and otherwise the state says which key was refused (ts_next_way). A machine that waits for an
+ * admin's approval keeps its session. A session is only taken as joined once it's connected with a
+ * tailnet address and a registration that wasn't turned down.
+ *
+ * WireGuard's handshake timestamps never go back (a peer ignores one that isn't newer than the last it
+ * saw): they get a floor kept in NVS (ts/tfloor) ahead of every one sent, so after a restart where SNTP
+ * can't set the clock (UDP blocked) they still are. MicroLink's node key must be in NVS before a session
+ * registers: without it every start would be a new machine.
+ *
  * microlink_stop() waits a fixed 3 s, but its control task can sit 60 s in a receive, and
  * microlink_destroy() frees the context those tasks use. So a stop here asks the tasks to end, waits
  * until none is left (up to 90 s), and only then destroys the session. If they never end, its memory
@@ -59,7 +71,8 @@
 #include "sdkconfig.h"
 
 #include "microlink.h"
-#include "microlink_internal.h"   /* the stop request, and the home DERP region: there's no getter */
+#include "microlink_internal.h"   /* the stop request, the home DERP region and muse_reg: no getters */
+#include "wireguard-platform.h"   /* the handshake timestamps' floor (a Muse patch) */
 
 #include "muse_time.h"
 #include "ts_config.h"
@@ -81,8 +94,12 @@ static const char *TAG = "muse_ts";
 #define MEM_LOG_MS (10 * 60 * 1000)
 #define EXPIRY_CHECK_MS (60 * 60 * 1000)
 #define EXPIRY_WARN_S (14 * 24 * 3600)
-#define DISCO_HEARTBEAT_MS 30000     /* MicroLink's defaults (3 s, 23 s) are for a busy board */
-#define STUN_INTERVAL_MS 60000
+#define DISCO_HEARTBEAT_MS 5000      /* a direct path's ping: MicroLink trusts it 15 s from the last pong,
+                                      * so one lost pong doesn't drop it to DERP (its default: 3 s) */
+#define STUN_INTERVAL_MS 60000       /* MicroLink's default is 23 s */
+
+_Static_assert(2 * DISCO_HEARTBEAT_MS < ML_DISCO_TRUST_DURATION_MS,
+               "two direct-path pings must fit in MicroLink's trust window");
 
 /* Task notification bits */
 #define N_IP_UP (1u << 0)    /* a got address: a renewal or a roam may need a rebind */
@@ -130,6 +147,10 @@ static char s_host[TS_NAME_MAX];     /* they outlive it */
 static bool s_with_key;              /* this session sent the auth key */
 static bool s_key_turn;              /* a joined panel's next session sends it (new_key, switch_way) */
 static bool s_forget;                /* ts.forget: MicroLink's keys go once its tasks have ended */
+static bool s_refused_key;           /* the control server turned the auth key down, */
+static bool s_refused_node;          /* or the node key alone: until a setting changes (ts_next_way) */
+static bool s_unsaved;               /* MicroLink couldn't keep its node key in NVS */
+static uint32_t s_floor;             /* ts/tfloor as stored */
 static int64_t s_switch_ms = SWITCH_MIN_MS;
 static bool s_have_ip;
 static volatile bool s_ip_changed;
@@ -149,6 +170,15 @@ static void notify(uint32_t bits)
 {
     if (s_task) {
         xTaskNotify(s_task, bits, eSetBits);
+    }
+}
+
+/* A wipe the compiler keeps, even of a buffer about to go out of scope. */
+static void wipe(void *buf, size_t len)
+{
+    volatile unsigned char *p = buf;
+    while (len--) {
+        *p++ = 0;
     }
 }
 
@@ -212,6 +242,47 @@ static int store_erase_all(void *ctx)
     return store_set(NULL, NULL, 0, true);
 }
 
+/* ts/tfloor: 0 when there's none. */
+static uint32_t floor_get(void)
+{
+    nvs_handle_t h;
+    uint32_t v = 0;
+    if (nvs_open(TS_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u32(h, TS_KEY_TFLOOR, &v) != ESP_OK) {
+            v = 0;
+        }
+        nvs_close(h);
+    }
+    return v;
+}
+
+static bool floor_set(uint32_t v)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u32(h, TS_KEY_TFLOOR, v);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return err == ESP_OK;
+}
+
+/* MicroLink keeps its node key in NVS (microlink.c), or falls back to new keys each start, silently. */
+static bool node_key_saved(void)
+{
+    nvs_handle_t h;
+    size_t n = 0;
+    bool ok = nvs_open(TS_ML_NVS_NS, NVS_READONLY, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_get_blob(h, TS_ML_NODE_KEY, NULL, &n) == ESP_OK && n == 32;
+        nvs_close(h);
+    }
+    return ok;
+}
+
 static const ts_store_t s_store = {
     .get_str = store_get_str,
     .set_str = store_set_str,
@@ -225,10 +296,16 @@ static void load_settings(void)
     ts_settings_load(&s_store, CONFIG_MUSE_HOME_TS_AUTHKEY, CONFIG_MUSE_HOME_TS_HA, CONFIG_MUSE_HOME_TS_HOSTNAME,
                      &s_set);
     s_has_key = s_set.authkey[0] != '\0';
-    memset(s_set.authkey, 0, sizeof(s_set.authkey));
+    wipe(s_set.authkey, sizeof(s_set.authkey));
 }
 
 /* ---- status ---- */
+
+/* The way the next session would go (ts_next_way), as the settings and the server's answers stand. */
+static ts_way_t next_way(void)
+{
+    return ts_next_way(s_has_key, s_set.joined, s_key_turn, s_refused_key, s_refused_node);
+}
 
 static const char *state_name(void)
 {
@@ -236,7 +313,19 @@ static const char *state_name(void)
         return "stuck";
     }
     if (s_ml) {
-        switch (microlink_get_state(s_ml)) {
+        microlink_state_t st = microlink_get_state(s_ml);
+        if (st != ML_STATE_CONNECTED) {
+            switch (s_ml->muse_reg) {
+            case ML_REG_REFUSED:
+            case ML_REG_NEEDS_LOGIN:
+                return s_with_key ? "auth key refused" : "node key refused";
+            case ML_REG_UNAPPROVED:
+                return "waiting for approval";
+            default:
+                break;
+            }
+        }
+        switch (st) {
         case ML_STATE_CONNECTING:
             return "connecting";
         case ML_STATE_REGISTERING:
@@ -256,6 +345,12 @@ static const char *state_name(void)
     }
     if (!ts_can_start(s_has_key, s_set.joined)) {
         return "no auth key";
+    }
+    if (next_way() == TS_WAY_NONE) {
+        return s_has_key ? "auth key refused" : "node key refused";
+    }
+    if (s_unsaved) {
+        return "node key not saved";
     }
     if (!s_have_ip) {
         return "waiting for Wi-Fi";
@@ -356,15 +451,17 @@ static unsigned stack_left(const char *task)
 
 static void log_memory(const char *why)
 {
+    nvs_stats_t nvs = { 0 };
+    nvs_get_stats(NULL, &nvs);   /* MicroLink rewrites its peer cache as peers come: keep an eye on room */
     ESP_LOGI(TAG, "mem (%s): internal %u free, %u min, %u largest; PSRAM %u free, %u min; stack left: muse_ts %u, "
-             "ml_net_io %u, ml_derp_tx %u, ml_coord %u, ml_wg_mgr %u, tiT %u",
+             "ml_net_io %u, ml_derp_tx %u, ml_coord %u, ml_wg_mgr %u, tiT %u; NVS %u of %u entries free",
              why, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
              stack_left("ml_net_io"), stack_left("ml_derp_tx"), stack_left("ml_coord"), stack_left("ml_wg_mgr"),
-             stack_left("tiT"));
+             stack_left("tiT"), (unsigned)nvs.available_entries, (unsigned)nvs.total_entries);
 }
 
 /* A node key that expires takes the panel off the tailnet that day: say so in good time. */
@@ -425,13 +522,13 @@ static void stop_session(const char *why)
         ESP_LOGE(TAG, "MicroLink's tasks haven't ended: its memory is kept, and Tailscale stays off until they do");
         s_stuck = ml;
     }
-    memset(s_auth, 0, sizeof(s_auth));
+    wipe(s_auth, sizeof(s_auth));
     s_connected_once = false;
     s_down_since = 0;
 }
 
-/* The key the session sends, as stored now (ts_sends_key). Its own frame, gone before MicroLink's
- * start uses the stack. False when there's nothing to join with. */
+/* The key the session sends, as stored now (ts_next_way). Its own frame, gone before MicroLink's
+ * start uses the stack. False when there's no way to join. */
 static bool session_key(void)
 {
     ts_settings_t now;
@@ -439,14 +536,15 @@ static bool session_key(void)
                      &now);
     bool has_key = now.authkey[0] != '\0';
     s_set.joined = now.joined;
-    s_with_key = ts_sends_key(has_key, now.joined, s_key_turn);
+    ts_way_t way = ts_next_way(has_key, now.joined, s_key_turn, s_refused_key, s_refused_node);
+    s_with_key = way == TS_WAY_KEY;
     if (s_with_key) {
         strlcpy(s_auth, now.authkey, sizeof(s_auth));
     } else {
         s_auth[0] = '\0';   /* the node's own key carries the registration */
     }
-    memset(now.authkey, 0, sizeof(now.authkey));
-    return ts_can_start(has_key, now.joined);
+    wipe(now.authkey, sizeof(now.authkey));
+    return way != TS_WAY_NONE;
 }
 
 static void start_session(void)
@@ -481,10 +579,23 @@ static void start_session(void)
     microlink_t *ml = microlink_init(&cfg);
     if (!ml) {
         ESP_LOGE(TAG, "MicroLink didn't start (no memory?)");
-        memset(s_auth, 0, sizeof(s_auth));
+        wipe(s_auth, sizeof(s_auth));
         retry_later();
         return;
     }
+    if (!node_key_saved()) {
+        /* It made a node key it couldn't save: registering would make a machine that the next start
+         * can't be, every time (a reusable key would fill the admin console). */
+        if (!s_unsaved) {
+            ESP_LOGE(TAG, "MicroLink couldn't save its node key (NVS full?): not joining until it can");
+        }
+        s_unsaved = true;
+        microlink_destroy(ml);   /* no task started yet */
+        wipe(s_auth, sizeof(s_auth));
+        retry_later();
+        return;
+    }
+    s_unsaved = false;
     s_ml = ml;
     if (microlink_start(ml) != ESP_OK) {
         ESP_LOGE(TAG, "MicroLink's tasks didn't start");
@@ -505,6 +616,23 @@ static void joined(void)
             ESP_LOGW(TAG, "joined flag not saved: the next start sends the auth key again");
         }
     }
+}
+
+/* The control server turned this session's way down: it isn't tried again until a setting changes. A
+ * joined panel goes on the other way after a short pause, if it has one (ts_next_way). */
+static void refused(void)
+{
+    bool key = s_with_key;
+    if (key) {
+        s_refused_key = true;
+    } else {
+        s_refused_node = true;
+    }
+    ESP_LOGW(TAG, "the control server refused the %s",
+             key ? "auth key: set a new one (ts.authkey)" : "node key (machine removed or expired?)");
+    s_key_turn = !key;
+    stop_session(key ? "auth key refused" : "node key refused");
+    retry_later();
 }
 
 /* A joined panel that can't connect tries the other way, more slowly each time: with the key if it
@@ -540,6 +668,7 @@ static void finish_forget(void)
     }
     s_forget = false;
     microlink_factory_reset();
+    s_floor = 0;   /* ts.forget erased it: the next session writes it again */
     if (s_set.joined) {   /* a session that connected just as ts.forget came in wrote it again */
         s_set.joined = false;
         if (store_set_u8(NULL, TS_KEY_JOINED, 0) != 0) {
@@ -560,12 +689,18 @@ static void reconcile(void)
     }
     if (!s_ml) {
         bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
-        if (s_set.enabled && can && s_have_ip && clock && !s_stuck && !s_forget && t >= s_retry_at) {
+        if (s_set.enabled && can && next_way() != TS_WAY_NONE && s_have_ip && clock && !s_stuck && !s_forget
+            && t >= s_retry_at) {
             start_session();
         }
         return;
     }
-    if (microlink_get_state(s_ml) == ML_STATE_CONNECTED) {
+    uint8_t reg = s_ml->muse_reg;
+    if (reg == ML_REG_REFUSED || reg == ML_REG_NEEDS_LOGIN) {
+        refused();
+        return;
+    }
+    if (microlink_get_state(s_ml) == ML_STATE_CONNECTED && microlink_get_vpn_ip(s_ml) != 0) {
         s_down_since = 0;
         s_retry_ms = 0;
         s_key_turn = false;
@@ -663,10 +798,27 @@ static void log_clock(void)
     }
 }
 
-static void ts_task(void *arg)
+/* While a session runs: ts/tfloor stays ahead of every handshake timestamp it can send (ts_floor_due). */
+static void keep_floor(void)
 {
-    (void)arg;
+    uint32_t next;
+    if (!s_ml || !ts_floor_due(wireguard_platform_time_now(), s_floor, &next)) {
+        return;
+    }
+    if (!floor_set(next)) {
+        ESP_LOGW(TAG, "time floor not saved (NVS full?): a restart without SNTP may wait for Home Assistant's peer");
+    }
+    s_floor = next;   /* failed or not: the next try is in ten minutes */
+}
+
+/* The task's start: settings, the time floor, the IP events. */
+static void ts_init(void)
+{
     load_settings();
+    s_floor = floor_get();
+    if (s_floor) {
+        wireguard_platform_set_time_floor(s_floor);
+    }
     if (esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip_event, NULL, NULL) != ESP_OK
         || esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_ip_event, NULL, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "no IP events: polling for an address");
@@ -677,42 +829,58 @@ static void ts_task(void *arg)
     ESP_LOGI(TAG, "Tailscale %s, %s, Home Assistant %s", s_set.enabled ? "on" : "off (ts.up)", key,
              s_set.ha.host[0] ? "set" : "not set (ts.ha)");
     refresh();
+}
+
+/* One pass, once a second or when woken: what woke it (bits), then the network and the session.
+ * tests/muse_ts_session_harness.c drives it with a fake clock and a fake MicroLink. */
+static void ts_step(uint32_t bits)
+{
+    if (bits & (N_APPLY | N_KEY | N_NAME | N_FORGET)) {
+        load_settings();
+        s_retry_at = 0;
+        s_retry_ms = 0;
+        s_switch_ms = SWITCH_MIN_MS;
+        s_refused_key = s_refused_node = false;   /* a setting changed: each way gets a new try */
+        s_unsaved = false;
+    }
+    if (bits & N_FORGET) {
+        stop_session("ts.forget");
+        s_forget = true;
+        s_key_turn = false;
+    }
+    if (bits & N_KEY) {
+        new_key();
+    }
+    if (bits & N_NAME) {
+        stop_session("new name");
+    }
+    update_ip(bits);
+    if (s_stuck && tasks_gone()) {
+        microlink_destroy(s_stuck);
+        s_stuck = NULL;
+        ESP_LOGI(TAG, "MicroLink's tasks ended at last");
+    }
+    finish_forget();
+    log_clock();
+    reconcile();
+    keep_floor();
+    refresh();
+    int64_t t = now_ms();
+    if (s_ml && t - s_mem_at >= MEM_LOG_MS) {
+        s_mem_at = t;
+        log_memory("running");
+    }
+    check_expiry();
+}
+
+static void ts_task(void *arg)
+{
+    (void)arg;
+    ts_init();
     for (;;) {
         uint32_t bits = 0;
         xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(TICK_MS));
-        if (bits & (N_APPLY | N_KEY | N_NAME | N_FORGET)) {
-            load_settings();
-            s_retry_at = 0;
-            s_retry_ms = 0;
-            s_switch_ms = SWITCH_MIN_MS;
-        }
-        if (bits & N_FORGET) {
-            stop_session("ts.forget");
-            s_forget = true;
-            s_key_turn = false;
-        }
-        if (bits & N_KEY) {
-            new_key();
-        }
-        if (bits & N_NAME) {
-            stop_session("new name");
-        }
-        update_ip(bits);
-        if (s_stuck && tasks_gone()) {
-            microlink_destroy(s_stuck);
-            s_stuck = NULL;
-            ESP_LOGI(TAG, "MicroLink's tasks ended at last");
-        }
-        finish_forget();
-        log_clock();
-        reconcile();
-        refresh();
-        int64_t t = now_ms();
-        if (s_ml && t - s_mem_at >= MEM_LOG_MS) {
-            s_mem_at = t;
-            log_memory("running");
-        }
-        check_expiry();
+        ts_step(bits);
     }
 }
 

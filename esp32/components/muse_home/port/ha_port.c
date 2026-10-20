@@ -982,11 +982,12 @@ static void net_up(void)
 
 #if CONFIG_MUSE_HOME_TAILSCALE
 /*
- * Tailscale's way to Home Assistant came or went (EV_TAILNET): an offline link tries again at once,
- * and a link with an attempt under way tries again if that attempt ends offline. Never from
- * AUTH_FAILED (a rejected token isn't tried again, so it never adds to Home Assistant's ban count),
- * and never a drop: a stopped tunnel takes its connections with it (lwIP aborts those on its
- * address), and Home Assistant's pings catch a path that died with the tunnel still up.
+ * Tailscale's way to Home Assistant changed (EV_TAILNET): when it's there, an offline link tries again
+ * at once, and a link with an attempt under way tries again if that attempt ends offline. Nothing when
+ * it went away: a kick resets the backoff, and there's nothing new to try. Never from AUTH_FAILED (a
+ * rejected token isn't tried again, so it never adds to Home Assistant's ban count), and never a drop:
+ * a stopped tunnel takes its connections with it (lwIP aborts those on its address), and Home
+ * Assistant's pings catch a path that died with the tunnel still up.
  */
 static bool s_tailnet_kick;
 
@@ -997,7 +998,8 @@ static void tailnet_kick(void)
         return;
     }
     s_tailnet_kick = false;
-    if (st == HA_OFFLINE) {
+    char url[48];
+    if (st == HA_OFFLINE && muse_ts_ha_url(url, sizeof(url))) {   /* still there */
         ha_kick();
     }
 }

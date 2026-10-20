@@ -20,13 +20,16 @@
  * The Tailscale settings, their checks, the ts.* setup commands and the status text: plain C with no
  * ESP-IDF in it, so tests/test_muse_ts.py runs it on the host. muse_ts.c gives it NVS and the task.
  *
- * NVS namespace "ts" (MicroLink keeps its own keys in "microlink" and its peer cache in "ml_peers"):
- *   authkey  string  the auth key (tskey-...); never logged or echoed
+ * NVS namespace "ts" (MicroLink keeps its own keys in "microlink" and its peer cache in "ml_peers", as
+ * upstream does; ts.forget wipes all three):
+ *   authkey  string  the auth key (tskey-auth-...); never logged or echoed
  *   ha       string  Home Assistant's tailnet address, normalised to "host:port"
  *   name     string  the panel's name on the tailnet
  *   en       u8      0 after ts.down; absent means on
  *   joined   u8      1 once the panel has been on the tailnet: its node key carries later sessions,
  *                    without the auth key, which may then be cleared; only ts.forget clears it
+ *   tfloor   u32     Unix seconds kept ahead of every WireGuard handshake timestamp sent, so one after a
+ *                    restart is newer even if SNTP can't set the clock (ts_floor_due)
  * A string that is there wins, even empty, else its Kconfig seed is used (as Home Assistant's are).
  */
 
@@ -40,6 +43,11 @@
 #define TS_KEY_NAME     "name"
 #define TS_KEY_EN       "en"
 #define TS_KEY_JOINED   "joined"
+#define TS_KEY_TFLOOR   "tfloor"
+
+/* MicroLink's own node keys (third_party/microlink: microlink.c), which muse_ts.c checks were saved. */
+#define TS_ML_NVS_NS    "microlink"
+#define TS_ML_NODE_KEY  "wg_private"
 
 #define TS_AUTHKEY_MIN  20
 #define TS_AUTHKEY_MAX  128         /* bytes incl. NUL */
@@ -57,7 +65,15 @@ typedef struct {
     uint16_t port;
 } ts_ha_t;
 
-/* "tskey-" and letters, digits, '-' or '_': TS_AUTHKEY_MIN to TS_AUTHKEY_MAX - 1 characters. */
+/*
+ * An auth key: "tskey-" and letters, digits, '-' or '_', TS_AUTHKEY_MIN to TS_AUTHKEY_MAX - 1 characters,
+ * and none of Tailscale's other secrets (tskey-client-, tskey-api-, tskey-scim-, tskey-webhook-), which
+ * can't register a machine. NULL when it's one, else the reason, ready to be a command's result (never
+ * any of the key).
+ */
+const char *ts_authkey_problem(const char *key);
+
+/* ts_authkey_problem(key) == NULL. */
 bool ts_authkey_ok(const char *key);
 
 /* A DNS label: letters, digits and '-' (not first or last), 1 to 63 characters. */
@@ -111,6 +127,26 @@ bool ts_can_start(bool has_key, bool joined);
  * a key ts.authkey just set, or the node key alone that didn't connect (muse_ts.c).
  */
 bool ts_sends_key(bool has_key, bool joined, bool key_turn);
+
+/* How the next session registers: with the auth key, with the node key alone, or not at all. */
+typedef enum { TS_WAY_NONE, TS_WAY_KEY, TS_WAY_NODE } ts_way_t;
+
+/*
+ * The way ts_sends_key() picks, unless the control server has turned it down since the settings last
+ * changed (refused_key, refused_node): then the other way if the panel has one (a joined panel with a key
+ * has both), else none, so a key the server refuses isn't sent again and again until a setting changes.
+ */
+ts_way_t ts_next_way(bool has_key, bool joined, bool key_turn, bool refused_key, bool refused_node);
+
+/* The time floor (TS_KEY_TFLOOR) is kept TS_FLOOR_AHEAD_S ahead of the timestamps' clock, and rewritten
+ * once that clock is within half of it. */
+#define TS_FLOOR_AHEAD_S 1200
+
+/*
+ * True when the floor must be rewritten, now_s being the timestamps' clock in Unix seconds (0: not set):
+ * *next is then what to store. One write every ten minutes or so while a session runs.
+ */
+bool ts_floor_due(uint64_t now_s, uint32_t stored, uint32_t *next);
 
 /* What a command changed, for the task (ts_hooks_t.apply). */
 enum {

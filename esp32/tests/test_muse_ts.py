@@ -41,11 +41,15 @@ FRAGMENT = ROOT / "devices" / "sdkconfig.muse-tailscale"
 PINNED = "4856f01da173e5ee6011e0f84ff9d51afa807412"
 # The vendored files Meta changed (third_party/microlink/README.md lists each).
 PATCHED = {
+    "components/microlink/include/microlink_internal.h",
     "components/microlink/src/microlink.c",
+    "components/microlink/src/ml_coord.c",
     "components/microlink/src/ml_derp.c",
     "components/microlink/src/ml_net_io.c",
     "components/microlink/src/ml_wg_mgr.c",
     "components/microlink/components/wireguard_lwip/src/wireguardif.c",
+    "components/microlink/components/wireguard_lwip/src/wireguard-platform.h",
+    "components/microlink/components/wireguard_lwip/src/wireguard-platform-esp32.c",
 }
 # What the Tailscale fragment may set: the switch, lwIP's room for MicroLink,
 # and MicroLink's sizes. Never a credential.
@@ -57,6 +61,7 @@ FRAGMENT_KEYS = {
     "CONFIG_ML_NVS_MAX_PEERS": "16",
     "CONFIG_ML_H2_BUFFER_SIZE_KB": "128",
     "CONFIG_ML_JSON_BUFFER_SIZE_KB": "128",
+    "CONFIG_MUSE_TIME_TZ": '"<+04>-4"',
 }
 SEEDS = ("MUSE_HOME_TS_AUTHKEY", "MUSE_HOME_TS_HA", "MUSE_HOME_TS_HOSTNAME")
 
@@ -135,13 +140,132 @@ class SetupCommands(unittest.TestCase):
     def test_lwip_never_forwards_into_the_tailnet(self):
         self.run_case(7)
 
+    def test_the_time_floor_stays_ahead(self):
+        self.run_case(8)
+
     def test_nvs_keys_fit_and_live_in_ts(self):
         header = (TS / "ts_config.h").read_text()
         self.assertIn('#define TS_NVS_NS       "ts"', header)
         keys = dict(re.findall(r'#define (TS_KEY_\w+)\s+"([^"]+)"', header))
-        self.assertEqual(set(keys.values()), {"authkey", "ha", "name", "en", "joined"})
+        self.assertEqual(set(keys.values()), {"authkey", "ha", "name", "en", "joined", "tfloor"})
         for name, key in keys.items():
             self.assertLessEqual(len(key), 15, name)
+        # The node key muse_ts.c checks MicroLink saved: its namespace and key, as microlink.c has them.
+        core = (ML / "src" / "microlink.c").read_text()
+        self.assertIn('#define TS_ML_NVS_NS    "microlink"', header)
+        self.assertIn('#define TS_ML_NODE_KEY  "wg_private"', header)
+        self.assertIn('#define NVS_NAMESPACE       "microlink"', core)
+        self.assertIn('#define NVS_KEY_WG_PRI      "wg_private"', core)
+
+
+class SessionDecisions(unittest.TestCase):
+    """muse_ts.c itself, one pass at a time (ts_step), against a fake clock, NVS, Wi-Fi and MicroLink
+    (tests/muse_ts_session_harness.c, tests/muse_ts_fakes)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.binary = Path(cls.tmp.name) / "muse_ts_session_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                        "-include", str(HERE / "host_compat.h"), f"-I{HERE / 'muse_ts_fakes'}", f"-I{TS}",
+                        f"-I{TS / 'include'}", f"-I{ML / 'include'}", f"-I{WG}",
+                        str(HERE / "muse_ts_session_harness.c"), str(TS / "ts_config.c"), "-o", str(cls.binary)],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-3000:])
+
+    def test_the_first_join_sends_the_key_once(self):
+        self.run_case(0)
+
+    def test_no_address_or_no_approval_isnt_joined(self):
+        self.run_case(1)
+
+    def test_a_refused_first_key_waits_for_a_new_one(self):
+        self.run_case(2)
+
+    def test_a_refused_node_key_turns_to_the_auth_key(self):
+        self.run_case(3)
+
+    def test_a_refused_node_key_without_a_key_waits(self):
+        self.run_case(4)
+
+    def test_a_joined_panel_switches_ways_more_slowly_each_time(self):
+        self.run_case(5)
+
+    def test_tasks_that_dont_end_hold_off_the_next_session(self):
+        self.run_case(6)
+
+    def test_forget_wipes_microlinks_keys_only_after_its_tasks(self):
+        self.run_case(7)
+
+    def test_an_unsaved_node_key_never_registers(self):
+        self.run_case(8)
+
+    def test_the_time_floor_is_kept_while_a_session_runs(self):
+        self.run_case(9)
+
+    def test_without_sntp_it_waits_twenty_seconds(self):
+        self.run_case(10)
+
+    def test_home_assistants_url_and_its_listener(self):
+        self.run_case(11)
+
+    def test_the_fakes_match_microlink(self):
+        fake = (HERE / "muse_ts_fakes" / "microlink_internal.h").read_text()
+        real = (ML / "include" / "microlink_internal.h").read_text()
+        for name in ("ML_MAX_DERP_REGIONS", "ML_DISCO_TRUST_DURATION_MS"):
+            with self.subTest(constant=name):
+                value = re.search(rf"#define {name}\s+(\d+)", real).group(1)
+                self.assertIn(f"#define {name} {value}\n", fake)
+        enum = lambda text: re.findall(r"^\s*(ML_REG_\w+)", text, re.M)
+        self.assertEqual(enum(fake), enum(real))
+        self.assertEqual(enum(real)[0], "ML_REG_UNKNOWN")
+        self.assertIn("ML_REG_UNKNOWN = 0,", real)
+        for field in ("microlink_config_t config;", "EventGroupHandle_t events;", "uint32_t vpn_ip;",
+                      "ml_derp_region_t derp_regions[ML_MAX_DERP_REGIONS];", "uint8_t derp_region_count;",
+                      "uint16_t derp_home_region;", "volatile uint8_t muse_reg;", "uint16_t region_id;",
+                      "char code[8];", "microlink_state_t state;"):
+            with self.subTest(field=field):
+                self.assertIn(field, real)
+
+
+class HandshakeTimestamps(unittest.TestCase):
+    """The vendored wireguard-lwip's timestamps with Muse's floor (wireguard-platform-esp32.c), on the host
+    against a fake clock (tests/wg_time_harness.c)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.binary = Path(cls.tmp.name) / "wg_time_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Dgettimeofday=fake_gettimeofday",
+                        f"-I{HERE / 'muse_ts_fakes'}", f"-I{WG}", str(HERE / "wg_time_harness.c"),
+                        str(WG / "wireguard-platform-esp32.c"), "-o", str(cls.binary)],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_without_a_clock_or_a_floor_its_the_uptime(self):
+        self.run_case(0)
+
+    def test_the_floor_holds_after_a_restart_without_a_clock(self):
+        self.run_case(1)
+
+    def test_a_clock_stepped_back_never_takes_them_back(self):
+        self.run_case(2)
 
 
 class KconfigRules(unittest.TestCase):
@@ -235,9 +359,12 @@ class BuildRules(unittest.TestCase):
         self.assertEqual(case.group(1), "        s_tailnet_kick = true;\n        tailnet_kick();\n")
         kick = port[port.index("static void tailnet_kick(void)\n"):]
         kick = kick[:kick.index("\n}\n")]
-        # An attempt under way is waited out; then only an offline link is kicked (never AUTH_FAILED).
+        # An attempt under way is waited out; then only an offline link is kicked (never AUTH_FAILED), and
+        # only while Tailscale's way is there: one that went away leaves the backoff alone.
         self.assertIn("if (!s_tailnet_kick || st == HA_CONNECTING || st == HA_AUTH) {\n        return;\n    }\n"
-                      "    s_tailnet_kick = false;\n    if (st == HA_OFFLINE) {\n        ha_kick();\n    }", kick)
+                      "    s_tailnet_kick = false;\n    char url[48];\n"
+                      "    if (st == HA_OFFLINE && muse_ts_ha_url(url, sizeof(url))) {", kick)
+        self.assertEqual(kick.count("ha_kick();"), 1)
         self.assertIn("            ha_tick();\n        }\n#if CONFIG_MUSE_HOME_TAILSCALE\n        tailnet_kick();\n#endif\n",
                       port)
         hooks = "".join(re.findall(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", port, re.M | re.S))
@@ -404,6 +531,27 @@ class VendoredMicroLink(unittest.TestCase):
         self.assertLess(vpn_ip.index("ml_lwip_lock();"), vpn_ip.index("IP4_ADDR(&netif->ip_addr.u_addr.ip4"))
         derp_cb = function_body(wg_mgr, "static err_t wg_derp_output_cb(")
         self.assertIn("now_ms - s_dropped_logged_ms >= 10000", derp_cb)
+        # The registration: its answer noted, never its text, and the key's copies wiped.
+        coord = (ML / "src" / "ml_coord.c").read_text()
+        register = function_body(coord, "static int do_register(microlink_t *ml, ml_noise_state_t *noise) {")
+        self.assertIn("ml->muse_reg = ML_REG_UNKNOWN;", "\n".join(register.split("\n")[:4]))
+        for answer in ("ML_REG_REFUSED", "ML_REG_NEEDS_LOGIN", "ML_REG_UNAPPROVED", "ML_REG_OK"):
+            self.assertIn(f"ml->muse_reg = {answer};", register)
+        self.assertNotRegex(register, r"ESP_LOG\w\([^;]*(reg_err|auth_url)")
+        self.assertNotRegex(without_comments(register), r"\bfree\((json_str|h2_buf)\)")
+        self.assertIn("mbedtls_platform_zeroize(auth_key->valuestring, strlen(auth_key->valuestring));", register)
+        self.assertLess(register.index("mbedtls_platform_zeroize(auth_key->valuestring"),
+                        register.index("cJSON_Delete(root);"))
+        internal = (ML / "include" / "microlink_internal.h").read_text()
+        self.assertIn("volatile uint8_t muse_reg;", internal)
+        # The handshake timestamps: never back, the app's floor in, the clock read outside the spinlock.
+        platform = (WG / "wireguard-platform-esp32.c").read_text()
+        tai = function_body(platform, "void wireguard_tai64n_now(uint8_t *output) {")
+        self.assertLess(tai.index("uint64_t wall = wall_us();"), tai.index("portENTER_CRITICAL(&s_time_lock);"))
+        self.assertIn("if (now_us <= s_last_us) {\n        now_us = s_last_us + 1;\n    }", tai)
+        header = (WG / "wireguard-platform.h").read_text()
+        self.assertIn("void wireguard_platform_set_time_floor(uint64_t unix_seconds);", header)
+        self.assertIn("uint64_t wireguard_platform_time_now(void);", header)
         core = (VENDOR / "components/microlink/src/microlink.c").read_text()
         self.assertEqual(len(re.findall(r"xQueueCreateWithCaps\(", core)), 6)
         self.assertNotRegex(core, r"xQueueCreate\(|vQueueDelete\(")

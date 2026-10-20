@@ -380,6 +380,15 @@ typedef struct {
  * Main Context
  * ========================================================================== */
 
+/* Muse: what the control server made of a RegisterRequest (microlink_t.muse_reg). */
+enum {
+    ML_REG_UNKNOWN = 0,     /* no answer yet, or none that could be read */
+    ML_REG_OK,              /* the machine is authorized */
+    ML_REG_REFUSED,         /* an error: a bad, used, expired or revoked auth key */
+    ML_REG_NEEDS_LOGIN,     /* a login URL, or the node key expired: a new auth key is needed */
+    ML_REG_UNAPPROVED,      /* registered, waiting for an admin to approve the machine */
+};
+
 struct microlink_s {
     /* Configuration (immutable after init) */
     microlink_config_t config;
@@ -519,6 +528,10 @@ struct microlink_s {
 
     /* Debug flags (bitmask from NVS, checked at runtime for verbose logging) */
     uint8_t debug_flags;  /* bit 0: DISCO, bit 1: WG, bit 2: DERP, bit 3: coord */
+
+    /* Muse: the control server's answer to the last RegisterRequest (ML_REG_*). The coord task
+     * writes it; the app reads it to tell a refused auth key from a network that's down. */
+    volatile uint8_t muse_reg;
 
 #ifdef CONFIG_ML_ZERO_COPY_WG
     /* Zero-copy WG: raw PCB replaces disco_sock4 BSD socket */

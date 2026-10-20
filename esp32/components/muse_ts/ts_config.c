@@ -32,18 +32,29 @@ static char lower(char c)
     return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
 }
 
-bool ts_authkey_ok(const char *key)
+const char *ts_authkey_problem(const char *key)
 {
+    static const char *const not_auth[] = { "tskey-client-", "tskey-api-", "tskey-scim-", "tskey-webhook-" };
     size_t n = key ? strlen(key) : 0;
     if (n < TS_AUTHKEY_MIN || n >= TS_AUTHKEY_MAX || strncmp(key, "tskey-", 6) != 0) {
-        return false;
+        return "error: not an auth key (tskey-...)";
     }
     for (size_t i = 0; i < n; i++) {
         if (!is_alnum(key[i]) && key[i] != '-' && key[i] != '_') {
-            return false;
+            return "error: not an auth key (tskey-...)";
         }
     }
-    return true;
+    for (size_t i = 0; i < sizeof(not_auth) / sizeof(not_auth[0]); i++) {
+        if (!strncmp(key, not_auth[i], strlen(not_auth[i]))) {
+            return "error: an OAuth or API secret, not an auth key";
+        }
+    }
+    return NULL;
+}
+
+bool ts_authkey_ok(const char *key)
+{
+    return ts_authkey_problem(key) == NULL;
 }
 
 /* One label of a host name, n characters at s. */
@@ -254,6 +265,25 @@ bool ts_sends_key(bool has_key, bool joined, bool key_turn)
     return has_key && (!joined || key_turn);
 }
 
+ts_way_t ts_next_way(bool has_key, bool joined, bool key_turn, bool refused_key, bool refused_node)
+{
+    bool key_ok = has_key && !refused_key;
+    bool node_ok = joined && !refused_node;
+    if (ts_sends_key(has_key, joined, key_turn)) {
+        return key_ok ? TS_WAY_KEY : node_ok ? TS_WAY_NODE : TS_WAY_NONE;
+    }
+    return node_ok ? TS_WAY_NODE : key_ok && joined ? TS_WAY_KEY : TS_WAY_NONE;
+}
+
+bool ts_floor_due(uint64_t now_s, uint32_t stored, uint32_t *next)
+{
+    if (!now_s || now_s + TS_FLOOR_AHEAD_S / 2 < stored || now_s + TS_FLOOR_AHEAD_S > UINT32_MAX) {
+        return false;
+    }
+    *next = (uint32_t)(now_s + TS_FLOOR_AHEAD_S);
+    return true;
+}
+
 /* ---- setup commands ---- */
 
 static void apply(const ts_hooks_t *hooks, unsigned what)
@@ -276,8 +306,9 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
     if (!strcmp(c, "authkey")) {
         /* Never echoed: no answer below holds any of v. One write, so it's saved or it isn't: the
          * task sends a new key on its next session (TS_APPLY_KEY) whether or not the panel joined. */
-        if (*v && !ts_authkey_ok(v)) {
-            out = "error: not an auth key (tskey-...)";
+        const char *problem = *v ? ts_authkey_problem(v) : NULL;
+        if (problem) {
+            out = problem;
         } else if (st->set_str(st->ctx, TS_KEY_AUTHKEY, v) != 0) {
             out = "error: not saved";
         } else {

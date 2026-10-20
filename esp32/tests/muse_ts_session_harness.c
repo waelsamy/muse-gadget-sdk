@@ -1,0 +1,998 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * components/muse_ts/muse_ts.c on the host: the Tailscale task's session decisions, one pass at a time
+ * (ts_step), against a fake clock, an in-memory NVS, a fake Wi-Fi netif and a fake MicroLink whose state
+ * each case sets. tests/test_muse_ts.py runs one case per test: muse_ts_session_harness CASE.
+ */
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "muse_ts.c"   /* the task itself, statics and all */
+
+#define CHECK(cond)                                                                 \
+    do {                                                                            \
+        if (!(cond)) {                                                              \
+            fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
+            exit(1);                                                                \
+        }                                                                           \
+    } while (0)
+
+#define CHECK_STR(a, b)                                                                 \
+    do {                                                                                \
+        if (strcmp((a), (b)) != 0) {                                                    \
+            fprintf(stderr, "%s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, (a), (b)); \
+            exit(1);                                                                    \
+        }                                                                               \
+    } while (0)
+
+static const char KEY[] = "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghijKLMNOPqrst";
+static const char KEY2[] = "tskey-auth-kZyXwVu2CNTRL-9876543210zyxwvutsrqPONMLKjihg";
+
+/* ---- the clock ---- */
+
+static int64_t clock_us = 1000000;
+
+int64_t esp_timer_get_time(void)
+{
+    return clock_us;
+}
+
+void vTaskDelay(TickType_t ticks)
+{
+    clock_us += (int64_t)ticks * 1000;
+}
+
+/* ---- the log: every line kept, so a case can look for one ---- */
+
+static char logs[1 << 16];
+static size_t logs_len;
+
+void fake_log(const char *tag, const char *fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "%s: %s\n", tag, line);
+    int n = snprintf(logs + logs_len, sizeof(logs) - logs_len, "%s: %s\n", tag, line);
+    if (n > 0 && logs_len + (size_t)n < sizeof(logs)) {
+        logs_len += (size_t)n;
+    }
+}
+
+static bool logged(const char *text)
+{
+    return strstr(logs, text) != NULL;
+}
+
+void esp_log_level_set(const char *tag, esp_log_level_t level)
+{
+    (void)tag;
+    (void)level;
+}
+
+/* ---- NVS ---- */
+
+enum { T_STR, T_U8, T_U32, T_BLOB };
+static struct {
+    bool used;
+    char ns[16], key[16];
+    int type;
+    char str[256];
+    uint32_t num;
+    size_t len;
+} nvs[32];
+static char handles[8][16];
+static int handle_count;
+static int nvs_writes;
+
+static int nvs_find(const char *ns, const char *key)
+{
+    CHECK(strlen(key) <= 15);
+    for (int i = 0; i < 32; i++) {
+        if (nvs[i].used && !strcmp(nvs[i].ns, ns) && !strcmp(nvs[i].key, key)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int nvs_take(const char *ns, const char *key, int type)
+{
+    int i = nvs_find(ns, key);
+    for (int j = 0; i < 0 && j < 32; j++) {
+        if (!nvs[j].used) {
+            i = j;
+        }
+    }
+    CHECK(i >= 0);
+    nvs[i].used = true;
+    snprintf(nvs[i].ns, sizeof(nvs[i].ns), "%s", ns);
+    snprintf(nvs[i].key, sizeof(nvs[i].key), "%s", key);
+    nvs[i].type = type;
+    nvs_writes++;
+    return i;
+}
+
+static bool ns_exists(const char *ns)
+{
+    for (int i = 0; i < 32; i++) {
+        if (nvs[i].used && !strcmp(nvs[i].ns, ns)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void ns_erase(const char *ns)
+{
+    for (int i = 0; i < 32; i++) {
+        if (nvs[i].used && !strcmp(nvs[i].ns, ns)) {
+            nvs[i].used = false;
+        }
+    }
+}
+
+static const char *ns_of(nvs_handle_t h)
+{
+    CHECK(h >= 1 && (int)h <= handle_count);
+    return handles[h - 1];
+}
+
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
+{
+    if (mode == NVS_READONLY && !ns_exists(name)) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    CHECK(handle_count < 8 || !strcmp(handles[7], name));
+    for (int i = 0; i < handle_count; i++) {
+        if (!strcmp(handles[i], name)) {
+            *handle = (nvs_handle_t)(i + 1);
+            return ESP_OK;
+        }
+    }
+    snprintf(handles[handle_count], sizeof(handles[0]), "%s", name);
+    *handle = (nvs_handle_t)++handle_count;
+    return ESP_OK;
+}
+
+void nvs_close(nvs_handle_t handle)
+{
+    (void)ns_of(handle);
+}
+
+esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    (void)ns_of(handle);
+    return ESP_OK;
+}
+
+esp_err_t nvs_erase_all(nvs_handle_t handle)
+{
+    ns_erase(ns_of(handle));
+    nvs_writes++;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
+{
+    int i = nvs_find(ns_of(handle), key);
+    if (i < 0) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (nvs[i].type != T_STR || strlen(nvs[i].str) >= *length) {
+        return ESP_FAIL;
+    }
+    strcpy(out, nvs[i].str);
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value)
+{
+    int i = nvs_take(ns_of(handle), key, T_STR);
+    snprintf(nvs[i].str, sizeof(nvs[i].str), "%s", value);
+    return ESP_OK;
+}
+
+static esp_err_t get_num(nvs_handle_t handle, const char *key, int type, uint32_t *out)
+{
+    int i = nvs_find(ns_of(handle), key);
+    if (i < 0) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (nvs[i].type != type) {
+        return ESP_FAIL;
+    }
+    *out = nvs[i].num;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *out)
+{
+    uint32_t v = 0;
+    esp_err_t err = get_num(handle, key, T_U8, &v);
+    if (err == ESP_OK) {
+        *out = (uint8_t)v;
+    }
+    return err;
+}
+
+esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value)
+{
+    nvs[nvs_take(ns_of(handle), key, T_U8)].num = value;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *out)
+{
+    return get_num(handle, key, T_U32, out);
+}
+
+esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
+{
+    nvs[nvs_take(ns_of(handle), key, T_U32)].num = value;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *length)
+{
+    int i = nvs_find(ns_of(handle), key);
+    if (i < 0) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    CHECK(out == NULL);   /* muse_ts only asks for the length */
+    *length = nvs[i].len;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
+{
+    (void)value;
+    nvs[nvs_take(ns_of(handle), key, T_BLOB)].len = length;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats)
+{
+    (void)part_name;
+    stats->total_entries = 1512;
+    stats->available_entries = 1400;
+    return ESP_OK;
+}
+
+static void put_str(const char *key, const char *value)
+{
+    nvs_handle_t h;
+    nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    nvs_set_str(h, key, value);
+}
+
+static void put_u8(const char *key, uint8_t value)
+{
+    nvs_handle_t h;
+    nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    nvs_set_u8(h, key, value);
+}
+
+static int stored_u8(const char *key)
+{
+    int i = nvs_find(TS_NVS_NS, key);
+    return i >= 0 && nvs[i].type == T_U8 ? (int)nvs[i].num : -1;
+}
+
+static int64_t stored_u32(const char *key)
+{
+    int i = nvs_find(TS_NVS_NS, key);
+    return i >= 0 && nvs[i].type == T_U32 ? (int64_t)nvs[i].num : -1;
+}
+
+/* ---- MicroLink ---- */
+
+static struct {
+    int inits, starts, destroys, rebinds, factory_resets;
+    char auth_key[TS_AUTHKEY_MAX];   /* what the last session was given */
+    microlink_config_t cfg;
+    bool tasks_alive;                /* its four tasks */
+    bool tasks_stuck;                /* they don't end when asked */
+    bool save_fails;                 /* it can't keep its node key in NVS */
+    microlink_t *last;
+    uint32_t ha_ip;                  /* a peer in the netmap: Home Assistant */
+    bool ha_online, ha_direct;
+} ml;
+
+microlink_t *microlink_init(const microlink_config_t *config)
+{
+    ml.inits++;
+    microlink_t *m = calloc(1, sizeof(*m));
+    CHECK(m);
+    m->config = *config;
+    m->state = ML_STATE_IDLE;
+    ml.cfg = *config;
+    snprintf(ml.auth_key, sizeof(ml.auth_key), "%s", config->auth_key ? config->auth_key : "(null)");
+    if (!ml.save_fails && nvs_find(TS_ML_NVS_NS, TS_ML_NODE_KEY) < 0) {
+        nvs_handle_t h;
+        nvs_open(TS_ML_NVS_NS, NVS_READWRITE, &h);
+        nvs_set_blob(h, TS_ML_NODE_KEY, "k", 32);
+    }
+    ml.last = m;
+    return m;
+}
+
+esp_err_t microlink_start(microlink_t *m)
+{
+    ml.starts++;
+    ml.tasks_alive = true;
+    m->state = ML_STATE_CONNECTING;
+    return ESP_OK;
+}
+
+EventBits_t xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits)
+{
+    (void)group;
+    if ((bits & ML_EVT_SHUTDOWN_REQUEST) && !ml.tasks_stuck) {
+        ml.tasks_alive = false;
+    }
+    return bits;
+}
+
+TaskHandle_t xTaskGetHandle(const char *name)
+{
+    for (size_t i = 0; i < sizeof(ML_TASKS) / sizeof(ML_TASKS[0]); i++) {
+        if (!strcmp(name, ML_TASKS[i])) {
+            return ml.tasks_alive ? (TaskHandle_t)&ml : NULL;
+        }
+    }
+    return NULL;
+}
+
+void microlink_destroy(microlink_t *m)
+{
+    CHECK(!ml.tasks_alive || m->state == ML_STATE_IDLE);   /* never under running tasks */
+    ml.destroys++;
+    if (m == ml.last) {
+        ml.last = NULL;
+    }
+    free(m);
+}
+
+microlink_state_t microlink_get_state(const microlink_t *m)
+{
+    return m->state;
+}
+
+uint32_t microlink_get_vpn_ip(const microlink_t *m)
+{
+    return m->vpn_ip;
+}
+
+int microlink_get_peer_count(const microlink_t *m)
+{
+    (void)m;
+    return ml.ha_ip ? 1 : 0;
+}
+
+const char *microlink_get_self_name(const microlink_t *m)
+{
+    (void)m;
+    return "muse-p4-86-a1b2c3.tail1234.ts.net";
+}
+
+int64_t microlink_get_key_expiry(const microlink_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+esp_err_t microlink_get_peer_info(const microlink_t *m, int index, microlink_peer_info_t *info)
+{
+    (void)m;
+    if (index != 0 || !ml.ha_ip) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    memset(info, 0, sizeof(*info));
+    info->vpn_ip = ml.ha_ip;
+    info->online = ml.ha_online;
+    info->direct_path = ml.ha_direct;
+    return ESP_OK;
+}
+
+uint32_t microlink_resolve(const microlink_t *m, const char *hostname)
+{
+    (void)m;
+    return !strcmp(hostname, "homeassistant") ? ml.ha_ip : 0;
+}
+
+esp_err_t microlink_rebind(microlink_t *m)
+{
+    (void)m;
+    ml.rebinds++;
+    return ESP_OK;
+}
+
+esp_err_t microlink_factory_reset(void)
+{
+    CHECK(!ml.tasks_alive);   /* its tasks write that NVS */
+    ml.factory_resets++;
+    ns_erase(TS_ML_NVS_NS);
+    ns_erase("ml_peers");
+    return ESP_OK;
+}
+
+/* ---- FreeRTOS, events, Wi-Fi and the rest ---- */
+
+static uint32_t pending;
+
+BaseType_t xTaskNotify(TaskHandle_t task, uint32_t value, eNotifyAction action)
+{
+    CHECK(task == s_task && action == eSetBits);
+    pending |= value;
+    return pdPASS;
+}
+
+BaseType_t xTaskNotifyWait(uint32_t clear_on_entry, uint32_t clear_on_exit, uint32_t *value, TickType_t wait)
+{
+    (void)clear_on_entry;
+    (void)clear_on_exit;
+    (void)wait;
+    *value = pending;
+    pending = 0;
+    return pdTRUE;
+}
+
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                   UBaseType_t prio, TaskHandle_t *handle, BaseType_t core)
+{
+    (void)fn;
+    (void)name;
+    (void)stack;
+    (void)arg;
+    (void)prio;
+    (void)handle;
+    (void)core;
+    return pdFAIL;   /* the cases drive ts_step() themselves */
+}
+
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task)
+{
+    (void)task;
+    return 1000;
+}
+
+esp_event_base_t IP_EVENT = "IP_EVENT";
+
+esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id, esp_event_handler_t handler,
+                                              void *arg, esp_event_handler_instance_t *instance)
+{
+    (void)base;
+    (void)id;
+    (void)handler;
+    (void)arg;
+    (void)instance;
+    return ESP_OK;
+}
+
+static uint32_t wifi_ip;   /* 0: Wi-Fi has no address */
+
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *if_key)
+{
+    return !strcmp(if_key, "WIFI_STA_DEF") ? (esp_netif_t *)&wifi_ip : NULL;
+}
+
+esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *ip_info)
+{
+    CHECK(netif == (esp_netif_t *)&wifi_ip);
+    memset(ip_info, 0, sizeof(*ip_info));
+    ip_info->ip.addr = wifi_ip;
+    return ESP_OK;
+}
+
+esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
+{
+    static const uint8_t m[6] = { 0x10, 0x20, 0x30, 0xa1, 0xb2, 0xc3 };
+    memcpy(mac, m, sizeof(m));
+    return ESP_OK;
+}
+
+const esp_app_desc_t *esp_app_get_description(void)
+{
+    static const esp_app_desc_t d = { .version = "test" };
+    return &d;
+}
+
+size_t heap_caps_get_free_size(int caps)
+{
+    return caps == MALLOC_CAP_INTERNAL ? 120000 : 20000000;
+}
+
+size_t heap_caps_get_minimum_free_size(int caps)
+{
+    return caps == MALLOC_CAP_INTERNAL ? 100000 : 19000000;
+}
+
+size_t heap_caps_get_largest_free_block(int caps)
+{
+    (void)caps;
+    return 60000;
+}
+
+/* ---- muse_time.c and the WireGuard timestamps' floor ---- */
+
+static bool synced;
+static uint32_t syncs;
+
+void muse_time_set_zone(void)
+{
+}
+
+void muse_time_start(void (*n)(void))
+{
+    (void)n;
+}
+
+bool muse_time_synced(void)
+{
+    return synced;
+}
+
+uint32_t muse_time_syncs(void)
+{
+    return syncs;
+}
+
+const char *muse_time_server(void)
+{
+    return "pool.ntp.org";
+}
+
+static uint64_t floor_given;   /* what the task handed the timestamps */
+static uint64_t wg_now;        /* the timestamps' clock, Unix seconds (0: not set) */
+
+void wireguard_platform_set_time_floor(uint64_t unix_seconds)
+{
+    floor_given = unix_seconds;
+}
+
+uint64_t wireguard_platform_time_now(void)
+{
+    return wg_now;
+}
+
+/* ---- driving it ---- */
+
+static int ha_calls;
+
+static void on_ha(void *arg)
+{
+    CHECK(arg == &ha_calls);
+    ha_calls++;
+}
+
+static void boot(void)
+{
+    s_task = (TaskHandle_t)&pending;
+    muse_ts_set_ha_listener(on_ha, &ha_calls);
+    ts_init();
+}
+
+/* One pass of the task, then a second goes by. */
+static void step(void)
+{
+    uint32_t bits = pending;
+    pending = 0;
+    ts_step(bits);
+    clock_us += 1000000;
+}
+
+static void run(int seconds)
+{
+    for (int i = 0; i < seconds; i++) {
+        step();
+    }
+}
+
+static void wifi(bool up)
+{
+    wifi_ip = up ? 0x0A000002u : 0;
+    ip_event_got_ip_t ev = { .ip_changed = true };
+    on_ip_event(NULL, IP_EVENT, up ? IP_EVENT_STA_GOT_IP : IP_EVENT_STA_LOST_IP, up ? &ev : NULL);
+}
+
+static const char *command(const char *cmd, const char *value)
+{
+    static char res[56];
+    CHECK(muse_ts_command(cmd, value, res, sizeof(res)));
+    return res;
+}
+
+static const char *state(void)
+{
+    static char line[56];
+    muse_ts_command("ts.status", "", line, sizeof(line));
+    return line;
+}
+
+/* The running session connects: its address, its registration authorized. */
+static void connect_session(void)
+{
+    CHECK(ml.last && s_ml == ml.last);
+    ml.last->muse_reg = ML_REG_OK;
+    ml.last->state = ML_STATE_CONNECTED;
+    ml.last->vpn_ip = 0x64400102u;
+}
+
+/* ---- cases ---- */
+
+/* 0: the first join sends the key once and keeps the joined flag; later sessions go on the node key. */
+static void first_join(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    boot();
+    step();
+    CHECK(ml.starts == 0);                     /* no Wi-Fi yet */
+    CHECK_STR(state(), "waiting for Wi-Fi");
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    CHECK_STR(ml.auth_key, KEY);
+    CHECK(ml.cfg.disco_heartbeat_ms == 5000);
+    CHECK_STR(state(), "connecting");
+    CHECK(stored_u8(TS_KEY_JOINED) == -1);
+    connect_session();
+    step();
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);
+    CHECK(logged("on the tailnet: 100.64.1.2"));
+    CHECK_STR(state(), "connected 100.64.1.2 - 0 peers");
+    CHECK_STR(command("ts.name", "kitchen"), "ok");   /* a restart, on the node key */
+    step();
+    CHECK(ml.starts == 2 && ml.destroys == 1);
+    CHECK_STR(ml.auth_key, "");
+    CHECK_STR(ml.cfg.device_name, "kitchen");
+    /* The key can go now: the panel stays on the tailnet. */
+    CHECK_STR(command("ts.authkey", ""), "ok: cleared");
+    step();
+    CHECK(ml.starts == 2 && s_ml);
+}
+
+/* 1: connected with no tailnet address, or waiting for an admin's approval, isn't joined. */
+static void not_joined_yet(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    ml.last->state = ML_STATE_CONNECTED;   /* no address, no registration answer */
+    run(3);
+    CHECK(stored_u8(TS_KEY_JOINED) == -1);
+    ml.last->state = ML_STATE_REGISTERING;
+    ml.last->muse_reg = ML_REG_UNAPPROVED;
+    step();
+    CHECK_STR(state(), "waiting for approval");
+    run(30 * 60);                          /* it waits, session and all */
+    CHECK(ml.starts == 1 && ml.destroys == 0);
+    CHECK(stored_u8(TS_KEY_JOINED) == -1);
+    connect_session();                     /* approved */
+    step();
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);
+}
+
+/* 2: a first join's key the server refuses isn't sent again until ts.authkey sets one. */
+static void refused_first_key(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    ml.last->muse_reg = ML_REG_REFUSED;
+    step();
+    CHECK(!s_ml && ml.destroys == 1);
+    CHECK(logged("refused the auth key"));
+    CHECK_STR(state(), "auth key refused");
+    run(60 * 60);
+    CHECK(ml.starts == 1);
+    CHECK_STR(state(), "auth key refused");
+    CHECK_STR(command("ts.authkey", KEY2), "ok: saved");
+    step();
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY2);
+    /* A login the server wants instead (AuthURL) counts the same. */
+    ml.last->muse_reg = ML_REG_NEEDS_LOGIN;
+    step();
+    CHECK(!s_ml);
+    run(10 * 60);
+    CHECK(ml.starts == 2);
+}
+
+/* 3: a joined panel's node key turned down: its auth key next; that turned down too: nothing more. */
+static void joined_node_key_refused(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    CHECK_STR(ml.auth_key, "");                /* joined: the node key alone */
+    ml.last->muse_reg = ML_REG_NEEDS_LOGIN;    /* the machine was removed, or its key expired */
+    step();
+    CHECK(!s_ml);
+    CHECK(logged("refused the node key"));
+    run(4);
+    CHECK(ml.starts == 1);                     /* a short pause first */
+    run(2);
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY);
+    ml.last->muse_reg = ML_REG_REFUSED;
+    step();
+    CHECK(!s_ml);
+    CHECK_STR(state(), "auth key refused");
+    run(60 * 60);
+    CHECK(ml.starts == 2);
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);      /* still joined: only ts.forget clears it */
+}
+
+/* 4: joined, no key, the node key turned down: it waits for one. */
+static void joined_without_key_refused(void)
+{
+    put_u8(TS_KEY_JOINED, 1);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    CHECK_STR(ml.auth_key, "");
+    ml.last->muse_reg = ML_REG_REFUSED;
+    step();
+    CHECK(!s_ml && ml.destroys == 1);   /* not left to re-register every 30 s */
+    CHECK_STR(state(), "node key refused");
+    run(60 * 60);
+    CHECK(ml.starts == 1);
+    CHECK_STR(command("ts.authkey", KEY), "ok: saved");
+    step();
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY);
+}
+
+/* 5: a joined panel that doesn't connect tries the other way after 2 minutes, then 4; time without
+ * Wi-Fi doesn't count. */
+static void switch_ways(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    CHECK_STR(ml.auth_key, "");
+    run(118);
+    CHECK(ml.starts == 1);
+    run(4);
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY);
+    CHECK(logged("joining again with the auth key"));
+    wifi(false);
+    run(10 * 60);                              /* Wi-Fi down: not the key's fault */
+    CHECK(ml.starts == 2);
+    wifi(true);
+    step();
+    CHECK(ml.rebinds >= 1);
+    run(230);
+    CHECK(ml.starts == 2);
+    run(15);
+    CHECK(ml.starts == 3);                     /* 4 minutes this time */
+    CHECK_STR(ml.auth_key, "");
+    connect_session();
+    step();
+    CHECK(s_switch_ms == SWITCH_MIN_MS);       /* a connection starts the count over */
+}
+
+/* 6: tasks that don't end keep their session's memory and hold off the next one until they do. */
+static void stuck_tasks(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    ml.tasks_stuck = true;
+    int64_t before = clock_us;
+    CHECK_STR(command("ts.down", ""), "ok");
+    step();
+    CHECK(clock_us - before >= STOP_WAIT_MS * 1000LL);   /* it waited for them */
+    CHECK(ml.destroys == 0 && s_stuck);
+    CHECK_STR(state(), "stuck");
+    CHECK_STR(command("ts.up", ""), "ok");
+    run(60);
+    CHECK(ml.starts == 1);
+    ml.tasks_stuck = false;
+    ml.tasks_alive = false;                    /* they end at last */
+    step();
+    CHECK(ml.destroys == 1 && !s_stuck);
+    CHECK(logged("ended at last"));
+    run(2);
+    CHECK(ml.starts == 2);
+}
+
+/* 7: ts.forget wipes MicroLink's keys only once its tasks have ended, and nothing starts before. */
+static void forget_waits(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    connect_session();
+    step();
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);
+    CHECK(nvs_find(TS_ML_NVS_NS, TS_ML_NODE_KEY) >= 0);
+    ml.tasks_stuck = true;
+    CHECK_STR(command("ts.forget", ""), "ok: leaving the tailnet");
+    step();
+    CHECK(s_stuck && ml.factory_resets == 0);
+    run(60);
+    CHECK(ml.factory_resets == 0 && ml.starts == 1);
+    ml.tasks_stuck = false;
+    ml.tasks_alive = false;
+    step();
+    CHECK(ml.factory_resets == 1);
+    CHECK(nvs_find(TS_ML_NVS_NS, TS_ML_NODE_KEY) < 0);
+    CHECK(stored_u8(TS_KEY_JOINED) == -1 || stored_u8(TS_KEY_JOINED) == 0);
+    CHECK(logged("remove the old machine"));
+    run(60);
+    CHECK(ml.starts == 1);                     /* no key left */
+    CHECK_STR(state(), "no auth key");
+}
+
+/* 8: a node key MicroLink couldn't save: no registration (each start would be a new machine). */
+static void unsaved_node_key(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    ml.save_fails = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.inits == 1 && ml.starts == 0 && ml.destroys == 1);
+    CHECK(logged("couldn't save its node key"));
+    CHECK_STR(state(), "node key not saved");
+    run(4);
+    CHECK(ml.inits == 1);
+    run(2);
+    CHECK(ml.inits == 2 && ml.starts == 0);    /* tried again after 5 s, then 10, 20 ... */
+    ml.save_fails = false;
+    run(11);
+    CHECK(ml.inits == 3 && ml.starts == 1);
+}
+
+/* 9: the time floor: handed to the timestamps at the start, and kept ahead of them while a session
+ * runs, one write about every ten minutes. */
+static void time_floor_kept(void)
+{
+    nvs_handle_t h;
+    nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    nvs_set_u32(h, TS_KEY_TFLOOR, 1800000000u);
+    boot();
+    CHECK(floor_given == 1800000000u);
+    wg_now = 1800000000u;
+    run(30 * 60);                              /* no session: nothing written */
+    CHECK(stored_u32(TS_KEY_TFLOOR) == 1800000000u);
+    put_str(TS_KEY_AUTHKEY, KEY);
+    synced = true;
+    wifi(true);
+    CHECK_STR(command("ts.up", ""), "ok");
+    step();
+    CHECK(s_ml);
+    CHECK(stored_u32(TS_KEY_TFLOOR) == 1800000000u + TS_FLOOR_AHEAD_S);
+    int writes = nvs_writes;
+    wg_now += TS_FLOOR_AHEAD_S / 2 - 1;
+    step();
+    CHECK(nvs_writes == writes);
+    wg_now += 1;
+    step();
+    CHECK(stored_u32(TS_KEY_TFLOOR) == 1800000000u + TS_FLOOR_AHEAD_S / 2 + TS_FLOOR_AHEAD_S);
+}
+
+/* 10: without SNTP it waits 20 s from the IP before it joins. */
+static void clock_wait(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 0);
+    CHECK_STR(state(), "waiting for the clock");
+    run(18);
+    CHECK(ml.starts == 0);
+    run(2);
+    CHECK(ml.starts == 1);
+}
+
+/* 11: Home Assistant's URL while connected with it in the netmap; the listener on every change. */
+static void home_assistant_url(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_str(TS_KEY_HA, "100.101.102.103:8123");
+    synced = true;
+    boot();
+    char url[48] = "";
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));
+    wifi(true);
+    step();
+    CHECK(ml.cfg.priority_peer_ip == 0x64656667u);
+    ml.ha_ip = 0x64656667u;
+    ml.ha_online = true;
+    ml.ha_direct = true;
+    step();
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));   /* not connected yet */
+    CHECK(ha_calls == 0);
+    connect_session();
+    step();
+    CHECK(muse_ts_ha_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.101.102.103:8123");
+    CHECK(ha_calls == 1 && muse_ts_ha_epoch() == 1);
+    CHECK(!logged("100.101.102.103"));          /* never the address in the log */
+    run(5);
+    CHECK(ha_calls == 1);
+    CHECK_STR(command("ts.down", ""), "ok");
+    step();
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));
+    CHECK(ha_calls == 2 && muse_ts_ha_epoch() == 2);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        return 2;
+    }
+    switch (atoi(argv[1])) {
+    case 0: first_join(); break;
+    case 1: not_joined_yet(); break;
+    case 2: refused_first_key(); break;
+    case 3: joined_node_key_refused(); break;
+    case 4: joined_without_key_refused(); break;
+    case 5: switch_ways(); break;
+    case 6: stuck_tasks(); break;
+    case 7: forget_waits(); break;
+    case 8: unsaved_node_key(); break;
+    case 9: time_floor_kept(); break;
+    case 10: clock_wait(); break;
+    case 11: home_assistant_url(); break;
+    default: return 2;
+    }
+    for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */
+        char piece[9];
+        memcpy(piece, KEY + i, 8);
+        piece[8] = '\0';
+        CHECK(!strstr(logs, piece));
+        memcpy(piece, KEY2 + i, 8);
+        CHECK(!strstr(logs, piece));
+    }
+    return 0;
+}

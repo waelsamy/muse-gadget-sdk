@@ -64,5 +64,16 @@ void wireguard_tai64n_now(uint8_t *output);
 // Is the system under load - i.e. should we generate cookie reply message in response to initiation messages
 bool wireguard_is_under_load();
 
+// Muse: wireguard_tai64n_now() never goes below this Unix time plus the uptime
+// since this call, nor below the last value it gave. The app keeps a floor
+// ahead of every timestamp sent, so a restart without a set clock goes on
+// from there.
+void wireguard_platform_set_time_floor(uint64_t unix_seconds);
+
+// Muse: Unix seconds as the timestamps see them now (the greater of the wall
+// clock and the floor, never less than the last one sent); 0 while there's
+// no clock, no floor and no stamp yet. What the app's floor is kept ahead of.
+uint64_t wireguard_platform_time_now(void);
+
 
 #endif /* _WIREGUARD_PLATFORM_H_ */

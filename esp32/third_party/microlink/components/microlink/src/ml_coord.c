@@ -34,6 +34,7 @@
 #include "mbedtls/base64.h"
 #include "mbedtls/error.h"
 #include "mbedtls/net_sockets.h"
+#include "mbedtls/platform_util.h"   /* Muse: mbedtls_platform_zeroize */
 #include <string.h>
 #include <errno.h>
 
@@ -899,8 +900,17 @@ static int do_h2_preface(microlink_t *ml, ml_noise_state_t *noise) {
  * State: REGISTER - Send RegisterRequest, parse RegisterResponse
  * ========================================================================== */
 
+/* Muse: the RegisterRequest's copies of the auth key are wiped before they're freed. */
+static void free_wiped(void *buf, size_t len) {
+    if (buf) {
+        mbedtls_platform_zeroize(buf, len);
+        free(buf);
+    }
+}
+
 static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     int64_t t_reg_start = esp_timer_get_time();
+    ml->muse_reg = ML_REG_UNKNOWN;   /* Muse: this registration's answer, once read */
 
     /* Build RegisterRequest JSON */
     cJSON *root = cJSON_CreateObject();
@@ -963,6 +973,11 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     }
 
     char *json_str = cJSON_PrintUnformatted(root);
+    /* Muse: cJSON's own copy of the auth key goes too. */
+    cJSON *auth_key = cJSON_GetObjectItem(cJSON_GetObjectItem(root, "Auth"), "AuthKey");
+    if (cJSON_IsString(auth_key) && auth_key->valuestring) {
+        mbedtls_platform_zeroize(auth_key->valuestring, strlen(auth_key->valuestring));
+    }
     cJSON_Delete(root);
     if (!json_str) return -1;
 
@@ -971,7 +986,7 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
 
     /* Build HTTP/2 HEADERS + DATA frames */
     uint8_t *h2_buf = ml_psram_malloc(json_len + 512);
-    if (!h2_buf) { free(json_str); return -1; }
+    if (!h2_buf) { free_wiped(json_str, json_len); return -1; }
 
     int h2_pos = 0;
 
@@ -980,23 +995,23 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
                                               "POST", "/machine/register",
                                               CTRL_HOST(ml), "application/json",
                                               1, false);
-    if (hdr_len < 0) { free(json_str); free(h2_buf); return -1; }
+    if (hdr_len < 0) { free_wiped(json_str, json_len); free_wiped(h2_buf, json_len + 512); return -1; }
     h2_pos += hdr_len;
 
     /* DATA frame (JSON body, END_STREAM) */
     int data_len = ml_h2_build_data_frame(h2_buf + h2_pos, json_len + 512 - h2_pos,
                                             (uint8_t *)json_str, json_len,
                                             1, true);
-    free(json_str);
-    if (data_len < 0) { free(h2_buf); return -1; }
+    free_wiped(json_str, json_len);
+    if (data_len < 0) { free_wiped(h2_buf, json_len + 512); return -1; }
     h2_pos += data_len;
 
     /* Encrypt and send as one Noise frame */
     if (noise_send(ml, noise, h2_buf, h2_pos) < 0) {
-        free(h2_buf);
+        free_wiped(h2_buf, json_len + 512);
         return -1;
     }
-    free(h2_buf);
+    free_wiped(h2_buf, json_len + 512);
 
     int64_t t_reg_sent = esp_timer_get_time();
     ESP_LOGI(TAG, "RegisterRequest sent (%d H2 bytes) [TIMING] send: %lld ms",
@@ -1150,6 +1165,30 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     }
     parse_start[parse_len] = saved;
     free(resp_buf);
+
+    /* Muse: what the control server made of it (ml->muse_reg), so the app can tell a refused key
+     * from a network that's down. Never the server's text: it could quote what was sent. */
+    {
+        cJSON *reg_err = cJSON_GetObjectItem(resp_json, "Error");
+        cJSON *auth_url = cJSON_GetObjectItem(resp_json, "AuthURL");
+        cJSON *authorized = cJSON_GetObjectItem(resp_json, "MachineAuthorized");
+        if (cJSON_IsString(reg_err) && reg_err->valuestring && reg_err->valuestring[0]) {
+            ml->muse_reg = ML_REG_REFUSED;
+        } else if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired")) ||
+                   (cJSON_IsString(auth_url) && auth_url->valuestring && auth_url->valuestring[0])) {
+            ml->muse_reg = ML_REG_NEEDS_LOGIN;
+        } else if (cJSON_IsFalse(authorized)) {
+            ml->muse_reg = ML_REG_UNAPPROVED;
+        } else {
+            ml->muse_reg = ML_REG_OK;
+        }
+        if (ml->muse_reg != ML_REG_OK) {
+            ESP_LOGW(TAG, "Registration not accepted: %s",
+                     ml->muse_reg == ML_REG_REFUSED ? "refused (the auth key?)"
+                     : ml->muse_reg == ML_REG_NEEDS_LOGIN ? "a login or a new auth key is needed"
+                                                          : "the machine waits for approval");
+        }
+    }
 
     /* Extract our VPN IP from Node.Addresses */
     cJSON *node = cJSON_GetObjectItem(resp_json, "Node");

@@ -32,7 +32,7 @@ there in every build, Kconfig included.
 | Commit | `4856f01da173e5ee6011e0f84ff9d51afa807412` (2026-10-20, "Keep net_io, derp_tx and coord stacks in PSRAM"), MicroLink 2.2.0 |
 | Trees | repository `77a7aa65d02e7d41dd6dcbe7cf32eb30daf81f55`, `components/microlink` `ad8db9c21cfc308ced45d6b24191f4f573415409`, `components/microlink/components/wireguard_lwip` `94d3d283ac35760119a706f05b8af3fa92558e0e` |
 | Also pinned by | ESP-KVM 0.67.0 (`7b61f7c`), as its `third_party/microlink` submodule |
-| Licenses | MicroLink: MIT, see [`LICENSE`](LICENSE) and its notices. wireguard-lwip: BSD-3-Clause, see [`components/microlink/components/wireguard_lwip/LICENSE`](components/microlink/components/wireguard_lwip/LICENSE). The X25519 code: MIT, see [`x25519-license.txt`](x25519-license.txt) |
+| Licenses | MicroLink: MIT, see [`LICENSE`](LICENSE) and its notices. wireguard-lwip: BSD-3-Clause, see [`components/microlink/components/wireguard_lwip/LICENSE`](components/microlink/components/wireguard_lwip/LICENSE). The X25519 code: MIT, see [`x25519-license.txt`](x25519-license.txt). The rest of the crypto code: [Third-party notices](#third-party-notices) |
 
 ## Read this first
 
@@ -55,12 +55,16 @@ there in every build, Kconfig included.
 | `components/microlink/src/ml_net_io.c` | upstream, modified by Meta: its packet copies come from PSRAM (`ml_psram_malloc`) | MIT |
 | `components/microlink/src/ml_derp.c` | upstream, modified by Meta: its packet and frame copies come from PSRAM, and its task closes the relay connection (socket and TLS context) when it ends, which nothing did: each stop leaked one of lwIP's sockets | MIT |
 | `components/microlink/src/ml_wg_mgr.c` | upstream, modified by Meta: DISCO's decrypted copy comes from PSRAM; when the task ends it clears its netif pointer under lwIP's core lock before freeing anything (it was cleared after the free, outside the lock), and wipes (`mbedtls_platform_zeroize`) and frees the WireGuard device (14 KB with its peers and their keys), which nothing did: each stop leaked it; the peers' endpoints (`wireguardif_update_endpoint`) and the netif's address change under the core lock, as the rest of its lwIP calls did; "DERP output cb: not connected", which runs under the core lock once per dropped packet, logs once every 10 s at most | MIT |
+| `components/microlink/src/ml_coord.c` | upstream, modified by Meta: notes what the control server made of each registration in `muse_reg` (authorized, refused, a login wanted or the node key expired, waiting for approval) and logs which, never the server's text; wipes the RegisterRequest's copies of the auth key (cJSON's, the JSON, the HTTP/2 frame) before freeing them | MIT |
+| `components/microlink/include/microlink_internal.h` | upstream, modified by Meta: `muse_reg` and its `ML_REG_*` values, read by `components/muse_ts` | MIT |
 | `components/microlink/src/microlink.c` | upstream, modified by Meta: its six queues are in PSRAM (`xQueueCreateWithCaps`, about 9 KB) | MIT |
 | `components/microlink/components/wireguard_lwip/src/wireguardif.c` | upstream, modified by Meta: no raw `printf` (it ran under lwIP's core lock and stalled lwIP on the UART); accepts only IPv4 packets addressed to this node, so nothing from the tailnet is forwarded on to the LAN or Muse's tunnel (IPv6 was let through unfiltered); `wireguardif_periodic()` holds the core lock while it touches the keypairs and sends keepalives, so they can't share a send counter with a data packet, and `wireguardif_connect_derp()` changes the endpoint under it too (the handshake's X25519 work runs outside it in both). The other way, lwIP forwarding into the tailnet, is refused by a forwarding hook built into lwIP (`components/muse_ts/lwip/muse_ts_lwip_hooks.h`): a check here couldn't tell a forwarded packet from the panel's own | BSD-3-Clause |
+| `components/microlink/components/wireguard_lwip/src/wireguard-platform-esp32.c`, `components/microlink/components/wireguard_lwip/src/wireguard-platform.h` | upstream, modified by Meta: the handshake timestamp never goes back: the greatest of the wall clock, a floor the app gives it (`wireguard_platform_set_time_floor()`, kept in NVS by `components/muse_ts`) plus the uptime since, and the last one plus a microsecond; `wireguard_platform_time_now()` says what that clock reads | BSD-3-Clause |
 | `README.md`, `UPSTREAM.sha256` | Meta | Apache-2.0 |
 
 Every change in the code is marked `Muse:` or is a `malloc` turned into
-`ml_psram_malloc` (an `xQueueCreate` into `xQueueCreateWithCaps`).
+`ml_psram_malloc` (an `xQueueCreate` into `xQueueCreateWithCaps`, a `free` of
+the RegisterRequest's buffers into `free_wiped`).
 The PSRAM copies are freed with `free()` as before: `heap_caps_malloc()`
 memory can be.
 
@@ -72,6 +76,49 @@ built).
 `UPSTREAM.sha256` holds the SHA-256 of every vendored file as it is at the
 pinned commit. `tests/test_muse_ts.py` checks that each file the table above
 doesn't list as modified still matches it.
+
+## Third-party notices
+
+The code MicroLink and wireguard-lwip carry from elsewhere, as their headers
+say:
+
+| Files | From | License |
+|---|---|---|
+| `components/microlink/src/x25519.c`, `components/microlink/components/wireguard_lwip/src/crypto/refc/x25519.c` | STROBE, Mike Hamburg, Copyright (c) 2015-2016 Cryptography Research, Inc. | MIT, [`x25519-license.txt`](x25519-license.txt) |
+| `components/microlink/components/wireguard_lwip/src/crypto/refc/blake2s.c`, `blake2s.h` | the reference code of RFC 7693 (BLAKE2), M-J. Saarinen and J-P. Aumasson, an IETF Trust Code Component | Simplified BSD License, below |
+| `components/microlink/components/wireguard_lwip/src/crypto/refc/poly1305-donna*` | poly1305-donna, Andrew Moon (https://github.com/floodyberry/poly1305-donna) | public domain or MIT |
+| `components/microlink/src/nacl_box.c`, `nacl_box.h` | after TweetNaCl (Bernstein, van Gastel, Janssen, Lange, Schwabe, Smetsers) and D. J. Bernstein's reference code | public domain |
+| `components/microlink/components/wireguard_lwip/src/crypto/refc/chacha20.c`, `chacha20poly1305.c` | wireguard-lwip, Daniel Hope, after D. J. Bernstein's ChaCha20 and the RFC 7539 construction | BSD-3-Clause, wireguard-lwip's `LICENSE` |
+
+RFC 7693's code, under the IETF Trust's Legal Provisions (section 4.e):
+
+> Copyright (c) 2015 IETF Trust and the persons identified as authors of the
+> code. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are
+> met:
+>
+> - Redistributions of source code must retain the above copyright notice,
+>   this list of conditions and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright
+>   notice, this list of conditions and the following disclaimer in the
+>   documentation and/or other materials provided with the distribution.
+> - Neither the name of Internet Society, IETF or IETF Trust, nor the names
+>   of specific contributors, may be used to endorse or promote products
+>   derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+> IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+> THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+> PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+> CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+> EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+> PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+> PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+> LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+> NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+> SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Updating
 

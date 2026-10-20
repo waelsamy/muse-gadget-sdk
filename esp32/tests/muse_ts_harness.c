@@ -238,6 +238,22 @@ static void authkey(void)
         CHECK(applies == 0);
         check_no_key(res, bad[i]);
     }
+    /* Tailscale's other secrets look like keys but can't register a machine: said so, never saved. */
+    static const char *const other[] = {
+        "tskey-client-kAbCdEf1CNTRL-0123456789abcdefghij",   /* an OAuth client secret */
+        "tskey-api-kAbCdEf1CNTRL-0123456789abcdefghij",      /* an API access token */
+        "tskey-scim-kAbCdEf1CNTRL-0123456789abcdefghij",
+        "tskey-webhook-kAbCdEf1CNTRL-0123456789abcdefghij",
+    };
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        CHECK(run("ts.authkey", other[i]));
+        CHECK_STR(res, "error: an OAuth or API secret, not an auth key");
+        CHECK_STR(stored(TS_KEY_AUTHKEY), KEY);
+        CHECK(applies == 0);
+        check_no_key(res, other[i]);
+        CHECK(!ts_authkey_ok(other[i]));
+    }
+    CHECK(ts_authkey_ok("tskey-kAbCdEf1CNTRL-0123456789abcdef"));   /* an older key's form */
     char longest[TS_AUTHKEY_MAX];
     memset(longest, 'a', sizeof(longest) - 1);
     memcpy(longest, "tskey-", 6);
@@ -286,7 +302,7 @@ static void ha_addresses(void)
           "homeassistant-in-the-garage-cupboard.tail1234.ts.net:8123" },
         { "http://a123456789b123456789c123456789d123456789e123456789f123456789xyz.ts.net:65535/",
           "a123456789b123456789c123456789d123456789e123456789f123456789xyz.ts.net:65535" },
-        { "192.168.86.110", "error: not a tailnet address (100.64.0.0/10)" },
+        { "192.168.1.10", "error: not a tailnet address (100.64.0.0/10)" },
         { "100.128.0.1", "error: not a tailnet address (100.64.0.0/10)" },
         { "100.63.255.255", "error: not a tailnet address (100.64.0.0/10)" },
         { "100.100.100.100", "error: 100.100.100.100 is Tailscale's DNS" },
@@ -493,6 +509,19 @@ static void session_rules(void)
     CHECK(ts_sends_key(true, true, true));     /* a new key, or the node key alone didn't connect */
     CHECK(!ts_sends_key(false, false, true));
     CHECK(!ts_sends_key(false, true, true));
+
+    /* ts_next_way(has_key, joined, key_turn, refused_key, refused_node) */
+    CHECK(ts_next_way(true, false, false, false, false) == TS_WAY_KEY);    /* the first join */
+    CHECK(ts_next_way(true, false, false, true, false) == TS_WAY_NONE);    /* its key refused: wait for a new one */
+    CHECK(ts_next_way(false, false, false, false, false) == TS_WAY_NONE);  /* nothing to join with */
+    CHECK(ts_next_way(true, true, false, false, false) == TS_WAY_NODE);    /* joined: the node key */
+    CHECK(ts_next_way(true, true, true, false, false) == TS_WAY_KEY);      /* a new key, or the node key failed */
+    CHECK(ts_next_way(true, true, true, true, false) == TS_WAY_NODE);      /* that key refused: the node key */
+    CHECK(ts_next_way(true, true, false, false, true) == TS_WAY_KEY);      /* the node key refused: the key */
+    CHECK(ts_next_way(true, true, false, true, true) == TS_WAY_NONE);      /* both refused */
+    CHECK(ts_next_way(false, true, false, false, false) == TS_WAY_NODE);   /* joined, key cleared */
+    CHECK(ts_next_way(false, true, true, false, false) == TS_WAY_NODE);    /* no key to turn to */
+    CHECK(ts_next_way(false, true, false, false, true) == TS_WAY_NONE);    /* the machine is gone, no key */
 }
 
 /* 7: lwIP's forwarding hook: nothing is forwarded into 100.64.0.0/10, the rest is lwIP's to decide. */
@@ -523,6 +552,23 @@ static void forwarding_hook(void)
     }
 }
 
+/* 8: the time floor: rewritten once the timestamps' clock is within half of it, kept ahead of it. */
+static void time_floor(void)
+{
+    uint32_t next = 0;
+    CHECK(!ts_floor_due(0, 0, &next));                       /* no clock, no floor: nothing to keep */
+    CHECK(ts_floor_due(1800000000u, 0, &next));              /* none yet */
+    CHECK(next == 1800000000u + TS_FLOOR_AHEAD_S);
+    uint32_t stored = next;
+    CHECK(!ts_floor_due(1800000000u + TS_FLOOR_AHEAD_S / 2 - 1, stored, &next));
+    CHECK(ts_floor_due(1800000000u + TS_FLOOR_AHEAD_S / 2, stored, &next));
+    CHECK(next == 1800000000u + TS_FLOOR_AHEAD_S / 2 + TS_FLOOR_AHEAD_S);
+    CHECK(next > stored);                                    /* always ahead of every timestamp sent */
+    CHECK(ts_floor_due(1900000000u, stored, &next));         /* the clock ran past it (stored long ago) */
+    CHECK(next == 1900000000u + TS_FLOOR_AHEAD_S);
+    CHECK(!ts_floor_due(UINT32_MAX - 10, 0, &next));         /* past 2106: never a wrapped value */
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -537,6 +583,7 @@ int main(int argc, char **argv)
     case 5: status_text(); break;
     case 6: session_rules(); break;
     case 7: forwarding_hook(); break;
+    case 8: time_floor(); break;
     default: return 2;
     }
     return 0;

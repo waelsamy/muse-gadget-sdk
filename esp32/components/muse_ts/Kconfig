@@ -53,9 +53,12 @@ menu "Tailscale on the 86 panel (experimental)"
         help
             A Tailscale auth key (tskey-auth-...), used while NVS holds no
             ts/authkey. A bin built with one holds the key: set it only in a
-            build directory's sdkconfig, never in a tracked overlay. Prefer
-            ts.authkey, which keeps it out of the bin. A reusable,
-            pre-approved, tagged key that isn't ephemeral suits a panel.
+            build directory's sdkconfig, never in a tracked overlay, and with
+            idf.py menuconfig: a value typed into the file under its
+            "# default:" line is printed in the build log. Prefer ts.authkey,
+            which keeps it out of the bin and the log. The panel needs the
+            key once (it joins with its node key after that): make it
+            one-off, pre-approved and tagged, not ephemeral.
 
     config MUSE_HOME_TS_HA
         string "Home Assistant's tailnet address seed"
@@ -106,7 +109,7 @@ menu "Tailscale on the 86 panel (experimental)"
         default ""
         help
             The Home page's clock time zone, as a POSIX TZ string: <+04>-4 is
-            the UAE (UTC+4). Empty: UTC. Set it in a build directory's
-            sdkconfig.
+            the UAE (UTC+4), which devices/sdkconfig.muse-tailscale sets.
+            Empty: UTC.
 
 endmenu
