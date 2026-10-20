@@ -586,7 +586,7 @@ def code(path):
 class P4_86Driver(unittest.TestCase):
     DRIVER = MUSE / "boards/board_waveshare_p4_4b.c"
     P4_86 = ("CONFIG_MUSE_BOARD_WAVESHARE_P4_86=1", "CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1",
-             "CONFIG_ESP_TASK_WDT_INIT=1", "CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2")
+             "CONFIG_ESP_TASK_WDT_INIT=1", "CONFIG_ESP_TASK_WDT_PANIC=1", "CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2")
 
     @classmethod
     def setUpClass(cls):
@@ -645,10 +645,12 @@ class P4_86Driver(unittest.TestCase):
         start = re.search(r"static lv_display_t \*display_start\(lv_indev_t \*\*touch\)\s*\{(.*?)\n\}",
                           p4_86, flags=re.S).group(1)
         self.assertIn("lv_timer_create(feed_watchdog, 1000, NULL);", start)
-        # A build directory without the watchdog stops with an #error.
-        with self.assertRaises(subprocess.CalledProcessError) as stopped:
-            preprocess(self.DRIVER, *(d for d in self.P4_86 if "TASK_WDT" not in d))
-        self.assertIn("needs its task watchdog", stopped.exception.stderr)
+        # A build directory without the watchdog, or with one that only logs, stops with an #error.
+        for left_out in ("TASK_WDT", "TASK_WDT_PANIC"):
+            with self.subTest(left_out=left_out):
+                with self.assertRaises(subprocess.CalledProcessError) as stopped:
+                    preprocess(self.DRIVER, *(d for d in self.P4_86 if left_out not in d))
+                self.assertIn("needs its task watchdog", stopped.exception.stderr)
 
     def test_a_drifting_finger_keeps_the_screens_microphone(self):
         # On a screen 600 px wide or more, such as the 86 panel's 720, the
