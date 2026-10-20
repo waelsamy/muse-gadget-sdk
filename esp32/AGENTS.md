@@ -428,8 +428,9 @@ the setup, the commands and what hasn't been verified.
   `MUSE_TAILSCALE=1 tools/muse/board.sh build|flash p4-86` builds it
   in `build-muse-waveshare-p4-86-tailscale/` with
   `devices/sdkconfig.muse-tailscale`; the stock build, and every other
-  board's, must stay byte-identical with it off. Keep every call into it,
-  and its hook in `muse_home/port/ha_port.c`, inside
+  board's, must stay byte-identical with it off: build them before and after
+  a change and compare with `tools/muse/same_build.py`. Keep every call into
+  it, and its hook in `muse_home/port/ha_port.c`, inside
   `#if CONFIG_MUSE_HOME_TAILSCALE` (`tests/test_muse_ts.py` checks).
 - The firmware forwards between interfaces (`CONFIG_LWIP_IP_FORWARD`, NAPT for
   Muse's tunnel). `components/muse_ts/CMakeLists.txt` builds a forwarding
@@ -437,25 +438,34 @@ the setup, the commands and what hasn't been verified.
   forwarded into the tailnet; the test checks lwIP's `ip4.c` gets it in that
   build alone. Don't try to block forwarding in a netif's output function:
   lwIP doesn't say there which interface a forwarded packet came in on.
+- `muse_ts.c`'s session decisions (when to join, with which key, refusals,
+  the switch between keys, stops, `ts.forget`, the time floor) run on the
+  host in `tests/muse_ts_session_harness.c` against a fake MicroLink
+  (`tests/muse_ts_fakes/`): a change there needs a case there.
 - The auth key and Home Assistant's tailnet address are runtime settings:
   NVS namespace `ts`, set with `ts.authkey`, `ts.ha` and the other `ts.*`
   setup commands. Their seeds (`CONFIG_MUSE_HOME_TS_AUTHKEY`, `_HA`,
-  `_HOSTNAME`) go only in a build directory's `sdkconfig`, never in
-  `devices/`. Never echo, log or commit an auth key, and never put one in
-  MicroLink's own `CONFIG_ML_TAILSCALE_AUTH_KEY` (the build stops).
+  `_HOSTNAME`) go only in a build directory's `sdkconfig`, set with
+  menuconfig (a value typed under its `# default:` line is printed in the
+  build log), never in `devices/`. Never echo, log or commit an auth key,
+  and never put one in MicroLink's own `CONFIG_ML_TAILSCALE_AUTH_KEY` (the
+  build stops). The setup the README gives is a one-off, pre-approved,
+  tagged key, cleared once the panel has joined.
 - Don't test against the user's tailnet unless asked: joining makes a new
   machine in their admin console.
 - MicroLink is a client built by reverse engineering Tailscale's protocol,
   not Tailscale's software: fine for the user's own panel, a legal review
   before anything ships. Its files keep their licenses (MIT, wireguard-lwip's
-  BSD-3-Clause); every change to them is listed in
+  BSD-3-Clause, and the crypto code's own, listed under its third-party
+  notices); every change to them is listed in
   `third_party/microlink/README.md`, and `UPSTREAM.sha256` there lets the
   test check the rest are upstream's.
 - Home Assistant's layer only gets a hook: Tailscale's way to Home Assistant
-  coming or going kicks an offline link (after an attempt under way ends),
-  never from `HA_AUTH_FAILED` and never a drop. The endpoint order (local,
-  tailnet, Home Assistant Cloud) is for the simulator's failover work;
-  `components/muse_ts/README.md` says how it plugs in.
+  appearing kicks an offline link (after an attempt under way ends), never
+  from `HA_AUTH_FAILED`, never when it goes away and never a drop. The
+  endpoint order (local, tailnet, Home Assistant Cloud) and the fail-back
+  that prefers the tailnet to the Cloud are for the simulator's failover
+  work; `components/muse_ts/README.md` says how it plugs in.
 
 ### OSTB EchoEar-2ST (experimental)
 
@@ -688,7 +698,9 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license),
 Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0), MicroLink in
 `third_party/microlink/` (MIT; its wireguard-lwip BSD-3-Clause; its X25519
-MIT) and the home pages'
+MIT; RFC 7693's BLAKE2s under the IETF Trust's Simplified BSD License;
+poly1305-donna and the TweetNaCl-derived code public domain, as its README's
+third-party notices say) and the home pages'
 fonts and Lottie in `components/muse_home/assets/` (Inter, SIL OFL 1.1;
 LVGL's sample, MIT; its `README.md` says where they're from).
 Each third-party file is listed under License in `README.md` and the root
