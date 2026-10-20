@@ -210,10 +210,11 @@ panel, but without touch input, a voice turn or the relays switching.
   firmware for them can come and go without touching NVS. Only a panel coming
   from Waveshare's firmware, or anything else with its own partition table,
   needs `idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT erase-flash`
-  before its first flash, which also wipes pairing and Wi-Fi. Never erase a
-  panel that already runs Muse. A bigger table would have to end its app
-  slots below 16 MB: from quad flash, a P4 runs code above that only with
-  the experimental `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`.
+  before its first flash, which also wipes pairing and Wi-Fi; back it up
+  first (`devices/README.md`). Never erase a panel that already runs Muse.
+  A bigger table would have to end its app slots below 16 MB: from quad
+  flash, a P4 runs code above that only with the experimental
+  `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`.
 - Wi-Fi and Bluetooth come from their ESP32-C6 over ESP-Hosted. The host
   (`espressif/esp_hosted`, `~2.13.0` in `components/muse`, `main` and
   `tools/muse/c6_update`) has to match the C6's major.minor: a 3.x host gets

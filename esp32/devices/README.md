@@ -628,16 +628,23 @@ on the panel haven't been checked yet, so read those as what to expect. The
   reset logs says which one it is.
 - **Flash.** Both use [`partitions_muse.csv`](../partitions_muse.csv), like
   the other boards with the full UI, so moving between firmware for these
-  panels keeps pairing and Wi-Fi. Coming from Waveshare's firmware, back up
-  the flash and erase it once before the first flash, which wipes pairing and
-  Wi-Fi. Never erase a panel that already runs Muse.
+  panels keeps pairing and Wi-Fi. Set your SDK token in
+  `build-muse-waveshare-p4-<4b|86>/sdkconfig` (ignored by Git) before
+  building; [`AGENTS.md`](../AGENTS.md#build) says how. Coming from
+  Waveshare's firmware, back up the whole 32 MB flash and keep the backup
+  outside Git, then erase the flash once before the first flash, which wipes
+  pairing and Wi-Fi. Never erase a panel that already runs Muse.
 
   ```sh
-  python -m esptool --chip esp32p4 -p PORT -b 460800 read-flash 0 0x2000000 waveshare-p4-backup.bin
-  tools/muse/board.sh build p4-86                              # or p4-4b
-  idf.py -B build-muse-waveshare-p4-86 -p PORT erase-flash    # first time only
-  tools/muse/board.sh flash p4-86
+  python -m esptool --chip esp32p4 -p PORT -b 460800 read-flash 0 0x2000000 ~/waveshare-p4-backup.bin
+  tools/muse/board.sh build p4-<4b|86>
+  idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT erase-flash    # first time only
+  tools/muse/board.sh flash p4-<4b|86>
   ```
+
+  To go back to Waveshare's firmware, write the backup with
+  `write-flash 0 ~/waveshare-p4-backup.bin`, using the same chip, port and
+  baud.
 
 - **Chip revision.** The overlays build for silicon v1.x
   (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`), because the one 86 panel tried
