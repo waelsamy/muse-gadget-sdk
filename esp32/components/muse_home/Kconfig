@@ -1,0 +1,39 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+menu "Muse home panel"
+    depends on MUSE_BOARD_WAVESHARE_P4_86 || MUSE_BOARD_WAVESHARE_P4_4B
+
+    config MUSE_HOME_PANEL
+        bool "Home pages beside Muse's face"
+        default y
+        help
+            Five swiped pages for the home (Home, Dimmer, Climate, Settings
+            and the Effects lab) on a screen of their own, one swipe right
+            from the face. Swiping right past the Home page, or left past
+            the last one, goes back to the face. They need the LVGL options
+            in the P4 overlays (devices/sdkconfig.muse-waveshare-p4-*): Tiny
+            TTF, ThorVG with SVG and Lottie, snapshots and complex gradients.
+            Takes about 10 MB of PSRAM and 1.6 MB of flash, about half of it
+            the two fonts.
+
+    config MUSE_HOME_LAB
+        bool "Effects lab page"
+        depends on MUSE_HOME_PANEL
+        default y
+        help
+            The fifth page compares the P4 techniques the other pages use
+            with costlier live effects (a research page, not for a product).
+
+endmenu

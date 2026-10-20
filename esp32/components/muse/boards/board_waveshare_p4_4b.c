@@ -68,6 +68,10 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_LV_USE_THORVG
+#include "esp_heap_caps.h"
+#include "esp_pthread.h"
+#endif
 
 #include "muse_board.h"
 #include "muse_mem.h"
@@ -229,7 +233,23 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     adapter_cfg.task_core_id = MUSE_UI_CORE;
     adapter_cfg.task_priority = MUSE_UI_PRIORITY;
-    if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
+#if CONFIG_LV_USE_THORVG
+    /* lv_init starts ThorVG's workers, one per draw unit, as pthreads, and its
+     * rasterizer takes ~19 KB of stack: the 3 KB pthread default overflowed on
+     * the home pages' first SVG icon. The threads made here get 32 KB in PSRAM,
+     * then the default comes back. */
+    esp_pthread_cfg_t tvg_cfg = esp_pthread_get_default_config();
+    tvg_cfg.stack_size = 32 * 1024;
+    tvg_cfg.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    tvg_cfg.thread_name = "thorvg";
+    esp_pthread_set_cfg(&tvg_cfg);
+#endif
+    esp_err_t err = esp_lv_adapter_init(&adapter_cfg);
+#if CONFIG_LV_USE_THORVG
+    esp_pthread_cfg_t default_cfg = esp_pthread_get_default_config();
+    esp_pthread_set_cfg(&default_cfg);
+#endif
+    if (err != ESP_OK) {
         return NULL;
     }
 

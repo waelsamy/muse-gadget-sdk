@@ -97,3 +97,23 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # Static buffers in PSRAM: lwIP's and BT's, and those marked EXT_RAM_BSS_ATTR
 # (Muse's chat turn, the tunnel batch). The chip always has PSRAM.
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# The home pages (components/muse_home, CONFIG_MUSE_HOME_PANEL), with the
+# LVGL features the room-panel simulator was tuned with: Inter TTF fonts
+# through Tiny TTF, SVG icons and a Lottie drawn by ThorVG (whose draw threads
+# need the bigger stacks), snapshots, and gradients with up to eight stops.
+CONFIG_LV_USE_SNAPSHOT=y
+CONFIG_LV_USE_MATRIX=y
+CONFIG_LV_USE_FLOAT=y
+CONFIG_LV_USE_VECTOR_GRAPHIC=y
+CONFIG_LV_USE_THORVG=y
+CONFIG_LV_USE_THORVG_INTERNAL=y
+CONFIG_LV_USE_SVG=y
+CONFIG_LV_USE_LOTTIE=y
+CONFIG_LV_USE_TINY_TTF=y
+CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=512
+CONFIG_LV_USE_DRAW_SW_COMPLEX_GRADIENTS=y
+CONFIG_LV_GRADIENT_MAX_STOPS=8
+CONFIG_LV_DRAW_SW_SHADOW_CACHE_SIZE=128
+CONFIG_LV_DRAW_LAYER_SIMPLE_BUF_SIZE=196608
+CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768
