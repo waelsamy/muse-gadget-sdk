@@ -32,8 +32,8 @@
  *
  * MicroLink notes what the control server made of each registration (microlink_t.muse_reg, a Muse
  * patch). A way the server turns down, an auth key it refuses (bad, used, expired, revoked) or a node key
- * it no longer takes, isn't tried again until a setting changes: a joined panel tries the other way if it
- * has one, and otherwise the state says which key was refused (ts_next_way). A machine that waits for an
+ * it no longer takes, isn't tried again until a setting changes or an hour has gone by: a joined panel
+ * tries the other way if it has one, and otherwise the state says which key was refused (ts_next_way). A machine that waits for an
  * admin's approval keeps its session. A session is only taken as joined once it's connected with a
  * tailnet address and a registration that wasn't turned down.
  *
@@ -91,6 +91,8 @@ static const char *TAG = "muse_ts";
                                       * try three 25 s connects */
 #define RETRY_MIN_MS 5000
 #define RETRY_MAX_MS 60000
+#define REFUSED_HOLD_MS (60 * 60 * 1000)   /* a refused way gets one more try an hour on: it may not have
+                                            * been the key (the server's answers haven't been seen yet) */
 #define MEM_LOG_MS (10 * 60 * 1000)
 #define EXPIRY_CHECK_MS (60 * 60 * 1000)
 #define EXPIRY_WARN_S (14 * 24 * 3600)
@@ -148,7 +150,8 @@ static bool s_with_key;              /* this session sent the auth key */
 static bool s_key_turn;              /* a joined panel's next session sends it (new_key, switch_way) */
 static bool s_forget;                /* ts.forget: MicroLink's keys go once its tasks have ended */
 static bool s_refused_key;           /* the control server turned the auth key down, */
-static bool s_refused_node;          /* or the node key alone: until a setting changes (ts_next_way) */
+static bool s_refused_node;          /* or the node key alone: until a setting changes or an hour */
+static int64_t s_refused_at;         /* goes by (ts_next_way) */
 static bool s_unsaved;               /* MicroLink couldn't keep its node key in NVS */
 static uint32_t s_floor;             /* ts/tfloor as stored */
 static int64_t s_switch_ms = SWITCH_MIN_MS;
@@ -628,6 +631,7 @@ static void refused(void)
     } else {
         s_refused_node = true;
     }
+    s_refused_at = now_ms();
     ESP_LOGW(TAG, "the control server refused the %s",
              key ? "auth key: set a new one (ts.authkey)" : "node key (machine removed or expired?)");
     s_key_turn = !key;
@@ -688,6 +692,10 @@ static void reconcile(void)
         return;
     }
     if (!s_ml) {
+        if ((s_refused_key || s_refused_node) && t - s_refused_at >= REFUSED_HOLD_MS) {
+            s_refused_key = s_refused_node = false;
+            ESP_LOGI(TAG, "trying the refused way again, an hour on");
+        }
         bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
         if (s_set.enabled && can && next_way() != TS_WAY_NONE && s_have_ip && clock && !s_stuck && !s_forget
             && t >= s_retry_at) {

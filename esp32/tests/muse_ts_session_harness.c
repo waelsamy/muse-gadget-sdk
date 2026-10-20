@@ -712,19 +712,26 @@ static void refused_first_key(void)
     CHECK(!s_ml && ml.destroys == 1);
     CHECK(logged("refused the auth key"));
     CHECK_STR(state(), "auth key refused");
-    run(60 * 60);
+    run(59 * 60);
     CHECK(ml.starts == 1);
     CHECK_STR(state(), "auth key refused");
+    run(61);                                   /* an hour on: one more try, in case it wasn't the key */
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY);
+    CHECK(logged("trying the refused way again"));
+    ml.last->muse_reg = ML_REG_REFUSED;
+    step();
+    CHECK(!s_ml);
     CHECK_STR(command("ts.authkey", KEY2), "ok: saved");
     step();
-    CHECK(ml.starts == 2);
+    CHECK(ml.starts == 3);
     CHECK_STR(ml.auth_key, KEY2);
     /* A login the server wants instead (AuthURL) counts the same. */
     ml.last->muse_reg = ML_REG_NEEDS_LOGIN;
     step();
     CHECK(!s_ml);
     run(10 * 60);
-    CHECK(ml.starts == 2);
+    CHECK(ml.starts == 3);
 }
 
 /* 3: a joined panel's node key turned down: its auth key next; that turned down too: nothing more. */
@@ -751,9 +758,12 @@ static void joined_node_key_refused(void)
     step();
     CHECK(!s_ml);
     CHECK_STR(state(), "auth key refused");
-    run(60 * 60);
+    run(59 * 60);
     CHECK(ml.starts == 2);
     CHECK(stored_u8(TS_KEY_JOINED) == 1);      /* still joined: only ts.forget clears it */
+    run(61);                                   /* an hour on: the node key again first */
+    CHECK(ml.starts == 3);
+    CHECK_STR(ml.auth_key, "");
 }
 
 /* 4: joined, no key, the node key turned down: it waits for one. */
@@ -770,7 +780,7 @@ static void joined_without_key_refused(void)
     step();
     CHECK(!s_ml && ml.destroys == 1);   /* not left to re-register every 30 s */
     CHECK_STR(state(), "node key refused");
-    run(60 * 60);
+    run(59 * 60);
     CHECK(ml.starts == 1);
     CHECK_STR(command("ts.authkey", KEY), "ok: saved");
     step();

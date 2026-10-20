@@ -213,11 +213,13 @@ which only this build has.
   registration (a Muse change): authorized; an error (a bad, used, expired or
   revoked key); a login URL or an expired node key (a new key is needed); or
   waiting for an admin's approval. A way the server turns down stops the
-  session at once and isn't tried again until a `ts.*` setting changes or
-  the panel restarts: a joined panel goes on the other way five seconds later
-  if it has one, else the state says which key was refused. Without this
-  MicroLink would register again every 20 to 30 s, for ever, and the state
-  would only say `registering`. A machine waiting for approval keeps its
+  session at once and isn't tried again until a `ts.*` setting changes, the
+  panel restarts or an hour has passed (one more try, in case it wasn't the
+  key: no answer from Tailscale's server has been captured yet): a joined
+  panel goes on the other way five seconds later if it has one, else the
+  state says which key was refused. Without this MicroLink would register
+  again every 20 to 30 s, for ever, and the state would only say
+  `registering`. A machine waiting for approval keeps its
   session, so it connects once it's approved. The server's text is never
   logged.
 - **The node key must be kept.** MicroLink falls back, silently, to new keys
