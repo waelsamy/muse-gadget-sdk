@@ -134,9 +134,6 @@ endif()
 # (MUSE_TAILSCALE=1 tools/muse/board.sh build p4-86 gets it right).
 if(CONFIG_MUSE_HOME_TAILSCALE)
     set(ts_missing)
-    if(NOT CONFIG_MUSE_HOME_HA)
-        list(APPEND ts_missing "CONFIG_MUSE_HOME_HA=y (Tailscale is there to reach Home Assistant)")
-    endif()
     if(NOT CONFIG_SPIRAM)
         list(APPEND ts_missing "CONFIG_SPIRAM=y (MicroLink's buffers and three of its stacks)")
     endif()
@@ -169,4 +166,11 @@ if(CONFIG_MUSE_HOME_TAILSCALE)
                 "CONFIG_MUSE_HOME_TAILSCALE is on but MicroLink isn't in the build (components/muse_ts/idf_component.yml): delete dependencies.lock and managed_components/ and build again.")
         endif()
     endif()
+endif()
+# MUSE_TAILSCALE=1 adds devices/sdkconfig.muse-tailscale. Kconfig drops the
+# switch it sets on any board but the 86 panel, or without Home Assistant, and
+# the build would quietly be the stock one.
+if(SDKCONFIG_DEFAULTS MATCHES "sdkconfig\\.muse-tailscale" AND NOT CONFIG_MUSE_HOME_TAILSCALE)
+    message(FATAL_ERROR
+        "devices/sdkconfig.muse-tailscale is in this build but CONFIG_MUSE_HOME_TAILSCALE is off: it needs the 86 panel (CONFIG_MUSE_BOARD_WAVESHARE_P4_86) with CONFIG_MUSE_HOME_HA=y. ${GADGET_CONFIG_REGEN_HINT}")
 endif()

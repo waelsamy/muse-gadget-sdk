@@ -20,6 +20,9 @@ menu "Tailscale on the 86 panel (experimental)"
 
     config MUSE_HOME_TAILSCALE
         bool "Tailscale (experimental)"
+        # Home Assistant's start (muse_home/port/ha_port.c) starts it: it's
+        # there to reach Home Assistant.
+        depends on MUSE_HOME_HA
         default n
         # MicroLink's Noise layer uses PSA ChaCha20-Poly1305. Its WireGuard
         # netif keeps its own state in netif->state, where esp_netif also
@@ -38,9 +41,10 @@ menu "Tailscale on the 86 panel (experimental)"
             devices/sdkconfig.muse-tailscale; components/muse_ts/README.md
             has the setup. Set it up with ts.authkey and ts.ha over USB
             serial or the Muse app's BLE command characteristic; the panel
-            joins once it has an IP and a key, and starts the clock (SNTP)
-            first. Costs about 150 KB of flash and 20 to 30 KB of internal
-            RAM while it runs.
+            joins once it has an IP and a key (none once it has joined), and
+            starts the clock (SNTP) first. Costs about 130 KB of flash and,
+            by estimate, about 18 KB of internal RAM while it runs
+            (components/muse_ts/README.md).
 
     config MUSE_HOME_TS_AUTHKEY
         string "Auth key seed"

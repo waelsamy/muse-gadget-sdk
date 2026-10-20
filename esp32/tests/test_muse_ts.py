@@ -139,6 +139,7 @@ class KconfigRules(unittest.TestCase):
     def test_off_by_default_and_selects_what_microlink_needs(self):
         block = kconfig_block(self.kconfig, "MUSE_HOME_TAILSCALE")
         self.assertIn("default n", block)
+        self.assertIn("depends on MUSE_HOME_HA", block)   # ha_port_start() starts it
         selects = set(re.findall(r"^\s*select (\w+)", block, re.M))
         self.assertEqual(selects, {"MBEDTLS_CHACHA20_C", "MBEDTLS_CHACHAPOLY_C", "ESP_NETIF_BRIDGE_EN"})
 
@@ -201,7 +202,7 @@ class BuildRules(unittest.TestCase):
                 source = path.read_text()
                 self.assertIn("#if CONFIG_MUSE_HOME_TAILSCALE\n", source)
                 rest = without_comments(outside_tailscale_blocks(source))
-                self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|ts_res|\"ts\.|ts\.authkey")
+                self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|tailnet_kick|ts_res|\"ts\.|ts\.authkey")
 
     def test_the_auth_key_is_never_echoed(self):
         ble = (MUSE / "muse_ble.c").read_text()
@@ -210,12 +211,23 @@ class BuildRules(unittest.TestCase):
         start = ble.index('secret = secret || !strncmp(cmd, "ts.authkey", 10);')
         self.assertLess(start, ble.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
 
-    def test_home_assistants_hook_only_kicks_an_offline_link(self):
+    def test_home_assistants_hook_kicks_only_an_offline_link(self):
         port = (HOME / "port" / "ha_port.c").read_text()
-        case = re.search(r"    case EV_TAILNET:[^\n]*\n(.*?)        break;\n", port, re.S)
+        case = re.search(r"    case EV_TAILNET:\n(.*?)        break;\n", port, re.S)
         self.assertIsNotNone(case)
-        self.assertEqual(case.group(1), "        if (ha_status() == HA_OFFLINE) {\n            ha_kick();\n        }\n")
-        self.assertIn("    muse_ts_set_ha_listener(on_tailnet, NULL);\n    muse_ts_start();\n", port)
+        self.assertEqual(case.group(1), "        s_tailnet_kick = true;\n        tailnet_kick();\n")
+        kick = port[port.index("static void tailnet_kick(void)\n"):]
+        kick = kick[:kick.index("\n}\n")]
+        # An attempt under way is waited out; then only an offline link is kicked (never AUTH_FAILED).
+        self.assertIn("if (!s_tailnet_kick || st == HA_CONNECTING || st == HA_AUTH) {\n        return;\n    }\n"
+                      "    s_tailnet_kick = false;\n    if (st == HA_OFFLINE) {\n        ha_kick();\n    }", kick)
+        self.assertIn("            ha_tick();\n        }\n#if CONFIG_MUSE_HOME_TAILSCALE\n        tailnet_kick();\n#endif\n",
+                      port)
+        hooks = "".join(re.findall(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", port, re.M | re.S))
+        self.assertNotRegex(without_comments(hooks), r"ha_reconnect|ws_stop|ha_on_close")   # never a drop
+        # Tailscale starts first: nothing in Home Assistant's start keeps it from starting.
+        self.assertRegex(port, r"void ha_port_start\(void\)\n\{\n#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?"
+                               r"    muse_ts_set_ha_listener\(on_tailnet, NULL\);\n    muse_ts_start\(\);\n#endif\n")
 
     def test_validate_config_refuses_what_microlink_cant_run_on(self):
         source = (ROOT / "cmake" / "validate_config.cmake").read_text()
@@ -228,10 +240,14 @@ class BuildRules(unittest.TestCase):
             "CONFIG_LWIP_TCPIP_CORE_LOCKING": "y", "CONFIG_ESP_NETIF_BRIDGE_EN": "y",
             "CONFIG_MBEDTLS_CHACHA20_C": "y", "CONFIG_MBEDTLS_CHACHAPOLY_C": "y", "CONFIG_LWIP_MAX_SOCKETS": "16",
         }
+        fragment = "sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-tailscale"
         cases = [
             ({}, True),
+            ({"SDKCONFIG_DEFAULTS": fragment}, True),
             ({"CONFIG_MUSE_HOME_TAILSCALE": ""}, True),
-            ({"CONFIG_MUSE_HOME_HA": ""}, False),
+            # The variant's fragment, with the switch Kconfig dropped (another board, no Home Assistant).
+            ({"CONFIG_MUSE_HOME_TAILSCALE": "", "SDKCONFIG_DEFAULTS": fragment}, False),
+            ({"CONFIG_MUSE_HOME_TAILSCALE": "", "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;devices/sdkconfig.muse"}, True),
             ({"CONFIG_SPIRAM": ""}, False),
             ({"CONFIG_LWIP_TCPIP_CORE_LOCKING": ""}, False),
             ({"CONFIG_ESP_NETIF_BRIDGE_EN": ""}, False),

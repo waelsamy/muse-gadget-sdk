@@ -980,6 +980,29 @@ static void net_up(void)
     }
 }
 
+#if CONFIG_MUSE_HOME_TAILSCALE
+/*
+ * Tailscale's way to Home Assistant came or went (EV_TAILNET): an offline link tries again at once,
+ * and a link with an attempt under way tries again if that attempt ends offline. Never from
+ * AUTH_FAILED (a rejected token isn't tried again, so it never adds to Home Assistant's ban count),
+ * and never a drop: a stopped tunnel takes its connections with it (lwIP aborts those on its
+ * address), and Home Assistant's pings catch a path that died with the tunnel still up.
+ */
+static bool s_tailnet_kick;
+
+static void tailnet_kick(void)
+{
+    ha_status_t st = ha_status();
+    if (!s_tailnet_kick || st == HA_CONNECTING || st == HA_AUTH) {
+        return;
+    }
+    s_tailnet_kick = false;
+    if (st == HA_OFFLINE) {
+        ha_kick();
+    }
+}
+#endif
+
 static void handle(ev_t *ev)
 {
     bool socket = ev->kind == EV_OPEN || ev->kind == EV_CLOSE || ev->kind == EV_DATA;
@@ -1051,10 +1074,9 @@ static void handle(ev_t *ev)
         }
         break;
 #if CONFIG_MUSE_HOME_TAILSCALE
-    case EV_TAILNET:   /* only while offline: never clears AUTH_FAILED, never adds to HA's ban count */
-        if (ha_status() == HA_OFFLINE) {
-            ha_kick();
-        }
+    case EV_TAILNET:
+        s_tailnet_kick = true;
+        tailnet_kick();
         break;
 #endif
     }
@@ -1095,6 +1117,9 @@ static void ha_task(void *arg)
             tick = now;
             ha_tick();
         }
+#if CONFIG_MUSE_HOME_TAILSCALE
+        tailnet_kick();
+#endif
         if (s_over_n) {
             flush_states();
         }
@@ -1174,6 +1199,11 @@ static void on_tailnet(void *arg)
 
 void ha_port_start(void)
 {
+#if CONFIG_MUSE_HOME_TAILSCALE
+    /* First, so nothing below keeps it from starting; its listener posts nothing before s_q exists. */
+    muse_ts_set_ha_listener(on_tailnet, NULL);
+    muse_ts_start();
+#endif
     char url[URL_MAX], room[HA_ID_MAX], remote[URL_MAX];
     char *token = heap_caps_malloc(TOKEN_MAX, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!token) {
@@ -1188,10 +1218,6 @@ void ha_port_start(void)
         || xTaskCreatePinnedToCore(ha_task, "muse_ha", TASK_STACK, NULL, TASK_PRIO, NULL, TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "can't start");
     }
-#if CONFIG_MUSE_HOME_TAILSCALE
-    muse_ts_set_ha_listener(on_tailnet, NULL);
-    muse_ts_start();
-#endif
 }
 
 /* ---- setup commands ---- */
