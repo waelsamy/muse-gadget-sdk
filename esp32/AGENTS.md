@@ -438,6 +438,16 @@ the setup, the commands and what hasn't been verified.
   forwarded into the tailnet; the test checks lwIP's `ip4.c` gets it in that
   build alone. Don't try to block forwarding in a netif's output function:
   lwIP doesn't say there which interface a forwarded packet came in on.
+- The panel's own packets to 100.64.0.0/10 go through MicroLink's netif or
+  nowhere: `muse_ts_lwip_hooks.c`, one of lwIP's sources in that build, takes
+  ESP-IDF's place as `LWIP_HOOK_IP4_ROUTE_SRC` and returns a dropping netif
+  while the tunnel is down (it is while the panel joins, after a stop, and
+  when WireGuard didn't start), so lwIP never sends a tailnet address by the
+  default route. Home Assistant's tailnet URL exists only while the tunnel is
+  up, and its transport refuses a plain `ws://` tailnet address that isn't
+  that URL's (`muse_ts_url_allowed()`). Keep both: a plain `ws://` tailnet
+  endpoint carries Home Assistant's token. `tests/muse_ts_lwip_harness.c`
+  runs the guard against a fake netif list.
 - `muse_ts.c`'s session decisions (when to join, with which key, refusals,
   the switch between keys, stops, `ts.forget`, the time floor) run on the
   host in `tests/muse_ts_session_harness.c` against a fake MicroLink
@@ -462,10 +472,13 @@ the setup, the commands and what hasn't been verified.
   test check the rest are upstream's.
 - Home Assistant's layer only gets a hook: Tailscale's way to Home Assistant
   appearing kicks an offline link (after an attempt under way ends), never
-  from `HA_AUTH_FAILED`, never when it goes away and never a drop. The
-  endpoint order (local, tailnet, Home Assistant Cloud) and the fail-back
-  that prefers the tailnet to the Cloud are for the simulator's failover
-  work; `components/muse_ts/README.md` says how it plugs in.
+  from `HA_AUTH_FAILED`, never when it goes away and never a drop; its
+  transport's open refuses a plain tailnet address outside the tunnel
+  (above). `tests/ha_tailnet_harness.c` runs `tailnet_kick()` lifted out of
+  `ha_port.c`. The endpoint order (local, tailnet, Home Assistant Cloud) and
+  the fail-back that prefers the tailnet to the Cloud are for the
+  simulator's failover work; `components/muse_ts/README.md` says how it
+  plugs in.
 
 ### OSTB EchoEar-2ST (experimental)
 

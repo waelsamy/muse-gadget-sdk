@@ -374,6 +374,12 @@ their upstream licenses:
 - [`third_party/esp_lvgl_adapter/`](third_party/esp_lvgl_adapter), Espressif's
   LVGL adapter, is Apache-2.0 under Espressif's copyright, as its file headers
   say. See [`third_party/esp_lvgl_adapter/LICENSE`](third_party/esp_lvgl_adapter/LICENSE).
+- [`third_party/microlink/`](third_party/microlink), espkvm's MicroLink
+  Tailscale client (only the 86 panel's experimental Tailscale build uses
+  it), is MIT (see [`third_party/microlink/LICENSE`](third_party/microlink/LICENSE));
+  its wireguard-lwip is BSD-3-Clause, and the crypto code it carries keeps
+  its own terms, which its [`README.md`](third_party/microlink/README.md)'s
+  third-party notices list along with Meta's changes.
 - [`components/muse_home/assets/`](components/muse_home/assets): the Inter
   font files are under the SIL Open Font License 1.1 (see
   [`OFL.txt`](components/muse_home/assets/OFL.txt)) and LVGL's "approve"

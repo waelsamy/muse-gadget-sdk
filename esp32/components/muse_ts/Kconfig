@@ -83,8 +83,10 @@ menu "Tailscale on the 86 panel (experimental)"
         depends on MUSE_HOME_TAILSCALE
         default y
         help
-            Tailscale's hosted control plane takes HTTPS only. Turn it off only
-            for a self-hosted control server on plain HTTP.
+            The control protocol (ts2021, encrypted by its own Noise layer)
+            over TLS on port 443, which gets through networks that block port
+            80; Tailscale's hosted control plane takes it on either. Turn it
+            off only for a self-hosted control server on plain HTTP.
 
     config MUSE_HOME_TS_VERBOSE
         bool "MicroLink's own log lines"
