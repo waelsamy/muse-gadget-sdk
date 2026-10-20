@@ -36,6 +36,9 @@
 #include "muse_home_redact.h"
 #include "muse_link.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_HOME_TAILSCALE
+#include "muse_ts.h"
+#endif
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
@@ -341,6 +344,9 @@ static void run_command(char *cmd)
 #if CONFIG_MUSE_HOME_PANEL
     char clock_res[48];
 #endif
+#if CONFIG_MUSE_HOME_TAILSCALE
+    char ts_res[56];
+#endif
 
     if (!strcmp(cmd, "wifi.ssid")) {
         const char *err = strlen(v) > MUSE_SSID_MAX ? "error: SSID too long" : ssid_error(v);
@@ -408,6 +414,10 @@ static void run_command(char *cmd)
 #if CONFIG_MUSE_HOME_PANEL
     } else if (muse_home_clock_command(cmd, v, clock_res, sizeof(clock_res))) {
         res = clock_res;
+#endif
+#if CONFIG_MUSE_HOME_TAILSCALE
+    } else if (muse_ts_command(cmd, v, ts_res, sizeof(ts_res))) {
+        res = ts_res;
 #endif
     } else {
         res = UNKNOWN_COMMAND;

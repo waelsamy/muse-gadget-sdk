@@ -42,6 +42,9 @@
 #include "muse_home.h"
 #endif
 #include "muse_link.h"
+#if CONFIG_MUSE_HOME_TAILSCALE
+#include "muse_ts.h"
+#endif
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_settings.h"
@@ -799,6 +802,19 @@ static bool console_command(char *line, bool whole)
         if (json) {
             muse_home_ha_status_json(json, cap, true);
             printf("@ha %s\n", json);
+            fflush(stdout);
+            free(json);
+        }
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_HOME_TAILSCALE
+    if (!strcmp(line, "ts.status")) {
+        size_t cap = 768;   /* a long MagicDNS name and Home Assistant's: past 512 */
+        char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
+        if (json) {
+            muse_ts_status_json(json, cap);
+            printf("@ts %s\n", json);
             fflush(stdout);
             free(json);
         }
