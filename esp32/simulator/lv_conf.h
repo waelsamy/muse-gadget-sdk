@@ -16,14 +16,14 @@
 
 /**
  * @file lv_conf.h
- * LVGL 9.5 configuration for the desktop UI simulator.
+ * LVGL 9.6 configuration for the desktop UI simulator.
  */
 
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
 /* Match the display format and refresh period used by Muse firmware. */
-#define LV_COLOR_DEPTH 16
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 #define LV_DEF_REFR_PERIOD 15
 
 /* The host C library gives sanitizers visibility into LVGL allocations. */
@@ -38,6 +38,7 @@
 #define LV_DRAW_SW_DRAW_UNIT_CNT 2
 #define LV_DRAW_SW_COMPLEX 1
 
+#define LV_USE_ASSERT 1
 #define LV_USE_ASSERT_NULL 1
 #define LV_USE_ASSERT_MALLOC 1
 #define LV_USE_ASSERT_STYLE 0

@@ -29,7 +29,6 @@
 #include <string.h>
 
 #include "lvgl.h"
-#include "src/drivers/sdl/lv_sdl_window.h"
 
 #include "muse_state.h"
 #include "muse_ui.h"

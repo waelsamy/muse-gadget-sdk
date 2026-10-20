@@ -20,9 +20,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "src/drivers/sdl/lv_sdl_mouse.h"
-#include "src/drivers/sdl/lv_sdl_window.h"
-
 #define WATCHER_RESOLUTION 412
 #define P4_PANEL_RESOLUTION 720
 
