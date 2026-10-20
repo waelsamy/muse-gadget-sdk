@@ -1,0 +1,30 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# MicroLink (third_party/microlink, pinned there) only in the 86 panel's
+# Tailscale build. The rules are ANDed and checked in order, stopping at the
+# first false one: MUSE_HOME_TAILSCALE, which exists only on the 86 panel, is
+# never looked up for another board. microlink requires wireguard_lwip by
+# that name.
+dependencies:
+  microlink:
+    path: "../../third_party/microlink/components/microlink"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"waveshare_p4_86\""
+      - if: "$CONFIG{MUSE_HOME_TAILSCALE} == True"
+  wireguard_lwip:
+    path: "../../third_party/microlink/components/microlink/components/wireguard_lwip"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"waveshare_p4_86\""
+      - if: "$CONFIG{MUSE_HOME_TAILSCALE} == True"

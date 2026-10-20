@@ -1,0 +1,33 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The 86 panel's experimental Tailscale build, loaded after its own overlay:
+#   MUSE_TAILSCALE=1 tools/muse/board.sh build|flash p4-86
+# into build-muse-waveshare-p4-86-tailscale/. components/muse_ts/README.md has
+# the setup. No auth key or address here: those go in NVS (the ts.* commands)
+# or in that build directory's sdkconfig, never in a tracked file.
+CONFIG_MUSE_HOME_TAILSCALE=y
+
+# MicroLink keeps five sockets open beside the firmware's own.
+CONFIG_LWIP_MAX_SOCKETS=16
+# lwIP encrypts tunnelled TCP wherever it sends it from, its own task's
+# retransmissions included.
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=4096
+
+# A home tailnet: 16 peers, and 128 KB map buffers in PSRAM rather than 512 KB
+# each (a peer is 1 to 2 KB of the map).
+CONFIG_ML_MAX_PEERS=16
+CONFIG_ML_NVS_MAX_PEERS=16
+CONFIG_ML_H2_BUFFER_SIZE_KB=128
+CONFIG_ML_JSON_BUFFER_SIZE_KB=128

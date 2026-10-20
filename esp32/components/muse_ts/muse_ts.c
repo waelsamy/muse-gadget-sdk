@@ -1,0 +1,729 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Tailscale on the 86 panel (muse_ts.h): one task, "muse_ts", owns the MicroLink session. It starts
+ * one once the panel is on, has an auth key and an IP, and the clock is set (or 20 s have passed),
+ * rebinds it when Wi-Fi comes back, and stops it for ts.down, a new key or name, and ts.forget. The
+ * setup commands (ts_config.c) only save and nudge the task, and status readers get a copy the task
+ * refreshes every second, so nothing else ever waits on MicroLink.
+ *
+ * The auth key goes to Tailscale only until the panel has joined (TS_KEY_JOINED): an auth key
+ * expires (90 days at most), the node's own key doesn't have to, and MicroLink doesn't read the
+ * control server's answer, so a stale key sent on every boot could keep the panel off. A session
+ * without the key that doesn't connect in two minutes starts again with it.
+ *
+ * microlink_stop() waits a fixed 3 s, but its control task can sit 60 s in a receive, and
+ * microlink_destroy() frees the context those tasks use. So a stop here asks the tasks to end, waits
+ * until none is left (up to 90 s), and only then destroys the session. If they never end, its memory
+ * is kept and no new session starts until they do.
+ */
+#include "muse_ts.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "esp_app_desc.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+#include "microlink.h"
+#include "microlink_internal.h"   /* the stop request, and the home DERP region: there's no getter */
+
+#include "muse_time.h"
+#include "ts_config.h"
+
+static const char *TAG = "muse_ts";
+
+#define TASK_NAME "muse_ts"
+#define TASK_STACK 5120              /* internal: microlink_init and the joined flag write NVS */
+#define TASK_PRIO 3                  /* below Home Assistant's task (4) and LVGL (5) */
+#define TASK_CORE 0                  /* LVGL and MicroLink's tasks are on the other one */
+#define TICK_MS 1000
+#define CLOCK_WAIT_MS 20000          /* start without SNTP after this long with an IP */
+#define REJOIN_MS 120000             /* not connected this long without the key: join with it */
+#define STOP_WAIT_MS 90000           /* its control task can sit 60 s in a receive, its relay task
+                                      * try three 25 s connects */
+#define RETRY_MIN_MS 5000
+#define RETRY_MAX_MS 60000
+#define MEM_LOG_MS (10 * 60 * 1000)
+#define EXPIRY_CHECK_MS (60 * 60 * 1000)
+#define EXPIRY_WARN_S (14 * 24 * 3600)
+#define DISCO_HEARTBEAT_MS 30000     /* MicroLink's defaults (3 s, 23 s) are for a busy board */
+#define STUN_INTERVAL_MS 60000
+
+/* Task notification bits */
+#define N_IP_UP (1u << 0)
+#define N_IP_DOWN (1u << 1)
+#define N_APPLY (1u << 2)    /* a setting changed */
+#define N_KEY (1u << 3)      /* ts.authkey: a running session starts again */
+#define N_NAME (1u << 4)     /* ts.name: the same */
+#define N_FORGET (1u << 5)
+#define N_CLOCK (1u << 6)
+
+#if CONFIG_MUSE_HOME_TS_VERBOSE
+#define ML_LOG_LEVEL ESP_LOG_INFO
+#else
+#define ML_LOG_LEVEL ESP_LOG_WARN
+#endif
+#if CONFIG_MUSE_HOME_TS_CTRL_TLS
+#define CTRL_TLS true
+#else
+#define CTRL_TLS false
+#endif
+
+/* MicroLink's tasks, by the names it gives them. */
+static const char *const ML_TASKS[] = { "ml_net_io", "ml_derp_tx", "ml_coord", "ml_wg_mgr" };
+
+/* MicroLink's log tags: warnings only, unless CONFIG_MUSE_HOME_TS_VERBOSE. */
+static const char *const ML_TAGS[] = { "microlink", "ml_coord", "ml_derp", "ml_net_io", "ml_wg_mgr", "ml_stun",
+                                       "ml_noise", "ml_h2", "ml_peer_nvs", "ml_udp", "ml_tcp", "ml_zc" };
+
+static TaskHandle_t s_task;
+static void (*s_ha_fn)(void *);
+static void *s_ha_arg;
+
+/* What status readers see, refreshed by the task. */
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static ts_status_t s_shown;
+static uint32_t s_ha_epoch;
+
+/* The task's own. */
+static ts_settings_t s_set;          /* authkey wiped once read: s_has_key says if there's one */
+static bool s_has_key;
+static microlink_t *s_ml;            /* the running session */
+static microlink_t *s_stuck;         /* a stopped session whose tasks haven't ended */
+static char s_auth[TS_AUTHKEY_MAX];  /* the session's config points at these two: */
+static char s_host[TS_NAME_MAX];     /* they outlive it */
+static bool s_with_key;              /* this session sent the auth key */
+static bool s_have_ip;
+static volatile bool s_ip_changed;
+static int64_t s_ip_at;              /* when the IP came */
+static int64_t s_retry_at, s_retry_ms;
+static int64_t s_down_since;         /* the session hasn't been connected since then (0: it is) */
+static bool s_connected_once;        /* this session has been connected */
+static uint32_t s_syncs_logged;
+static int64_t s_mem_at, s_expiry_at;
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static void notify(uint32_t bits)
+{
+    if (s_task) {
+        xTaskNotify(s_task, bits, eSetBits);
+    }
+}
+
+/* ---- settings: NVS namespace "ts" ---- */
+
+static int store_get_str(void *ctx, const char *key, char *out, size_t len)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TS_NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t n = len;
+        err = nvs_get_str(h, key, out, &n);
+        nvs_close(h);
+    }
+    return err == ESP_OK ? 0 : err == ESP_ERR_NVS_NOT_FOUND ? 1 : -1;
+}
+
+static int store_get_u8(void *ctx, const char *key, uint8_t *out)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TS_NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u8(h, key, out);
+        nvs_close(h);
+    }
+    return err == ESP_OK ? 0 : err == ESP_ERR_NVS_NOT_FOUND ? 1 : -1;
+}
+
+static int store_set(const char *key, const char *str, uint8_t u8, bool erase_all)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return -1;
+    }
+    err = erase_all ? nvs_erase_all(h) : str ? nvs_set_str(h, key, str) : nvs_set_u8(h, key, u8);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err == ESP_OK ? 0 : -1;
+}
+
+static int store_set_str(void *ctx, const char *key, const char *value)
+{
+    (void)ctx;
+    return store_set(key, value ? value : "", 0, false);
+}
+
+static int store_set_u8(void *ctx, const char *key, uint8_t value)
+{
+    (void)ctx;
+    return store_set(key, NULL, value, false);
+}
+
+static int store_erase_all(void *ctx)
+{
+    (void)ctx;
+    return store_set(NULL, NULL, 0, true);
+}
+
+static const ts_store_t s_store = {
+    .get_str = store_get_str,
+    .set_str = store_set_str,
+    .get_u8 = store_get_u8,
+    .set_u8 = store_set_u8,
+    .erase_all = store_erase_all,
+};
+
+static void load_settings(void)
+{
+    ts_settings_load(&s_store, CONFIG_MUSE_HOME_TS_AUTHKEY, CONFIG_MUSE_HOME_TS_HA, CONFIG_MUSE_HOME_TS_HOSTNAME,
+                     &s_set);
+    s_has_key = s_set.authkey[0] != '\0';
+    memset(s_set.authkey, 0, sizeof(s_set.authkey));
+}
+
+/* ---- status ---- */
+
+static const char *state_name(void)
+{
+    if (s_stuck) {
+        return "stuck";
+    }
+    if (s_ml) {
+        switch (microlink_get_state(s_ml)) {
+        case ML_STATE_CONNECTING:
+            return "connecting";
+        case ML_STATE_REGISTERING:
+            return "registering";
+        case ML_STATE_CONNECTED:
+            return "connected";
+        case ML_STATE_RECONNECTING:
+            return "reconnecting";
+        case ML_STATE_ERROR:
+            return "error";
+        default:
+            return "starting";
+        }
+    }
+    if (!s_set.enabled) {
+        return "off";
+    }
+    if (!s_has_key) {
+        return "no auth key";
+    }
+    if (!s_have_ip) {
+        return "waiting for Wi-Fi";
+    }
+    if (!muse_time_synced() && now_ms() - s_ip_at < CLOCK_WAIT_MS) {
+        return "waiting for the clock";
+    }
+    return "retrying";
+}
+
+/* Home Assistant's node in the netmap: its address, how it's reached, and the URL while connected. */
+static void ha_route(ts_status_t *st)
+{
+    if (!s_set.ha.host[0]) {
+        return;
+    }
+    st->ha_path = "absent";
+    if (!s_ml) {
+        return;
+    }
+    uint32_t ip = s_set.ha.is_ip ? s_set.ha.ip : microlink_resolve(s_ml, s_set.ha.host);
+    if (!ip) {
+        return;
+    }
+    st->ha_ip = ip;
+    int n = microlink_get_peer_count(s_ml);
+    for (int i = 0; i < n; i++) {
+        microlink_peer_info_t peer = { 0 };
+        if (microlink_get_peer_info(s_ml, i, &peer) == ESP_OK && peer.vpn_ip == ip && peer.online) {
+            st->ha_path = peer.direct_path ? "direct" : "derp";
+            if (microlink_get_state(s_ml) == ML_STATE_CONNECTED) {
+                ts_url(ip, s_set.ha.port, st->ha_url, sizeof(st->ha_url));
+            }
+            return;
+        }
+    }
+}
+
+static void refresh(void)
+{
+    ts_status_t st = {
+        .state = state_name(),
+        .enabled = s_set.enabled,
+        .key = s_has_key,
+        .joined = s_set.joined,
+        .clock = muse_time_synced(),
+        .time_server = muse_time_server(),
+    };
+    if (s_set.ha.host[0]) {
+        ts_ha_format(&s_set.ha, st.ha, sizeof(st.ha));
+    }
+    if (s_ml) {
+        st.ip = microlink_get_vpn_ip(s_ml);
+        strlcpy(st.name, microlink_get_self_name(s_ml), sizeof(st.name));
+        st.peers = microlink_get_peer_count(s_ml);
+        st.key_expiry = microlink_get_key_expiry(s_ml);
+        /* The coord task writes these: a copy that may be a second stale, cut to fit. */
+        st.derp = s_ml->derp_home_region;
+        for (int i = 0; st.derp && i < s_ml->derp_region_count && i < ML_MAX_DERP_REGIONS; i++) {
+            if (s_ml->derp_regions[i].region_id == st.derp) {
+                memcpy(st.derp_code, s_ml->derp_regions[i].code, sizeof(st.derp_code) - 1);
+                break;
+            }
+        }
+    }
+    ha_route(&st);
+
+    portENTER_CRITICAL(&s_lock);
+    bool changed = strcmp(st.ha_url, s_shown.ha_url) != 0;
+    s_shown = st;
+    if (changed) {
+        s_ha_epoch++;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (changed) {
+        /* Never the address: the status has it. */
+        if (st.ha_url[0]) {
+            ESP_LOGI(TAG, "Home Assistant reachable over the tailnet (%s)", st.ha_path);
+        } else {
+            ESP_LOGI(TAG, "Home Assistant not reachable over the tailnet");
+        }
+        if (s_ha_fn) {
+            s_ha_fn(s_ha_arg);
+        }
+    }
+}
+
+static unsigned stack_left(const char *task)
+{
+    TaskHandle_t t = xTaskGetHandle(task);
+    return t ? (unsigned)uxTaskGetStackHighWaterMark(t) : 0;
+}
+
+static void log_memory(const char *why)
+{
+    ESP_LOGI(TAG, "mem (%s): internal %u free, %u min, %u largest; PSRAM %u free, %u min; stack left: muse_ts %u, "
+             "ml_net_io %u, ml_derp_tx %u, ml_coord %u, ml_wg_mgr %u, tiT %u",
+             why, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
+             stack_left("ml_net_io"), stack_left("ml_derp_tx"), stack_left("ml_coord"), stack_left("ml_wg_mgr"),
+             stack_left("tiT"));
+}
+
+/* A node key that expires takes the panel off the tailnet that day: say so in good time. */
+static void check_expiry(void)
+{
+    time_t now = time(NULL);
+    int64_t expiry = s_ml ? microlink_get_key_expiry(s_ml) : 0;
+    if (!expiry || now < 1700000000 || now_ms() < s_expiry_at) {
+        return;
+    }
+    s_expiry_at = now_ms() + EXPIRY_CHECK_MS;
+    if (expiry - now < EXPIRY_WARN_S) {
+        ESP_LOGW(TAG, "the panel's node key expires in %d days: disable key expiry for it in Tailscale's admin "
+                 "console", (int)((expiry - now) / 86400));
+    }
+}
+
+/* ---- the session ---- */
+
+static bool tasks_gone(void)
+{
+    for (size_t i = 0; i < sizeof(ML_TASKS) / sizeof(ML_TASKS[0]); i++) {
+        if (xTaskGetHandle(ML_TASKS[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void retry_later(void)
+{
+    s_retry_ms = s_retry_ms ? s_retry_ms * 2 : RETRY_MIN_MS;
+    if (s_retry_ms > RETRY_MAX_MS) {
+        s_retry_ms = RETRY_MAX_MS;
+    }
+    s_retry_at = now_ms() + s_retry_ms;
+}
+
+static void stop_session(const char *why)
+{
+    if (!s_ml) {
+        return;
+    }
+    microlink_t *ml = s_ml;
+    s_ml = NULL;
+    ESP_LOGI(TAG, "leaving the tailnet (%s)", why);
+    refresh();   /* Home Assistant's URL goes now, not after the wait */
+    portENTER_CRITICAL(&s_lock);
+    s_shown.state = "stopping";
+    portEXIT_CRITICAL(&s_lock);
+    xEventGroupSetBits(ml->events, ML_EVT_SHUTDOWN_REQUEST);   /* what microlink_stop() starts with */
+    for (int64_t until = now_ms() + STOP_WAIT_MS; !tasks_gone() && now_ms() < until;) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    if (tasks_gone()) {
+        microlink_destroy(ml);   /* its microlink_stop() closes the sockets once no task uses them */
+    } else {
+        ESP_LOGE(TAG, "MicroLink's tasks haven't ended: its memory is kept, and Tailscale stays off until they do");
+        s_stuck = ml;
+    }
+    memset(s_auth, 0, sizeof(s_auth));
+    s_connected_once = false;
+    s_down_since = 0;
+}
+
+/* The key the session sends, as stored now: none once the panel has joined. Its own frame, gone
+ * before MicroLink's start uses the stack. */
+static void session_key(void)
+{
+    ts_settings_t now;
+    ts_settings_load(&s_store, CONFIG_MUSE_HOME_TS_AUTHKEY, CONFIG_MUSE_HOME_TS_HA, CONFIG_MUSE_HOME_TS_HOSTNAME,
+                     &now);
+    s_set.joined = now.joined;
+    s_with_key = !now.joined;
+    if (s_with_key) {
+        strlcpy(s_auth, now.authkey, sizeof(s_auth));
+    } else {
+        s_auth[0] = '\0';   /* the node's own key carries the registration */
+    }
+    memset(now.authkey, 0, sizeof(now.authkey));
+}
+
+static void start_session(void)
+{
+    session_key();
+    if (s_set.name[0]) {
+        strlcpy(s_host, s_set.name, sizeof(s_host));
+    } else {
+        uint8_t mac[6] = { 0 };
+        esp_efuse_mac_get_default(mac);
+        snprintf(s_host, sizeof(s_host), "muse-p4-86-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    }
+    for (size_t i = 0; i < sizeof(ML_TAGS) / sizeof(ML_TAGS[0]); i++) {
+        esp_log_level_set(ML_TAGS[i], ML_LOG_LEVEL);
+    }
+    microlink_config_t cfg = {
+        .auth_key = s_auth,
+        .device_name = s_host,
+        .app_name = "Muse",
+        .app_version = esp_app_get_description()->version,
+        .enable_derp = true,
+        .enable_stun = true,
+        .enable_disco = true,
+        .priority_peer_ip = s_set.ha.is_ip ? s_set.ha.ip : 0,   /* Home Assistant always gets a WireGuard slot */
+        .disco_heartbeat_ms = DISCO_HEARTBEAT_MS,
+        .stun_interval_ms = STUN_INTERVAL_MS,
+        .ctrl_tls = CTRL_TLS,
+    };
+    microlink_t *ml = microlink_init(&cfg);
+    if (!ml) {
+        ESP_LOGE(TAG, "MicroLink didn't start (no memory?)");
+        memset(s_auth, 0, sizeof(s_auth));
+        retry_later();
+        return;
+    }
+    s_ml = ml;
+    if (microlink_start(ml) != ESP_OK) {
+        ESP_LOGE(TAG, "MicroLink's tasks didn't start");
+        stop_session("start failed");
+        retry_later();
+        return;
+    }
+    s_down_since = now_ms();
+    s_connected_once = false;
+    ESP_LOGI(TAG, "joining the tailnet as %s (%s the auth key)", s_host, s_with_key ? "with" : "without");
+}
+
+static void joined(void)
+{
+    if (!s_set.joined && store_set_u8(NULL, TS_KEY_JOINED, 1) == 0) {
+        s_set.joined = true;
+    }
+}
+
+static void rejoin_with_key(void)
+{
+    ESP_LOGW(TAG, "not connected for %d s without the auth key: joining with it again", REJOIN_MS / 1000);
+    if (store_set_u8(NULL, TS_KEY_JOINED, 0) != 0) {
+        ESP_LOGW(TAG, "joined flag not saved");
+    }
+    s_set.joined = false;
+    stop_session("rejoin with the auth key");
+    s_retry_at = 0;
+}
+
+/* Starts, watches or stops the session for what the settings, the network and the clock say now. */
+static void reconcile(void)
+{
+    int64_t t = now_ms();
+    if (s_ml && (!s_set.enabled || !s_has_key)) {
+        stop_session(s_set.enabled ? "no auth key" : "ts.down");
+        return;
+    }
+    if (!s_ml) {
+        bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
+        if (s_set.enabled && s_has_key && s_have_ip && clock && !s_stuck && t >= s_retry_at) {
+            start_session();
+        }
+        return;
+    }
+    if (microlink_get_state(s_ml) == ML_STATE_CONNECTED) {
+        s_down_since = 0;
+        s_retry_ms = 0;
+        if (!s_connected_once) {
+            s_connected_once = true;
+            joined();
+            char ip[16];
+            ts_ip_str(microlink_get_vpn_ip(s_ml), ip);
+            ESP_LOGI(TAG, "on the tailnet: %s, %d peers", ip, microlink_get_peer_count(s_ml));
+            log_memory("connected");
+            s_mem_at = t;
+        }
+        return;
+    }
+    if (!s_have_ip) {
+        s_down_since = 0;   /* Wi-Fi's down: not the key's fault */
+    } else if (!s_down_since) {
+        s_down_since = t;
+    } else if (!s_with_key && t - s_down_since >= REJOIN_MS) {
+        rejoin_with_key();
+    }
+}
+
+/* ---- events ---- */
+
+static bool have_ip(void)
+{
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    if (id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *ev = data;
+        s_ip_changed = s_ip_changed || (ev && ev->ip_changed);
+        notify(N_IP_UP);
+    } else {
+        notify(N_IP_DOWN);
+    }
+}
+
+static void on_clock(void)
+{
+    notify(N_CLOCK);
+}
+
+static void ip_up(void)
+{
+    bool changed = s_ip_changed;
+    s_ip_changed = false;
+    if (!s_have_ip) {
+        s_have_ip = true;
+        s_ip_at = now_ms();
+        changed = true;
+    }
+    muse_time_start(on_clock);
+    /* Same address and still connected (an AP roam): MicroLink's sockets are fine. */
+    if (s_ml && (changed || microlink_get_state(s_ml) != ML_STATE_CONNECTED)) {
+        ESP_LOGI(TAG, "network back: rebinding");
+        microlink_rebind(s_ml);
+    }
+}
+
+static void log_clock(void)
+{
+    uint32_t syncs = muse_time_syncs();
+    if (syncs == s_syncs_logged) {
+        return;
+    }
+    bool first = s_syncs_logged == 0;
+    s_syncs_logged = syncs;
+    if (first) {
+        char when[32];
+        time_t t = time(NULL);
+        struct tm tm;
+        gmtime_r(&t, &tm);
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
+        ESP_LOGI(TAG, "clock set: %s UTC (%s)", when, muse_time_server());
+    }
+}
+
+static void ts_task(void *arg)
+{
+    (void)arg;
+    load_settings();
+    if (esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip_event, NULL, NULL) != ESP_OK
+        || esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_ip_event, NULL, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "no IP events: polling for an address");
+    }
+    ESP_LOGI(TAG, "Tailscale %s, %s, Home Assistant %s", s_set.enabled ? "on" : "off (ts.up)",
+             s_has_key ? "auth key set" : "no auth key (ts.authkey)", s_set.ha.host[0] ? "set" : "not set (ts.ha)");
+    refresh();
+    for (;;) {
+        uint32_t bits = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(TICK_MS));
+        if (bits & N_FORGET) {
+            stop_session("ts.forget");
+            if (!s_stuck) {
+                microlink_factory_reset();   /* MicroLink's keys and peer cache: a new node next time */
+                ESP_LOGI(TAG, "left the tailnet: remove the old machine in Tailscale's admin console");
+            }
+        }
+        if (bits & N_KEY) {
+            stop_session("new auth key");
+        }
+        if (bits & N_NAME) {
+            stop_session("new name");
+        }
+        if (bits & (N_APPLY | N_KEY | N_NAME | N_FORGET)) {
+            load_settings();
+            s_retry_at = 0;
+            s_retry_ms = 0;
+        }
+        if (bits & N_IP_DOWN) {
+            s_have_ip = false;
+        }
+        if ((bits & N_IP_UP) || (!s_have_ip && have_ip())) {
+            ip_up();
+        }
+        if (s_stuck && tasks_gone()) {
+            microlink_destroy(s_stuck);
+            s_stuck = NULL;
+            ESP_LOGI(TAG, "MicroLink's tasks ended at last");
+        }
+        log_clock();
+        reconcile();
+        refresh();
+        int64_t t = now_ms();
+        if (s_ml && t - s_mem_at >= MEM_LOG_MS) {
+            s_mem_at = t;
+            log_memory("running");
+        }
+        check_expiry();
+    }
+}
+
+/* ---- public ---- */
+
+void muse_ts_start(void)
+{
+    if (s_task) {
+        return;
+    }
+    muse_time_set_zone();
+    if (xTaskCreatePinnedToCore(ts_task, TASK_NAME, TASK_STACK, NULL, TASK_PRIO, &s_task, TASK_CORE) != pdPASS) {
+        s_task = NULL;
+        ESP_LOGE(TAG, "can't start");
+    }
+}
+
+static void on_apply(void *ctx, unsigned what)
+{
+    (void)ctx;
+    notify((what & TS_APPLY_FORGET ? N_FORGET : 0) | (what & TS_APPLY_KEY ? N_KEY : 0)
+           | (what & TS_APPLY_NAME ? N_NAME : 0) | N_APPLY);
+}
+
+static int status_line(void *ctx, char *out, size_t len)
+{
+    (void)ctx;
+    ts_status_t st;
+    portENTER_CRITICAL(&s_lock);
+    st = s_shown;
+    portEXIT_CRITICAL(&s_lock);
+    if (!s_task) {
+        st.state = "not started";
+    }
+    return ts_status_line(&st, out, len);
+}
+
+bool muse_ts_command(const char *cmd, const char *value, char *res, size_t len)
+{
+    static const ts_hooks_t hooks = { .apply = on_apply, .status = status_line };
+    return ts_command(&s_store, &hooks, cmd, value, res, len);
+}
+
+int muse_ts_status_json(char *out, size_t len)
+{
+    ts_status_t st;
+    portENTER_CRITICAL(&s_lock);
+    st = s_shown;
+    portEXIT_CRITICAL(&s_lock);
+    if (!s_task) {
+        st.state = "not started";
+    }
+    st.internal_free = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    st.internal_min = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    st.psram_free = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    return ts_status_json(&st, out, len);
+}
+
+bool muse_ts_ha_url(char *out, size_t len)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool ok = s_shown.ha_url[0] != '\0';
+    if (ok) {
+        strlcpy(out, s_shown.ha_url, len);
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return ok;
+}
+
+uint32_t muse_ts_ha_epoch(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t e = s_ha_epoch;
+    portEXIT_CRITICAL(&s_lock);
+    return e;
+}
+
+void muse_ts_set_ha_listener(void (*fn)(void *arg), void *arg)
+{
+    s_ha_arg = arg;
+    s_ha_fn = fn;
+}

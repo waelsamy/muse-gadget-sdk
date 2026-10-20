@@ -1,0 +1,155 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+/*
+ * The Tailscale settings, their checks, the ts.* setup commands and the status text: plain C with no
+ * ESP-IDF in it, so tests/test_muse_ts.py runs it on the host. muse_ts.c gives it NVS and the task.
+ *
+ * NVS namespace "ts" (MicroLink keeps its own keys in "microlink" and its peer cache in "ml_peers"):
+ *   authkey  string  the auth key (tskey-...); never logged or echoed
+ *   ha       string  Home Assistant's tailnet address, normalised to "host:port"
+ *   name     string  the panel's name on the tailnet
+ *   en       u8      0 after ts.down; absent means on
+ *   joined   u8      1 once the panel has been on the tailnet: later joins leave the key out
+ * A string that is there wins, even empty, else its Kconfig seed is used (as Home Assistant's are).
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define TS_NVS_NS       "ts"
+#define TS_KEY_AUTHKEY  "authkey"
+#define TS_KEY_HA       "ha"
+#define TS_KEY_NAME     "name"
+#define TS_KEY_EN       "en"
+#define TS_KEY_JOINED   "joined"
+
+#define TS_AUTHKEY_MIN  20
+#define TS_AUTHKEY_MAX  128         /* bytes incl. NUL */
+#define TS_HOST_MAX     72          /* a host name or dotted quad, incl. NUL */
+#define TS_HA_MAX       80          /* "host:port" incl. NUL: room for any host and port */
+#define TS_NAME_MAX     64          /* a DNS label: 63 characters */
+#define TS_HA_PORT      8123
+#define TS_URL_MAX      40          /* "http://255.255.255.255:65535" */
+
+/* Home Assistant's tailnet address: a 100.64.0.0/10 address or a MagicDNS name, and a port. */
+typedef struct {
+    bool is_ip;
+    uint32_t ip;                    /* host order, when is_ip */
+    char host[TS_HOST_MAX];         /* the dotted quad, or the name in lower case; "": not set */
+    uint16_t port;
+} ts_ha_t;
+
+/* "tskey-" and letters, digits, '-' or '_': TS_AUTHKEY_MIN to TS_AUTHKEY_MAX - 1 characters. */
+bool ts_authkey_ok(const char *key);
+
+/* A DNS label: letters, digits and '-' (not first or last), 1 to 63 characters. */
+bool ts_name_ok(const char *name);
+
+/* 100.64.0.0/10, Tailscale's addresses (host order). */
+bool ts_ip_in_tailnet(uint32_t ip);
+
+/* "a.b.c.d" from a host-order address; out has room for 16 bytes. */
+void ts_ip_str(uint32_t ip, char *out);
+
+/*
+ * Parses what ts.ha takes: an optional http:// or ws://, then a tailnet address or a host name, an
+ * optional :port (8123 if none) and an optional trailing '/'. NULL when it's good (out filled), else
+ * the reason, ready to be a command's result.
+ */
+const char *ts_ha_parse(const char *text, ts_ha_t *out);
+
+/* "host:port", the form NVS keeps. Returns snprintf's length. */
+int ts_ha_format(const ts_ha_t *ha, char *out, size_t len);
+
+/* "http://a.b.c.d:port", what Home Assistant's layer is handed. Returns snprintf's length. */
+int ts_url(uint32_t ip, uint16_t port, char *out, size_t len);
+
+/* Where the settings are kept: NVS on the device, a table in the tests. */
+typedef struct {
+    int (*get_str)(void *ctx, const char *key, char *out, size_t len);   /* 0 found, 1 not there, -1 error */
+    int (*set_str)(void *ctx, const char *key, const char *value);       /* 0 ok */
+    int (*get_u8)(void *ctx, const char *key, uint8_t *out);             /* 0 found, 1 not there, -1 error */
+    int (*set_u8)(void *ctx, const char *key, uint8_t value);            /* 0 ok */
+    int (*erase_all)(void *ctx);                                         /* the whole namespace; 0 ok */
+    void *ctx;
+} ts_store_t;
+
+typedef struct {
+    char authkey[TS_AUTHKEY_MAX];   /* "": none (a malformed seed counts as none) */
+    ts_ha_t ha;
+    char name[TS_NAME_MAX];         /* "": the default name */
+    bool enabled, joined;
+} ts_settings_t;
+
+/* The settings as stored, a seed for each string that isn't. */
+void ts_settings_load(const ts_store_t *st, const char *seed_key, const char *seed_ha, const char *seed_name,
+                      ts_settings_t *out);
+
+/* What a command changed, for the task (ts_hooks_t.apply). */
+enum {
+    TS_APPLY_KEY = 1 << 0,
+    TS_APPLY_HA = 1 << 1,
+    TS_APPLY_NAME = 1 << 2,
+    TS_APPLY_EN = 1 << 3,
+    TS_APPLY_FORGET = 1 << 4,
+};
+
+typedef struct {
+    void (*apply)(void *ctx, unsigned what);               /* settings changed: don't block */
+    int (*status)(void *ctx, char *out, size_t len);       /* ts.status's one line */
+    void *ctx;
+} ts_hooks_t;
+
+/*
+ * Runs a ts.* setup command: cmd is the part before '=', value the rest. False when cmd isn't one.
+ *   ts.authkey=K  saves the key (empty clears it) and forgets that the panel joined, so the next join
+ *                 sends it; never echoed
+ *   ts.ha=A       saves Home Assistant's address (empty: none); answers with the URL it makes
+ *   ts.name=N     the panel's tailnet name (empty: the default)
+ *   ts.up/down    on or off (kept)
+ *   ts.status     the one-line state
+ *   ts.forget     erases the ts namespace; the task leaves the tailnet and wipes MicroLink's keys
+ */
+bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, const char *value, char *res,
+                size_t len);
+
+/* What the status shows. No secrets: there's no field the key could go in. */
+typedef struct {
+    const char *state;              /* "off", "no auth key", "waiting for Wi-Fi", ..., "connected" */
+    bool enabled, key, joined, clock;
+    uint32_t ip;                    /* the panel's tailnet address (host order); 0: none yet */
+    char name[64];                  /* its MagicDNS name */
+    uint16_t derp;                  /* the home DERP region; 0: none yet */
+    char derp_code[8];
+    int peers;
+    char ha[TS_HA_MAX];             /* ts.ha, "host:port"; "": not set */
+    uint32_t ha_ip;                 /* what it resolves to; 0: not (yet) */
+    const char *ha_path;            /* "direct", "derp" or "absent" (not in the netmap); NULL: not set */
+    char ha_url[TS_URL_MAX];        /* what muse_ts_ha_url() hands out; "": nothing */
+    int64_t key_expiry;             /* the node key's expiry, Unix seconds; 0: none known */
+    const char *time_server;
+    uint32_t internal_free, internal_min, psram_free;
+} ts_status_t;
+
+/* The console's @ts JSON. Returns snprintf's length. */
+int ts_status_json(const ts_status_t *s, char *out, size_t len);
+
+/* One line, for the BLE command's result: "connected 100.64.1.2 dbi 3 peers". */
+int ts_status_line(const ts_status_t *s, char *out, size_t len);

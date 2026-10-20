@@ -24,6 +24,9 @@
 # the other's.
 # MUSE_VIDEO=1 adds devices/sdkconfig.muse-video (the phone camera over
 # Wi-Fi, on boards whose panel driver has draw_frame) in build-muse-<profile>-video/.
+# MUSE_TAILSCALE=1 (p4-86 only) adds devices/sdkconfig.muse-tailscale, the
+# experimental Tailscale client (components/muse_ts), in its own
+# build-muse-waveshare-p4-86-tailscale/ with its own log.
 # mosaico (Espressif ESP-Mosaico, ESP32-S31) builds with ESP-IDF master
 # (IDF_EXPORT_S31) and Espressif's esp-mosaico-utils (MOSAICO_UTILS), and
 # flashes through the board's Vibe Mode firmware with their mosaico.py: an
@@ -94,8 +97,12 @@ fi
 if [ -n "${MUSE_BENCH:-}" ]; then
     B=$B-bench; defaults="$defaults;devices/sdkconfig.muse-bench"
 fi
+if [ -n "${MUSE_TAILSCALE:-}" ]; then
+    [ "$board" = p4-86 ] || { echo "MUSE_TAILSCALE=1 is for p4-86 only" >&2; exit 2; }
+    B=$B-tailscale; defaults="$defaults;devices/sdkconfig.muse-tailscale"
+fi
 [ -n "${iris:-}" ] && defaults="$defaults;devices/sdkconfig.muse-$profile-iris"
-log=/tmp/muse_build_$board.log
+log=/tmp/muse_build_$board${MUSE_TAILSCALE:+-tailscale}.log
 # ESP-Mosaico: its Vibe Mode firmware installs an ESP-Iris System Update
 # bundle (the app and this partition table; never the bootloader or the
 # retained first 2 MB). Built with Espressif's tools, in a venv of their own.
