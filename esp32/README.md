@@ -197,7 +197,7 @@ status screen.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental) | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build p4-4b` |
-| Waveshare ESP32-P4-86-Panel-ETH-2RO | UI, touch, screen microphone push-to-talk, settings, images, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#the-86-panels-relays)) | `tools/muse/board.sh build p4-86` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO (experimental) | UI, touch, screen microphone push-to-talk, settings, images, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#the-86-panels-relays)) | `tools/muse/board.sh build p4-86` |
 | OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/ostb-echoear-2st.md) |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | AIPI Lite | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |

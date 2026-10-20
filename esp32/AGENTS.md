@@ -62,7 +62,7 @@ before adding a feature to one.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175` | manual (below) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-216` | `tools/muse/board.sh build s3-216` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-4b` | `tools/muse/board.sh build p4-4b` |
-| Waveshare ESP32-P4-86-Panel-ETH-2RO (relays: read "The 86 panel's relays" first) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-86` | `tools/muse/board.sh build p4-86` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO (experimental; relays: read "The 86 panel's relays" first) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-86` | `tools/muse/board.sh build p4-86` |
 | Espressif ESP-Mosaico (experimental; ESP-IDF master, see `devices/README.md`) | `esp32s31` | `devices/sdkconfig.muse;devices/sdkconfig.muse-esp-mosaico;devices/sdkconfig.muse-esp-mosaico-iris` | `tools/muse/board.sh build mosaico` |
 | OSTB EchoEar-2ST (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-ostb-echoear-2st` | `tools/muse/board.sh build echoear` |
 | Espressif ESP32-S3-BOX-3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3` | `tools/muse/board.sh build box3` |
@@ -192,9 +192,10 @@ more, except the StickS3, StickC Plus2, Cardputer ADV and AI Passport, which hav
 ### The Waveshare P4 panels
 
 The ESP32-P4-WIFI6-Touch-LCD-4B and the ESP32-P4-86-Panel-ETH-2RO build from
-one driver, `components/muse/boards/board_waveshare_p4_4b.c`; the 4B port
-hasn't been run on a 4B, and this build of the 86 panel's hasn't run on a
-panel yet (an earlier one did). `devices/README.md` has the details.
+one driver, `components/muse/boards/board_waveshare_p4_4b.c`. Both ports are
+experimental: the 4B's hasn't run on a 4B, and the 86 panel's has run on one
+panel, but without touch input, a voice turn or the relays switching.
+`devices/README.md` has the details and what ran.
 
 - Opening their serial port (the CH343, `/dev/cu.usbmodem*`) resets the
   panel, and they look alike on USB. Find out which one is attached without
