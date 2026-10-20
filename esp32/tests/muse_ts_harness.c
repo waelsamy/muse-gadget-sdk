@@ -1,0 +1,485 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * components/muse_ts/ts_config.c on the host: the Tailscale settings, the ts.* setup commands and the
+ * status text, against an in-memory store standing in for NVS. tests/test_muse_ts.py runs one case per
+ * test: muse_ts_harness CASE.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ts_config.h"
+
+#define CHECK(cond)                                                                 \
+    do {                                                                            \
+        if (!(cond)) {                                                              \
+            fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
+            exit(1);                                                                \
+        }                                                                           \
+    } while (0)
+
+#define CHECK_STR(a, b)                                                                              \
+    do {                                                                                             \
+        if (strcmp((a), (b)) != 0) {                                                                 \
+            fprintf(stderr, "%s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, (a), (b));              \
+            exit(1);                                                                                 \
+        }                                                                                            \
+    } while (0)
+
+/* ---- an in-memory NVS namespace ---- */
+
+#define SLOTS 16
+static struct {
+    char key[16];
+    bool is_str, used;
+    char str[256];
+    uint8_t u8;
+} slot[SLOTS];
+static int writes, fail_writes;
+
+static int find(const char *key)
+{
+    CHECK(strlen(key) <= 15);   /* NVS keys are at most 15 characters */
+    for (int i = 0; i < SLOTS; i++) {
+        if (slot[i].used && !strcmp(slot[i].key, key)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int take(const char *key)
+{
+    int i = find(key);
+    for (int j = 0; i < 0 && j < SLOTS; j++) {
+        if (!slot[j].used) {
+            i = j;
+        }
+    }
+    CHECK(i >= 0);
+    slot[i].used = true;
+    snprintf(slot[i].key, sizeof(slot[i].key), "%s", key);
+    return i;
+}
+
+static int get_str(void *ctx, const char *key, char *out, size_t len)
+{
+    CHECK(ctx == (void *)&slot);
+    int i = find(key);
+    if (i < 0) {
+        return 1;
+    }
+    if (!slot[i].is_str || strlen(slot[i].str) >= len) {
+        return -1;
+    }
+    strcpy(out, slot[i].str);
+    return 0;
+}
+
+static int set_str(void *ctx, const char *key, const char *value)
+{
+    CHECK(ctx == (void *)&slot);
+    if (fail_writes) {
+        return -1;
+    }
+    int i = take(key);
+    slot[i].is_str = true;
+    snprintf(slot[i].str, sizeof(slot[i].str), "%s", value);
+    writes++;
+    return 0;
+}
+
+static int get_u8(void *ctx, const char *key, uint8_t *out)
+{
+    CHECK(ctx == (void *)&slot);
+    int i = find(key);
+    if (i < 0) {
+        return 1;
+    }
+    if (slot[i].is_str) {
+        return -1;
+    }
+    *out = slot[i].u8;
+    return 0;
+}
+
+static int set_u8(void *ctx, const char *key, uint8_t value)
+{
+    CHECK(ctx == (void *)&slot);
+    if (fail_writes) {
+        return -1;
+    }
+    int i = take(key);
+    slot[i].is_str = false;
+    slot[i].u8 = value;
+    writes++;
+    return 0;
+}
+
+static int erase_all(void *ctx)
+{
+    CHECK(ctx == (void *)&slot);
+    memset(slot, 0, sizeof(slot));
+    writes++;
+    return 0;
+}
+
+static const ts_store_t store = { get_str, set_str, get_u8, set_u8, erase_all, (void *)&slot };
+
+static unsigned applied;
+static int applies;
+
+static void apply(void *ctx, unsigned what)
+{
+    CHECK(ctx == (void *)&applied);
+    applied |= what;
+    applies++;
+}
+
+static int status(void *ctx, char *out, size_t len)
+{
+    CHECK(ctx == (void *)&applied);
+    return snprintf(out, len, "connected 100.64.1.2 dxb 3 peers");
+}
+
+static const ts_hooks_t hooks = { apply, status, (void *)&applied };
+
+static char res[56];
+
+static bool run(const char *cmd, const char *value)
+{
+    memset(res, 'x', sizeof(res));
+    applied = 0;
+    applies = 0;
+    return ts_command(&store, &hooks, cmd, value, res, sizeof(res));
+}
+
+static const char *stored(const char *key)
+{
+    int i = find(key);
+    return i >= 0 && slot[i].is_str ? slot[i].str : NULL;
+}
+
+static int stored_u8(const char *key)
+{
+    int i = find(key);
+    return i >= 0 && !slot[i].is_str ? slot[i].u8 : -1;
+}
+
+static void reset(void)
+{
+    memset(slot, 0, sizeof(slot));
+    writes = fail_writes = 0;
+}
+
+/* No piece of the key, 8 characters or more, anywhere in s. */
+static void check_no_key(const char *s, const char *key)
+{
+    size_t n = strlen(key);
+    for (size_t i = 0; i + 8 <= n; i++) {
+        char piece[9];
+        memcpy(piece, key + i, 8);
+        piece[8] = '\0';
+        if (strstr(s, piece)) {
+            fprintf(stderr, "a piece of the key (%zu) is in: %s\n", i, s);
+            exit(1);
+        }
+    }
+}
+
+/* ---- cases ---- */
+
+static const char KEY[] = "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghijKLMNOPqrst";
+
+/* 0: ts.authkey saves a good key, refuses others, never echoes it, and forgets the join. */
+static void authkey(void)
+{
+    reset();
+    set_u8((void *)&slot, TS_KEY_JOINED, 1);
+    CHECK(run("ts.authkey", KEY));
+    CHECK_STR(res, "ok: saved");
+    CHECK_STR(stored(TS_KEY_AUTHKEY), KEY);
+    CHECK(stored_u8(TS_KEY_JOINED) == 0);
+    CHECK(applied == TS_APPLY_KEY && applies == 1);
+    check_no_key(res, KEY);
+
+    static const char *const bad[] = {
+        "tskey-short",                                       /* too short */
+        "auth-kAbCdEf1CNTRL-0123456789abcdefghij",           /* no tskey- */
+        "tskey-auth-kAbCdEf1CNTRL-0123456789 abcdefghij",    /* a space */
+        "tskey-client-kAbCdEf1CNTRL-0123456789?ephemeral=false",   /* an OAuth secret: not a key */
+        "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghij\"x",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run("ts.authkey", bad[i]));
+        CHECK_STR(res, "error: not an auth key (tskey-...)");
+        CHECK_STR(stored(TS_KEY_AUTHKEY), KEY);   /* unchanged */
+        CHECK(applies == 0);
+        check_no_key(res, bad[i]);
+    }
+    char longest[TS_AUTHKEY_MAX];
+    memset(longest, 'a', sizeof(longest) - 1);
+    memcpy(longest, "tskey-", 6);
+    longest[sizeof(longest) - 1] = '\0';
+    CHECK(ts_authkey_ok(longest));
+    char too_long[TS_AUTHKEY_MAX + 1];
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    memcpy(too_long, "tskey-", 6);
+    too_long[sizeof(too_long) - 1] = '\0';
+    CHECK(!ts_authkey_ok(too_long));
+    CHECK(!ts_authkey_ok(NULL));
+
+    /* Empty clears it: a stored empty key wins over the seed. */
+    CHECK(run("ts.authkey", ""));
+    CHECK_STR(res, "ok: cleared");
+    CHECK_STR(stored(TS_KEY_AUTHKEY), "");
+    ts_settings_t s;
+    ts_settings_load(&store, KEY, "", "", &s);
+    CHECK_STR(s.authkey, "");
+
+    fail_writes = 1;
+    CHECK(run("ts.authkey", KEY));
+    CHECK_STR(res, "error: not saved");
+    CHECK(applies == 0);
+    check_no_key(res, KEY);
+}
+
+/* 1: ts.ha takes an address or a name, normalises it, and refuses what can't be Home Assistant's. */
+static void ha_addresses(void)
+{
+    static const struct {
+        const char *in, *out;   /* out: the stored form, or the error */
+    } cases[] = {
+        { "100.101.102.103", "100.101.102.103:8123" },
+        { "http://100.101.102.103:8123/", "100.101.102.103:8123" },
+        { "ws://100.64.0.7:80", "100.64.0.7:80" },
+        { "HTTP://100.127.255.254", "100.127.255.254:8123" },
+        { "homeassistant", "homeassistant:8123" },
+        { "HomeAssistant.tail1234.ts.net.", "homeassistant.tail1234.ts.net:8123" },
+        { "ha-1.tail1234.ts.net:8443", "ha-1.tail1234.ts.net:8443" },
+        { "192.168.86.110", "error: not a tailnet address (100.64.0.0/10)" },
+        { "100.128.0.1", "error: not a tailnet address (100.64.0.0/10)" },
+        { "100.63.255.255", "error: not a tailnet address (100.64.0.0/10)" },
+        { "100.100.100.100", "error: 100.100.100.100 is Tailscale's DNS" },
+        { "https://100.101.102.103", "error: http:// (WireGuard encrypts it)" },
+        { "wss://homeassistant", "error: http:// (WireGuard encrypts it)" },
+        { "ftp://homeassistant", "error: http:// or ws:// only" },
+        { "100.101.102", "error: not an IPv4 address" },
+        { "100.101.102.256", "error: not an IPv4 address" },
+        { "100.064.1.2", "error: not an IPv4 address" },
+        { "100.101.102.103:0", "error: bad port" },
+        { "100.101.102.103:65536", "error: bad port" },
+        { "100.101.102.103:", "error: bad port" },
+        { "100.101.102.103/api/websocket", "error: host[:port] only" },
+        { "user:pw@100.101.102.103", "error: bad port" },
+        { "user@homeassistant", "error: not a host name" },
+        { "-ha.ts.net", "error: not a host name" },
+        { "ha..ts.net", "error: not a host name" },
+        { "http://", "error: no address" },
+        { ":8123", "error: no address" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset();
+        CHECK(run("ts.ha", cases[i].in));
+        if (!strncmp(cases[i].out, "error:", 6)) {
+            CHECK_STR(res, cases[i].out);
+            CHECK(stored(TS_KEY_HA) == NULL);
+            CHECK(applies == 0);
+        } else {
+            char want[96];
+            snprintf(want, sizeof(want), "ok: http://%s", cases[i].out);
+            want[sizeof(res) - 1] = '\0';   /* a long name's answer is cut to fit */
+            CHECK_STR(res, want);
+            CHECK_STR(stored(TS_KEY_HA), cases[i].out);
+            CHECK(applied == TS_APPLY_HA);
+        }
+    }
+    reset();
+    CHECK(run("ts.ha", ""));
+    CHECK_STR(res, "ok: none");
+    CHECK_STR(stored(TS_KEY_HA), "");
+
+    ts_ha_t ha;
+    CHECK(ts_ha_parse("100.101.102.103:8124", &ha) == NULL);
+    CHECK(ha.is_ip && ha.ip == 0x64656667u && ha.port == 8124);
+    char url[TS_URL_MAX];
+    ts_url(ha.ip, ha.port, url, sizeof(url));
+    CHECK_STR(url, "http://100.101.102.103:8124");
+    ts_url(0xFFFFFFFFu, 65535, url, sizeof(url));
+    CHECK_STR(url, "http://255.255.255.255:65535");
+    CHECK(ts_ha_parse("homeassistant", &ha) == NULL && !ha.is_ip && ha.port == TS_HA_PORT);
+    CHECK(ts_ip_in_tailnet(0x64400000u) && ts_ip_in_tailnet(0x647FFFFFu));
+    CHECK(!ts_ip_in_tailnet(0x643FFFFFu) && !ts_ip_in_tailnet(0x64800000u));
+}
+
+/* 2: ts.name, ts.up and ts.down, ts.status, unknown and other commands. */
+static void other_commands(void)
+{
+    reset();
+    CHECK(run("ts.name", "Kitchen-Panel"));
+    CHECK_STR(res, "ok");
+    CHECK_STR(stored(TS_KEY_NAME), "kitchen-panel");
+    CHECK(applied == TS_APPLY_NAME);
+    CHECK(run("ts.name", "kitchen panel"));
+    CHECK_STR(res, "error: letters, digits and '-' only");
+    CHECK(run("ts.name", "-panel"));
+    CHECK_STR(res, "error: letters, digits and '-' only");
+    CHECK(run("ts.name", "a.b"));
+    CHECK_STR(res, "error: letters, digits and '-' only");
+    CHECK_STR(stored(TS_KEY_NAME), "kitchen-panel");
+    CHECK(run("ts.name", ""));
+    CHECK_STR(stored(TS_KEY_NAME), "");
+
+    CHECK(run("ts.down", ""));
+    CHECK_STR(res, "ok");
+    CHECK(stored_u8(TS_KEY_EN) == 0 && applied == TS_APPLY_EN);
+    ts_settings_t s;
+    ts_settings_load(&store, "", "", "", &s);
+    CHECK(!s.enabled);
+    CHECK(run("ts.up", ""));
+    CHECK(stored_u8(TS_KEY_EN) == 1);
+    ts_settings_load(&store, "", "", "", &s);
+    CHECK(s.enabled);
+
+    int before = writes;
+    CHECK(run("ts.status", ""));
+    CHECK_STR(res, "connected 100.64.1.2 dxb 3 peers");
+    CHECK(writes == before && applies == 0);
+
+    CHECK(run("ts.reboot", ""));
+    CHECK_STR(res, "error: unknown ts command");
+    CHECK(!run("ha.url", "http://x"));
+    CHECK(!run("tsx.authkey", KEY));
+    CHECK(!run("wifi.pass", "secret"));
+}
+
+/* 3: ts.forget erases the namespace and tells the task. */
+static void forget(void)
+{
+    reset();
+    run("ts.authkey", KEY);
+    run("ts.ha", "100.101.102.103");
+    run("ts.name", "panel");
+    set_u8((void *)&slot, TS_KEY_JOINED, 1);
+    CHECK(run("ts.forget", ""));
+    CHECK_STR(res, "ok: leaving the tailnet");
+    CHECK(applied == TS_APPLY_FORGET);
+    CHECK(stored(TS_KEY_AUTHKEY) == NULL && stored(TS_KEY_HA) == NULL && stored(TS_KEY_NAME) == NULL);
+    CHECK(stored_u8(TS_KEY_JOINED) == -1);
+}
+
+/* 4: what's stored wins, even empty; seeds fill the rest; a bad seed counts as none. */
+static void settings(void)
+{
+    reset();
+    ts_settings_t s;
+    ts_settings_load(&store, KEY, "http://100.101.102.103", "Panel-1", &s);
+    CHECK_STR(s.authkey, KEY);
+    CHECK(s.ha.is_ip && s.ha.ip == 0x64656667u && s.ha.port == TS_HA_PORT);
+    CHECK_STR(s.name, "panel-1");
+    CHECK(s.enabled && !s.joined);
+
+    ts_settings_load(&store, "not-a-key", "192.168.1.5", "bad name", &s);
+    CHECK_STR(s.authkey, "");
+    CHECK_STR(s.ha.host, "");
+    CHECK_STR(s.name, "");
+
+    set_str((void *)&slot, TS_KEY_HA, "homeassistant:8123");
+    set_str((void *)&slot, TS_KEY_NAME, "");
+    set_u8((void *)&slot, TS_KEY_JOINED, 1);
+    set_u8((void *)&slot, TS_KEY_EN, 0);
+    ts_settings_load(&store, KEY, "100.101.102.103", "seeded", &s);
+    CHECK(!s.ha.is_ip);
+    CHECK_STR(s.ha.host, "homeassistant");
+    CHECK_STR(s.name, "");
+    CHECK(!s.enabled && s.joined);
+
+    /* An unreadable entry: no value, not the seed. */
+    int i = take(TS_KEY_AUTHKEY);
+    slot[i].is_str = false;
+    ts_settings_load(&store, KEY, "", "", &s);
+    CHECK_STR(s.authkey, "");
+}
+
+/* 5: the status: JSON with everything but secrets, escaped; the one-line form. */
+static void status_text(void)
+{
+    ts_status_t st = {
+        .state = "connected",
+        .enabled = true,
+        .key = true,
+        .joined = true,
+        .clock = true,
+        .ip = 0x64400102u,
+        .name = "muse-p4-86-a1b2c3.tail\"1234\\.ts.net",
+        .derp = 24,
+        .derp_code = "dxb",
+        .peers = 3,
+        .ha = "100.101.102.103:8123",
+        .ha_ip = 0x64656667u,
+        .ha_path = "direct",
+        .ha_url = "http://100.101.102.103:8123",
+        .key_expiry = 1793000000,
+        .time_server = "pool.ntp.org",
+        .internal_free = 123456,
+        .internal_min = 98765,
+        .psram_free = 30000000,
+    };
+    char out[768];
+    int n = ts_status_json(&st, out, sizeof(out));
+    CHECK(n > 0 && n < (int)sizeof(out));
+    CHECK_STR(out,
+              "{\"state\":\"connected\",\"enabled\":true,\"key\":true,\"joined\":true,\"ip\":\"100.64.1.2\","
+              "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dxb\"},"
+              "\"peers\":3,\"ha\":{\"addr\":\"100.101.102.103:8123\",\"ip\":\"100.101.102.103\",\"peer\":\"direct\","
+              "\"url\":\"http://100.101.102.103:8123\"},\"time\":{\"synced\":true,\"server\":\"pool.ntp.org\"},"
+              "\"key_expiry\":1793000000,\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
+    CHECK(!strstr(out, "tskey"));
+    char line[56];
+    ts_status_line(&st, line, sizeof(line));
+    CHECK_STR(line, "connected 100.64.1.2 dxb 3 peers");
+
+    ts_status_t off = { .state = "no auth key" };
+    ts_status_json(&off, out, sizeof(out));
+    CHECK(strstr(out, "\"state\":\"no auth key\",\"enabled\":false,\"key\":false"));
+    CHECK(strstr(out, "\"ip\":\"\""));
+    CHECK(strstr(out, "\"peer\":\"\",\"url\":\"\""));
+    ts_status_line(&off, line, sizeof(line));
+    CHECK_STR(line, "no auth key");
+    ts_status_t nocode = { .state = "registering", .ip = 0x64400102u, .peers = 0 };
+    ts_status_line(&nocode, line, sizeof(line));
+    CHECK_STR(line, "registering 100.64.1.2 - 0 peers");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        return 2;
+    }
+    switch (atoi(argv[1])) {
+    case 0: authkey(); break;
+    case 1: ha_addresses(); break;
+    case 2: other_commands(); break;
+    case 3: forget(); break;
+    case 4: settings(); break;
+    case 5: status_text(); break;
+    default: return 2;
+    }
+    return 0;
+}

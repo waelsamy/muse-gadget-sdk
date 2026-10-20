@@ -1,0 +1,324 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tailscale on the 86 panel (components/muse_ts): its settings, setup commands
+and status on the host, and the build rules that keep it, and the vendored
+MicroLink, out of every other build."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+TS = ROOT / "components" / "muse_ts"
+MUSE = ROOT / "components" / "muse"
+HOME = ROOT / "components" / "muse_home"
+VENDOR = ROOT / "third_party" / "microlink"
+FRAGMENT = ROOT / "devices" / "sdkconfig.muse-tailscale"
+PINNED = "4856f01da173e5ee6011e0f84ff9d51afa807412"
+# The vendored files Meta changed (third_party/microlink/README.md lists each).
+PATCHED = {
+    "components/microlink/src/microlink.c",
+    "components/microlink/src/ml_derp.c",
+    "components/microlink/src/ml_net_io.c",
+    "components/microlink/src/ml_wg_mgr.c",
+    "components/microlink/components/wireguard_lwip/src/wireguardif.c",
+}
+# What the Tailscale fragment may set: the switch, lwIP's room for MicroLink,
+# and MicroLink's sizes. Never a credential.
+FRAGMENT_KEYS = {
+    "CONFIG_MUSE_HOME_TAILSCALE": "y",
+    "CONFIG_LWIP_MAX_SOCKETS": "16",
+    "CONFIG_LWIP_TCPIP_TASK_STACK_SIZE": "4096",
+    "CONFIG_ML_MAX_PEERS": "16",
+    "CONFIG_ML_NVS_MAX_PEERS": "16",
+    "CONFIG_ML_H2_BUFFER_SIZE_KB": "128",
+    "CONFIG_ML_JSON_BUFFER_SIZE_KB": "128",
+}
+SEEDS = ("MUSE_HOME_TS_AUTHKEY", "MUSE_HOME_TS_HA", "MUSE_HOME_TS_HOSTNAME")
+
+
+def kconfig_block(source: str, symbol: str) -> str:
+    start = source.index(f"config {symbol}\n")
+    following = re.search(r"\n\s*(config |choice|endchoice|menu|endmenu)", source[start + 1:])
+    return source[start:start + 1 + following.start()] if following else source[start:]
+
+
+def without_comments(source: str) -> str:
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"//[^\n]*", "", source)
+
+
+def outside_tailscale_blocks(source: str) -> str:
+    """The source with every #if CONFIG_MUSE_HOME_TAILSCALE ... #endif block
+    taken out (those blocks hold no other #if)."""
+    return re.sub(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", "", source, flags=re.M | re.S)
+
+
+class SetupCommands(unittest.TestCase):
+    """ts_config.c against an in-memory NVS (tests/muse_ts_harness.c)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            raise unittest.SkipTest("C compiler not available")
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.binary = Path(cls.tmp.name) / "muse_ts_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                        "-include", str(HERE / "host_compat.h"), f"-I{TS}", str(HERE / "muse_ts_harness.c"),
+                        str(TS / "ts_config.c"), "-o", str(cls.binary)], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_authkey_is_checked_saved_and_never_echoed(self):
+        self.run_case(0)
+
+    def test_home_assistant_address_is_a_tailnet_address_or_a_name(self):
+        self.run_case(1)
+
+    def test_name_up_down_status_and_unknown_commands(self):
+        self.run_case(2)
+
+    def test_forget_erases_the_namespace(self):
+        self.run_case(3)
+
+    def test_stored_settings_win_over_seeds(self):
+        self.run_case(4)
+
+    def test_status_has_no_secrets_and_is_escaped(self):
+        self.run_case(5)
+
+    def test_nvs_keys_fit_and_live_in_ts(self):
+        header = (TS / "ts_config.h").read_text()
+        self.assertIn('#define TS_NVS_NS       "ts"', header)
+        keys = dict(re.findall(r'#define (TS_KEY_\w+)\s+"([^"]+)"', header))
+        self.assertEqual(set(keys.values()), {"authkey", "ha", "name", "en", "joined"})
+        for name, key in keys.items():
+            self.assertLessEqual(len(key), 15, name)
+
+
+class KconfigRules(unittest.TestCase):
+    def setUp(self):
+        self.kconfig = (TS / "Kconfig").read_text()
+
+    def test_only_the_86_panel_has_the_menu(self):
+        menu = self.kconfig[self.kconfig.index("menu "):]
+        self.assertTrue(menu.split("\n", 2)[1].strip() == "depends on MUSE_BOARD_WAVESHARE_P4_86")
+        self.assertEqual(self.kconfig.count("\nmenu "), 1)
+
+    def test_off_by_default_and_selects_what_microlink_needs(self):
+        block = kconfig_block(self.kconfig, "MUSE_HOME_TAILSCALE")
+        self.assertIn("default n", block)
+        selects = set(re.findall(r"^\s*select (\w+)", block, re.M))
+        self.assertEqual(selects, {"MBEDTLS_CHACHA20_C", "MBEDTLS_CHACHAPOLY_C", "ESP_NETIF_BRIDGE_EN"})
+
+    def test_seeds_default_empty_and_stay_out_of_tracked_overlays(self):
+        for seed in SEEDS:
+            block = kconfig_block(self.kconfig, seed)
+            self.assertIn('default ""', block)
+            self.assertIn("depends on MUSE_HOME_TAILSCALE", block)
+        for overlay in (ROOT / "devices").glob("sdkconfig*"):
+            text = overlay.read_text()
+            for seed in SEEDS:
+                self.assertNotIn(seed, text, overlay.name)
+            self.assertNotIn("tskey-", text, overlay.name)
+            self.assertNotIn("ML_TAILSCALE_AUTH_KEY", text, overlay.name)
+
+    def test_the_fragment_holds_only_its_own_keys(self):
+        values = {}
+        for line in FRAGMENT.read_text().splitlines():
+            if line.startswith("CONFIG_"):
+                key, value = line.split("=", 1)
+                values[key] = value
+            else:
+                self.assertTrue(line == "" or line.startswith("#"), line)
+        self.assertEqual(values, FRAGMENT_KEYS)
+
+    def test_board_sh_adds_the_fragment_for_the_86_panel_only(self):
+        board_sh = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        block = re.search(r'if \[ -n "\$\{MUSE_TAILSCALE:-\}" \]; then\n(.*?)\nfi\n', board_sh, re.S)
+        self.assertIsNotNone(block)
+        self.assertIn('[ "$board" = p4-86 ] || {', block.group(1))
+        self.assertIn('B=$B-tailscale; defaults="$defaults;devices/sdkconfig.muse-tailscale"', block.group(1))
+        self.assertIn("log=/tmp/muse_build_$board${MUSE_TAILSCALE:+-tailscale}.log", board_sh)
+
+
+class BuildRules(unittest.TestCase):
+    def test_microlink_comes_only_with_the_86_panels_switch(self):
+        manifest = (TS / "idf_component.yml").read_text()
+        deps = re.findall(r'^  (\w+):\n    path: "([^"]+)"\n    rules:\n((?:      - if: .*\n)+)', manifest, re.M)
+        self.assertEqual([d[0] for d in deps], ["microlink", "wireguard_lwip"])
+        for name, path, rules in deps:
+            with self.subTest(dependency=name):
+                self.assertTrue((TS / path / "CMakeLists.txt").is_file(), path)
+                self.assertTrue(str((TS / path).resolve()).startswith(str(VENDOR)), path)
+                # Board first: MUSE_HOME_TAILSCALE exists only once it matched.
+                self.assertEqual(re.findall(r'- if: "(.*)"', rules),
+                                 ['$CONFIG{MUSE_BOARD_ID} == \\"waveshare_p4_86\\"',
+                                  "$CONFIG{MUSE_HOME_TAILSCALE} == True"])
+
+    def test_sources_build_only_with_the_switch(self):
+        cmake = (TS / "CMakeLists.txt").read_text()
+        self.assertRegex(cmake, r'if\(CONFIG_MUSE_HOME_TAILSCALE\)\n    list\(APPEND srcs "muse_ts.c" "muse_time.c" "ts_config.c"\)\nendif\(\)')
+        self.assertRegex(cmake, r"idf_component_register\(\n    SRCS \$\{srcs\}\n")
+        for owner in (MUSE, HOME):
+            with self.subTest(component=owner.name):
+                self.assertRegex((owner / "CMakeLists.txt").read_text(), r"\bmuse_ts\b")
+
+    def test_every_tailscale_call_sits_inside_its_switch(self):
+        for path in (MUSE / "muse_ble.c", MUSE / "muse_input.c", HOME / "port" / "ha_port.c"):
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                source = path.read_text()
+                self.assertIn("#if CONFIG_MUSE_HOME_TAILSCALE\n", source)
+                rest = without_comments(outside_tailscale_blocks(source))
+                self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|ts_res|\"ts\.|ts\.authkey")
+
+    def test_the_auth_key_is_never_echoed(self):
+        ble = (MUSE / "muse_ble.c").read_text()
+        self.assertIn('#if CONFIG_MUSE_HOME_TAILSCALE\n    secret = secret || !strncmp(cmd, "ts.authkey", 10);\n#endif\n',
+                      ble)
+        start = ble.index('secret = secret || !strncmp(cmd, "ts.authkey", 10);')
+        self.assertLess(start, ble.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
+
+    def test_home_assistants_hook_only_kicks_an_offline_link(self):
+        port = (HOME / "port" / "ha_port.c").read_text()
+        case = re.search(r"    case EV_TAILNET:[^\n]*\n(.*?)        break;\n", port, re.S)
+        self.assertIsNotNone(case)
+        self.assertEqual(case.group(1), "        if (ha_status() == HA_OFFLINE) {\n            ha_kick();\n        }\n")
+        self.assertIn("    muse_ts_set_ha_listener(on_tailnet, NULL);\n    muse_ts_start();\n", port)
+
+    def test_validate_config_refuses_what_microlink_cant_run_on(self):
+        source = (ROOT / "cmake" / "validate_config.cmake").read_text()
+        start = source.index("if(CONFIG_MUSE_HOME_TAILSCALE)")
+        guard = source[start:]
+        if shutil.which("cmake") is None:
+            self.skipTest("cmake not available")
+        good = {
+            "CONFIG_MUSE_HOME_TAILSCALE": "y", "CONFIG_MUSE_HOME_HA": "y", "CONFIG_SPIRAM": "y",
+            "CONFIG_LWIP_TCPIP_CORE_LOCKING": "y", "CONFIG_ESP_NETIF_BRIDGE_EN": "y",
+            "CONFIG_MBEDTLS_CHACHA20_C": "y", "CONFIG_MBEDTLS_CHACHAPOLY_C": "y", "CONFIG_LWIP_MAX_SOCKETS": "16",
+        }
+        cases = [
+            ({}, True),
+            ({"CONFIG_MUSE_HOME_TAILSCALE": ""}, True),
+            ({"CONFIG_MUSE_HOME_HA": ""}, False),
+            ({"CONFIG_SPIRAM": ""}, False),
+            ({"CONFIG_LWIP_TCPIP_CORE_LOCKING": ""}, False),
+            ({"CONFIG_ESP_NETIF_BRIDGE_EN": ""}, False),
+            ({"CONFIG_ESP_NETIF_BRIDGE_EN": "", "CONFIG_LWIP_PPP_SUPPORT": "y"}, True),
+            ({"CONFIG_MBEDTLS_CHACHAPOLY_C": ""}, False),
+            ({"CONFIG_LWIP_MAX_SOCKETS": "10"}, False),
+            ({"CONFIG_ML_ENABLE_CONFIG_HTTPD": "y"}, False),
+            ({"CONFIG_ML_ENABLE_CELLULAR": "y"}, False),
+            ({"CONFIG_ML_ZERO_COPY_WG": "y"}, False),
+            ({"CONFIG_ML_TAILSCALE_AUTH_KEY": "tskey-auth-x"}, False),
+            ({"CONFIG_ML_WIFI_PASSWORD": "pw"}, False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "guard.cmake"
+            for change, accepted in cases:
+                with self.subTest(change=change):
+                    values = {**good, **change}
+                    lines = "".join(f'set({k} "{v}")\n' for k, v in values.items())
+                    script.write_text(lines + "set(GADGET_CONFIG_REGEN_HINT x)\n" + guard)
+                    ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+                    self.assertEqual(ran.returncode == 0, accepted, ran.stderr)
+                    if not accepted:
+                        self.assertNotIn("tskey-auth-x", ran.stderr)   # the message never shows a value
+
+    def test_other_builds_gain_no_tailscale_settings(self):
+        # Checked against any build directory there is: only the Tailscale
+        # variant has MicroLink's or the panel's Tailscale settings.
+        checked = 0
+        for config in ROOT.glob("build*/sdkconfig"):
+            text = config.read_text()
+            variant = "CONFIG_MUSE_HOME_TAILSCALE=y" in text
+            checked += 1
+            with self.subTest(build=config.parent.name):
+                if not variant:
+                    self.assertNotRegex(text, r"CONFIG_ML_\w+=")
+                if "CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y" not in text:
+                    self.assertNotIn("MUSE_HOME_TAILSCALE", text)
+                    self.assertNotIn("CONFIG_MUSE_SNTP_SERVER", text)
+        if not checked:
+            self.skipTest("no build directory")
+
+
+class VendoredMicroLink(unittest.TestCase):
+    def test_pinned_and_licensed(self):
+        readme = (VENDOR / "README.md").read_text()
+        self.assertIn(PINNED, readme)
+        self.assertIn("https://github.com/espkvm/microlink", readme)
+        self.assertIn("based on reverse engineering of the Tailscale protocol", (VENDOR / "LICENSE").read_text())
+        self.assertIn("MIT License", (VENDOR / "LICENSE").read_text())
+        wg_license = (VENDOR / "components/microlink/components/wireguard_lwip/LICENSE").read_text()
+        self.assertIn("Daniel Hope", wg_license)
+        self.assertTrue((VENDOR / "x25519-license.txt").is_file())
+
+    def test_only_the_listed_files_differ_from_upstream(self):
+        listed = {}
+        for line in (VENDOR / "UPSTREAM.sha256").read_text().splitlines():
+            digest, path = line.split("  ", 1)
+            listed[path] = digest
+        vendored = {str(p.relative_to(VENDOR)) for p in VENDOR.rglob("*") if p.is_file()}
+        self.assertEqual(vendored - set(listed), {"README.md", "UPSTREAM.sha256"})
+        self.assertEqual(set(listed) - vendored, set())
+        readme = (VENDOR / "README.md").read_text()
+        for path, digest in sorted(listed.items()):
+            with self.subTest(file=path):
+                same = hashlib.sha256((VENDOR / path).read_bytes()).hexdigest() == digest
+                self.assertEqual(same, path not in PATCHED)
+                if path in PATCHED:
+                    self.assertIn(f"`{path}`", readme)
+
+    def test_patches_are_the_ones_described(self):
+        wg = (VENDOR / "components/microlink/components/wireguard_lwip/src/wireguardif.c").read_text()
+        # printf only inside WG_DEBUG, which is compiled out (WG_DEBUG_LOGGING 0).
+        self.assertIn("#define WG_DEBUG_LOGGING 0\n", wg)
+        code = re.sub(r"^#define WG_DEBUG\(\.\.\.\) .*$", "", without_comments(wg), flags=re.M)
+        self.assertNotRegex(code, r"\bprintf\(")
+        self.assertIn("if (ip_current_input_netif() != NULL && ip_current_input_netif() != netif) {", wg)
+        self.assertIn("!ip4_addr_eq(ip_2_ip4(&dest), netif_ip4_addr(device->netif))", wg)
+        periodic = wg[wg.index("void wireguardif_periodic(struct netif *netif) {"):]
+        periodic = periodic[:periodic.index("\n}\n")]
+        lock, unlock, start = (periodic.index(s) for s in ("bool locked = wg_core_lock();", "wg_core_unlock(locked);",
+                                                           "wireguard_start_handshake("))
+        self.assertLess(lock, periodic.index("wireguardif_send_keepalive("))
+        self.assertLess(periodic.index("wireguardif_send_keepalive("), unlock)
+        self.assertLess(unlock, start)   # the handshake's X25519 work runs unlocked
+        derp = (VENDOR / "components/microlink/src/ml_derp.c").read_text()
+        self.assertRegex(derp, r"ml_derp_disconnect\(ml\);\r?\n    ESP_LOGI\(TAG, \"DERP I/O task exiting\"\);")
+        core = (VENDOR / "components/microlink/src/microlink.c").read_text()
+        self.assertEqual(len(re.findall(r"xQueueCreateWithCaps\(", core)), 6)
+        self.assertNotRegex(core, r"xQueueCreate\(|vQueueDelete\(")
+
+
+if __name__ == "__main__":
+    unittest.main()
