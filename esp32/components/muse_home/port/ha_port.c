@@ -65,6 +65,9 @@
 
 #include "ha.h"
 #include "model.h"
+#if CONFIG_MUSE_HOME_TAILSCALE
+#include "muse_ts.h"
+#endif
 
 /* quiet_host_logs() keeps Home Assistant Cloud's host out of the log by setting three tags' levels at run time:
  * without per-tag levels esp_log_level_set() does nothing, or sets every tag's level. */
@@ -102,6 +105,9 @@ static const char *TAG = "muse_ha";
 #define MEM_LOG_MS 60000        /* CONFIG_MUSE_HOME_HA_DEBUG: memory once a minute */
 
 typedef enum { EV_OPEN, EV_CLOSE, EV_DATA, EV_CALL, EV_CONNECT, EV_DROP, EV_KICK, EV_ROOM, EV_NET, EV_NET_LOST } ev_kind_t;
+#if CONFIG_MUSE_HOME_TAILSCALE
+#define EV_TAILNET (EV_NET_LOST + 1)   /* Tailscale's way to Home Assistant came or went (muse_ts.h) */
+#endif
 
 typedef struct {
     uint8_t kind;           /* ev_kind_t */
@@ -1044,6 +1050,13 @@ static void handle(ev_t *ev)
             ha_on_close();
         }
         break;
+#if CONFIG_MUSE_HOME_TAILSCALE
+    case EV_TAILNET:   /* only while offline: never clears AUTH_FAILED, never adds to HA's ban count */
+        if (ha_status() == HA_OFFLINE) {
+            ha_kick();
+        }
+        break;
+#endif
     }
 }
 
@@ -1150,6 +1163,15 @@ void ha_port_retry(void)
     post(EV_KICK);
 }
 
+#if CONFIG_MUSE_HOME_TAILSCALE
+/* On the Tailscale task (muse_ts_set_ha_listener): post only. */
+static void on_tailnet(void *arg)
+{
+    (void)arg;
+    post(EV_TAILNET);
+}
+#endif
+
 void ha_port_start(void)
 {
     char url[URL_MAX], room[HA_ID_MAX], remote[URL_MAX];
@@ -1166,6 +1188,10 @@ void ha_port_start(void)
         || xTaskCreatePinnedToCore(ha_task, "muse_ha", TASK_STACK, NULL, TASK_PRIO, NULL, TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "can't start");
     }
+#if CONFIG_MUSE_HOME_TAILSCALE
+    muse_ts_set_ha_listener(on_tailnet, NULL);
+    muse_ts_start();
+#endif
 }
 
 /* ---- setup commands ---- */
