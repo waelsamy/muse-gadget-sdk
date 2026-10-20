@@ -198,10 +198,14 @@ panel, but without touch input, a voice turn or the relays switching.
 `devices/README.md` has the details and what ran.
 
 - Opening their serial port (the CH343, `/dev/cu.usbmodem*`) resets the
-  panel, and they look alike on USB. Find out which one is attached without
-  opening the port where you can (the user, or a log already captured), and
-  flash with `tools/muse/board.sh flash p4-4b|p4-86`, or esptool with the
-  build's `@flash_args`; both write the app without erasing.
+  panel: both hardware runs on 2026-10-20 saw it on the 86 panel, each
+  opening the port with its own capture script (whether that held RTS and
+  DTR wasn't recorded). Treat any opening as a reset, even the read-only
+  capture in "Monitor". They also look alike on USB. Find out which one is
+  attached without opening the port where you can (the user, or a log
+  already captured), and flash with `tools/muse/board.sh flash p4-4b|p4-86`,
+  or esptool with the build's `@flash_args`; both write the app without
+  erasing.
 - They use `partitions_muse.csv`, like the other boards with the full UI, so
   firmware for them can come and go without touching NVS. Only a panel coming
   from Waveshare's firmware, or anything else with its own partition table,
@@ -324,6 +328,11 @@ flash size and status backend.
    `components/muse/muse_app.c` logs it; each `components/muse/boards/board_*.c`
    sets its `.name`. Boards with the full UI only: the other overlays don't log a name.
 
+   On a Waveshare P4 panel (step 2's CH343), either of these opens the port,
+   which resets the panel. On an 86 panel, check first that nothing is wired
+   to its relays or that Settings > Relays > Restore after power loss is off
+   (see "The 86 panel's relays"), or ask the user instead.
+
 2. **Read the USB descriptor.** This works with no write access to the port and
    whatever the board is running, including vendor firmware or nothing.
    `ioreg -p IOUSB -l -w 0` on macOS, `lsusb -v` or `udevadm info /dev/ttyACM0`
@@ -337,7 +346,8 @@ flash size and status backend.
    | CH343 (`1a86:55d3`), "USB Single Serial" | Waveshare ESP32-S3-Touch-LCD-7, ESP32-S3-Touch-LCD-1.28 or one of the Waveshare P4 panels: `chip-id` tells them apart (8 MB of PSRAM on the 7-inch, 2 MB on the 1.28-inch, target `esp32p4` on the P4 panels). The 4B and the 86 panel look alike even then: their `muse: board:` line, or the user, tells them apart |
    | CH342, two `usbmodem` ports | SenseCAP Watcher: the S3 console is the one ending in `3`, the other is the Himax camera |
 
-3. **Ask the chip.** When you can write to the port (this resets the board):
+3. **Ask the chip.** When you can write to the port (this resets the board;
+   check an 86 panel's Restore after power loss first, as in step 1):
 
    ```sh
    python -m esptool -p PORT chip-id      # read-mac for the MAC
@@ -350,7 +360,8 @@ flash size and status backend.
 4. **Fall back to a read-only capture.** If the board is mid-run and you can't
    write to the port, the `## Monitor` recipe below reads it without resetting,
    and a talk press logs the board's own button name as `muse_input: waking
-   (<hint>)`:
+   (<hint>)`. On a Waveshare P4 panel, treat even this capture as a reset, and
+   check an 86 panel's Restore after power loss first, as in step 1:
 
    | Hint | Board |
    |---|---|
@@ -362,7 +373,7 @@ flash size and status backend.
    | `bottom right` | AIPI Lite |
    | `wheel` | Seeed SenseCAP Watcher |
    | `boot` | Waveshare ESP32-C6-Touch-AMOLED-1.8, the ESP32-S3-Touch-AMOLED-1.75, the ESP32-P4-WIFI6-Touch-LCD-4B, the Guition JC3248W535 or the VN ESP32-S3 1.83-inch NV3023 — tell the C6 by its target (`esp32c6`), the 4B by its (`esp32p4`), and the S3 boards by the `muse: board:` line a reset logs |
-   | `screen microphone` | Waveshare ESP32-P4-86-Panel-ETH-2RO (its BOOT too, inside the wall box) or the OSTB EchoEar-2ST — tell them by the target (`esp32p4` on the panel) |
+   | `screen microphone` | Waveshare ESP32-P4-86-Panel-ETH-2RO, and only for its BOOT, inside the wall box: a touch wakes the screen without the line. The OSTB EchoEar-2ST has the same caption but no talk button, so it never logs it |
 
 Ask the user only when these come up empty or contradict each other, and say
 what you found and what's ambiguous rather than asking from scratch.
@@ -430,7 +441,8 @@ python ../tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
 
 `idf.py -p PORT monitor` (Ctrl-] to quit) resets the board and needs an
 interactive terminal. An agent without a TTY can do a read-only capture that
-doesn't reset the board:
+doesn't reset the board (treat it as a reset on a Waveshare P4 panel all the
+same; see "Identify the board first"):
 
 ```py
 import os, termios, time

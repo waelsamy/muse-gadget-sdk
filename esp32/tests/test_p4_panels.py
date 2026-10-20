@@ -17,9 +17,12 @@ table, component pins and the board driver's settings."""
 
 from __future__ import annotations
 
+import importlib
 import re
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,6 +316,17 @@ class P4ToolsTest(unittest.TestCase):
         self.assertNotIn("chat.py", flash)
         for name in PANELS:
             self.assertRegex(flash, rf"\n    {name}\) echo \"warning: [^\n]*look alike on USB")
+
+    def test_avatar_passes_the_warning_on_after_a_good_flash(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools" / "muse"))
+        avatar = importlib.import_module("avatar")
+        warning = "warning: the 86 panel and the 4B look alike on USB: check the board on PORT is the 86 panel"
+        said: list[str] = []
+        with mock.patch.object(avatar, "board_sh", return_value=(True, f"{warning}\nHash of data verified.")), \
+                mock.patch.object(avatar, "say", said.append):
+            avatar.flash("p4-86", "PORT")
+        self.assertIn(warning, said)
+        self.assertNotIn("Hash of data verified.", said)
 
 
 class P4DriverTest(unittest.TestCase):

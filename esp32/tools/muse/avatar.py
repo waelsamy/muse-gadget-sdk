@@ -279,6 +279,10 @@ def flash(key, port):
     if not ok:
         raise Stop(out + "\n\nFlashing failed. Close anything else using the port, or hold BOOT, tap RESET, "
                    f"release BOOT, and run: tools/muse/board.sh flash {key} {port}")
+    # board.sh's warnings matter after a good flash too (the P4 panels look alike on USB).
+    for line in out.splitlines():
+        if line.startswith("warning:"):
+            say(line)
 
 
 def save(code, reply):
