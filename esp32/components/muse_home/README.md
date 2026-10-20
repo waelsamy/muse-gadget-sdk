@@ -175,16 +175,38 @@ The relay backend refuses `MUSE_HOME_SRC_AI`. Letting Muse switch a relay is
 a separate decision: it needs the user's explicit say-so and its own
 confirmation path, not just a new command.
 
-## Not verified
+## Hardware verification
 
-The pages' bake time and frame times against the simulator's estimates, the
-live face-to-Home slide (`CONFIG_MUSE_HOME_SLIDE_MS=0` switches at once if
-it's too slow), the polled GT911's touch latency, ThorVG's stack use in the
-draw threads, and the relay cards with the relays' real active level. An
-earlier build of the pages and Home Assistant ran on the 86 panel (sync,
-inbound and outbound changes, reconnect, a Home Assistant restart); this
-port onto the current Muse (LVGL 9.6 for every board, upstream's on-screen
-microphone, no Screen off) has so far been built and run in the simulator
-only. A debug build logs memory once a minute (`muse_ha: mem:`). The clock on
-the Home page shows 12:00 until the system time is set, and nothing in the
-firmware sets it yet.
+The pages and their Home Assistant connection have run on one 86 panel,
+against a real Home Assistant with 15 areas and 93 entities, in a build with
+`CONFIG_MUSE_HOME_HA_DEBUG` on for the test commands:
+
+- Start-up: `auth ok` 8 s after boot, then the sync (`online: 93 entities`)
+  and the panel's room, Reception, with its 14 cards. The pages baked in
+  3.1 s, with 12 MB of caches.
+- From Home Assistant: a light switched on and off reached the panel about
+  150 ms later, and a dimmer at half brightness arrived as level 50.
+- To Home Assistant: `>ha.test` switched a light, and Home Assistant
+  confirmed each call within 300 ms.
+- `>ha.drop`: online again 6 s later, and changes from Home Assistant still
+  arrived.
+- A 15-minute soak with the screen asleep: no Home Assistant disconnect, no
+  reset, every WebSocket ping answered and memory steady (`muse_ha: mem:`).
+- Boot to Home: after a reset, with no touch, the paired panel opened the
+  Home page by itself (a later build, without the debug commands).
+
+Not verified yet:
+
+- The relay cards with the relays' real active level
+  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`).
+- The live face-to-Home slide on the panel (`CONFIG_MUSE_HOME_SLIDE_MS=0`
+  switches at once if it's too slow), frame times against the simulator's
+  estimates, the polled GT911's touch latency, and ThorVG's stack use in the
+  draw threads.
+- A voice turn from the on-screen microphone, and the return to the pages
+  after it.
+- An unpaired panel staying on the face at boot, a soak with the screen
+  awake, a Home Assistant restart, and anything on a 4B.
+
+Known gap: nothing in `esp32/` starts SNTP, so the system time is never set
+and the clock on the Home page shows 12:00.
