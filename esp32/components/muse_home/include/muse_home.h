@@ -183,6 +183,22 @@ bool muse_home_get_index(int index, muse_home_entity_t *out);
 esp_err_t muse_home_add_backend(const char *prefix, muse_home_backend_t fn);
 esp_err_t muse_home_add_listener(muse_home_listener_t fn, void *arg);
 
+/* ---- Home Assistant (CONFIG_MUSE_HOME_HA) ---- */
+
+/*
+ * A setup command, "ha.url", "ha.token", "ha.token+", "ha.room", "ha.connect",
+ * "ha.forget" and, with CONFIG_MUSE_HOME_HA_DEBUG, "ha.req", "ha.test" and
+ * "ha.drop" (HA_SPEC 9.2), from the serial console or the BLE CMD
+ * characteristic: false when `cmd` isn't one. `res` gets "ok" or "error: ...".
+ * The token is never echoed or logged.
+ */
+bool muse_home_command(const char *cmd, const char *value, char *res, size_t len);
+/* full: {"state":"online","version":...,"areas":15,"entities":93,
+ * "room":"reception","cards":14,"token":true,"url":...}, else only state,
+ * entities and room (the BLE status). Never the token itself. Returns
+ * snprintf's count. */
+int muse_home_ha_status_json(char *out, size_t len, bool full);
+
 #ifdef __cplusplus
 }
 #endif

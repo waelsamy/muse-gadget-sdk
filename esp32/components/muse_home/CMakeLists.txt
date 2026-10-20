@@ -18,7 +18,7 @@
 set(srcs)
 set(priv_includes)
 # Requirements don't follow the config: they're read before it's settled.
-set(priv_requires esp_timer)
+set(priv_requires esp_timer nvs_flash esp_netif esp_event mbedtls)
 if(CONFIG_MUSE_HOME_PANEL)
     list(APPEND srcs
         "muse_home.c"
@@ -26,6 +26,7 @@ if(CONFIG_MUSE_HOME_PANEL)
         "port/pace_device.c"
         "src/assist.c"
         "src/cache.c"
+        "src/ha.c"
         "src/model.c"
         "src/motion.c"
         "src/nav.c"
@@ -41,6 +42,9 @@ if(CONFIG_MUSE_HOME_PANEL)
         "src/ui.c")
     if(CONFIG_MUSE_HOME_LAB)
         list(APPEND srcs "src/scr_lab.c")
+    endif()
+    if(CONFIG_MUSE_HOME_HA)
+        list(APPEND srcs "port/ha_port.c")
     endif()
     if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         include("${CMAKE_CURRENT_LIST_DIR}/muse_home_assets.cmake")
@@ -71,11 +75,11 @@ if(CONFIG_MUSE_HOME_PANEL)
 endif()
 
 if(CONFIG_MUSE_HOME_PANEL AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY AND NOT CMAKE_BUILD_EARLY_EXPANSION)
-    # The pages' zero-initialised statics (the model's slots, the Lottie
-    # canvases, kerning tables) go to PSRAM. Internal RAM is what Wi-Fi, TLS
-    # and ESP-Hosted run short of on the P4, and the sources are the
-    # simulator's, without EXT_RAM_BSS_ATTR. (The extram_bss linker fragment
-    # scheme isn't applied on the P4 by IDF 6.0.)
+    # The pages' and Home Assistant's zero-initialised statics (the model's
+    # slots, ha.c's context, the Lottie canvases: about 85 KB) go to PSRAM.
+    # Internal RAM is what Wi-Fi, TLS and ESP-Hosted run short of on the P4,
+    # and the sources are the simulator's, without EXT_RAM_BSS_ATTR. (The
+    # extram_bss linker fragment scheme isn't applied on the P4 by IDF 6.0.)
     idf_build_get_property(python PYTHON)
     add_custom_command(TARGET ${COMPONENT_LIB} POST_BUILD
         COMMAND ${python} "${CMAKE_CURRENT_LIST_DIR}/port/ext_ram_bss.py" "${CMAKE_OBJDUMP}" "${CMAKE_OBJCOPY}"
