@@ -115,6 +115,9 @@ class SetupCommands(unittest.TestCase):
     def test_status_has_no_secrets_and_is_escaped(self):
         self.run_case(5)
 
+    def test_a_joined_panel_needs_no_key_and_a_new_key_is_sent(self):
+        self.run_case(6)
+
     def test_nvs_keys_fit_and_live_in_ts(self):
         header = (TS / "ts_config.h").read_text()
         self.assertIn('#define TS_NVS_NS       "ts"', header)

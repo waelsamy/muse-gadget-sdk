@@ -16,20 +16,28 @@
 
 /*
  * Tailscale on the 86 panel (muse_ts.h): one task, "muse_ts", owns the MicroLink session. It starts
- * one once the panel is on, has an auth key and an IP, and the clock is set (or 20 s have passed),
- * rebinds it when Wi-Fi comes back, and stops it for ts.down, a new key or name, and ts.forget. The
- * setup commands (ts_config.c) only save and nudge the task, and status readers get a copy the task
- * refreshes every second, so nothing else ever waits on MicroLink.
+ * one once the panel is on, has an auth key (or has joined) and an IP, and the clock is set (or 20 s
+ * have passed), rebinds it when Wi-Fi comes back, and stops it for ts.down, a new key or name, and
+ * ts.forget. The setup commands (ts_config.c) only save and nudge the task, and status readers get a
+ * copy the task refreshes every second, so nothing else ever waits on MicroLink.
  *
- * The auth key goes to Tailscale only until the panel has joined (TS_KEY_JOINED): an auth key
- * expires (90 days at most), the node's own key doesn't have to, and MicroLink doesn't read the
- * control server's answer, so a stale key sent on every boot could keep the panel off. A session
- * without the key that doesn't connect in two minutes starts again with it.
+ * The auth key goes to Tailscale until the panel has joined (TS_KEY_JOINED), and after that only when
+ * ts.authkey sets a new one or the node key alone doesn't connect: an auth key expires (90 days at
+ * most), the node's own key doesn't have to, and MicroLink doesn't read the control server's answer,
+ * so a stale key sent on every boot could keep the panel off. A joined panel needs no key, so
+ * clearing it leaves the panel on the tailnet. A joined panel whose session doesn't connect tries the
+ * other way after two minutes (with the key if it went without, the node may be gone; without it if
+ * it went with it, the key may have expired or been revoked), waiting twice as long each time up to
+ * an hour, so an outage doesn't restart it every two minutes.
  *
  * microlink_stop() waits a fixed 3 s, but its control task can sit 60 s in a receive, and
  * microlink_destroy() frees the context those tasks use. So a stop here asks the tasks to end, waits
  * until none is left (up to 90 s), and only then destroys the session. If they never end, its memory
- * is kept and no new session starts until they do.
+ * is kept and no new session starts until they do; ts.forget wipes MicroLink's keys only then, since
+ * those tasks write its NVS.
+ *
+ * Whether there's an IP is read from Wi-Fi's netif on every pass: the IP events only wake the task,
+ * since a lost and a got address that arrive together can't be told apart in order.
  */
 #include "muse_ts.h"
 
@@ -64,7 +72,8 @@ static const char *TAG = "muse_ts";
 #define TASK_CORE 0                  /* LVGL and MicroLink's tasks are on the other one */
 #define TICK_MS 1000
 #define CLOCK_WAIT_MS 20000          /* start without SNTP after this long with an IP */
-#define REJOIN_MS 120000             /* not connected this long without the key: join with it */
+#define SWITCH_MIN_MS 120000         /* a joined panel not connected this long tries the other way */
+#define SWITCH_MAX_MS (60 * 60 * 1000)
 #define STOP_WAIT_MS 90000           /* its control task can sit 60 s in a receive, its relay task
                                       * try three 25 s connects */
 #define RETRY_MIN_MS 5000
@@ -76,10 +85,10 @@ static const char *TAG = "muse_ts";
 #define STUN_INTERVAL_MS 60000
 
 /* Task notification bits */
-#define N_IP_UP (1u << 0)
-#define N_IP_DOWN (1u << 1)
+#define N_IP_UP (1u << 0)    /* a got address: a renewal or a roam may need a rebind */
+#define N_IP_DOWN (1u << 1)  /* only wakes the task: update_ip() reads the netif */
 #define N_APPLY (1u << 2)    /* a setting changed */
-#define N_KEY (1u << 3)      /* ts.authkey: a running session starts again */
+#define N_KEY (1u << 3)      /* ts.authkey: new_key() */
 #define N_NAME (1u << 4)     /* ts.name: the same */
 #define N_FORGET (1u << 5)
 #define N_CLOCK (1u << 6)
@@ -119,6 +128,9 @@ static microlink_t *s_stuck;         /* a stopped session whose tasks haven't en
 static char s_auth[TS_AUTHKEY_MAX];  /* the session's config points at these two: */
 static char s_host[TS_NAME_MAX];     /* they outlive it */
 static bool s_with_key;              /* this session sent the auth key */
+static bool s_key_turn;              /* a joined panel's next session sends it (new_key, switch_way) */
+static bool s_forget;                /* ts.forget: MicroLink's keys go once its tasks have ended */
+static int64_t s_switch_ms = SWITCH_MIN_MS;
 static bool s_have_ip;
 static volatile bool s_ip_changed;
 static int64_t s_ip_at;              /* when the IP came */
@@ -242,7 +254,7 @@ static const char *state_name(void)
     if (!s_set.enabled) {
         return "off";
     }
-    if (!s_has_key) {
+    if (!ts_can_start(s_has_key, s_set.joined)) {
         return "no auth key";
     }
     if (!s_have_ip) {
@@ -310,6 +322,11 @@ static void refresh(void)
         }
     }
     ha_route(&st);
+    if (s_ml && s_ml->config.priority_peer_ip != st.ha_ip) {
+        /* MicroLink reads it each time a peer arrives (ml_wg_mgr.c), so a new ts.ha, or a name that
+         * has just resolved, gets Home Assistant its WireGuard slot without a restart. */
+        s_ml->config.priority_peer_ip = st.ha_ip;
+    }
 
     portENTER_CRITICAL(&s_lock);
     bool changed = strcmp(st.ha_url, s_shown.ha_url) != 0;
@@ -413,26 +430,31 @@ static void stop_session(const char *why)
     s_down_since = 0;
 }
 
-/* The key the session sends, as stored now: none once the panel has joined. Its own frame, gone
- * before MicroLink's start uses the stack. */
-static void session_key(void)
+/* The key the session sends, as stored now (ts_sends_key). Its own frame, gone before MicroLink's
+ * start uses the stack. False when there's nothing to join with. */
+static bool session_key(void)
 {
     ts_settings_t now;
     ts_settings_load(&s_store, CONFIG_MUSE_HOME_TS_AUTHKEY, CONFIG_MUSE_HOME_TS_HA, CONFIG_MUSE_HOME_TS_HOSTNAME,
                      &now);
+    bool has_key = now.authkey[0] != '\0';
     s_set.joined = now.joined;
-    s_with_key = !now.joined;
+    s_with_key = ts_sends_key(has_key, now.joined, s_key_turn);
     if (s_with_key) {
         strlcpy(s_auth, now.authkey, sizeof(s_auth));
     } else {
         s_auth[0] = '\0';   /* the node's own key carries the registration */
     }
     memset(now.authkey, 0, sizeof(now.authkey));
+    return ts_can_start(has_key, now.joined);
 }
 
 static void start_session(void)
 {
-    session_key();
+    if (!session_key()) {
+        retry_later();
+        return;
+    }
     if (s_set.name[0]) {
         strlcpy(s_host, s_set.name, sizeof(s_host));
     } else {
@@ -477,33 +499,68 @@ static void start_session(void)
 
 static void joined(void)
 {
-    if (!s_set.joined && store_set_u8(NULL, TS_KEY_JOINED, 1) == 0) {
+    if (!s_set.joined) {
         s_set.joined = true;
+        if (store_set_u8(NULL, TS_KEY_JOINED, 1) != 0) {
+            ESP_LOGW(TAG, "joined flag not saved: the next start sends the auth key again");
+        }
     }
 }
 
-static void rejoin_with_key(void)
+/* A joined panel that can't connect tries the other way, more slowly each time: with the key if it
+ * went without and has one, else without it. */
+static void switch_way(void)
 {
-    ESP_LOGW(TAG, "not connected for %d s without the auth key: joining with it again", REJOIN_MS / 1000);
-    if (store_set_u8(NULL, TS_KEY_JOINED, 0) != 0) {
-        ESP_LOGW(TAG, "joined flag not saved");
-    }
-    s_set.joined = false;
-    stop_session("rejoin with the auth key");
+    s_key_turn = !s_with_key && s_has_key;
+    ESP_LOGW(TAG, "not connected for %d s: joining again %s the auth key", (int)(s_switch_ms / 1000),
+             s_key_turn ? "with" : "without");
+    s_switch_ms = s_switch_ms * 2 > SWITCH_MAX_MS ? SWITCH_MAX_MS : s_switch_ms * 2;
+    stop_session(s_key_turn ? "try the auth key" : "try the node key alone");
     s_retry_at = 0;
+}
+
+/* ts.authkey: a new key goes on the next session, joined or not; a cleared one stops only a session
+ * that was sending it (a joined panel carries on with its node key). */
+static void new_key(void)
+{
+    s_key_turn = s_has_key;
+    if (s_has_key) {
+        stop_session("new auth key");
+    } else if (s_ml && s_with_key) {
+        stop_session("auth key cleared");
+    }
+}
+
+/* ts.forget, once no MicroLink task is left to write its NVS: its keys and peer cache go, so the next
+ * join is a new machine. */
+static void finish_forget(void)
+{
+    if (!s_forget || s_ml || s_stuck) {
+        return;
+    }
+    s_forget = false;
+    microlink_factory_reset();
+    if (s_set.joined) {   /* a session that connected just as ts.forget came in wrote it again */
+        s_set.joined = false;
+        if (store_set_u8(NULL, TS_KEY_JOINED, 0) != 0) {
+            ESP_LOGW(TAG, "joined flag not cleared");
+        }
+    }
+    ESP_LOGI(TAG, "left the tailnet: remove the old machine in Tailscale's admin console");
 }
 
 /* Starts, watches or stops the session for what the settings, the network and the clock say now. */
 static void reconcile(void)
 {
     int64_t t = now_ms();
-    if (s_ml && (!s_set.enabled || !s_has_key)) {
+    bool can = ts_can_start(s_has_key, s_set.joined);
+    if (s_ml && (!s_set.enabled || !can)) {
         stop_session(s_set.enabled ? "no auth key" : "ts.down");
         return;
     }
     if (!s_ml) {
         bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
-        if (s_set.enabled && s_has_key && s_have_ip && clock && !s_stuck && t >= s_retry_at) {
+        if (s_set.enabled && can && s_have_ip && clock && !s_stuck && !s_forget && t >= s_retry_at) {
             start_session();
         }
         return;
@@ -511,6 +568,8 @@ static void reconcile(void)
     if (microlink_get_state(s_ml) == ML_STATE_CONNECTED) {
         s_down_since = 0;
         s_retry_ms = 0;
+        s_key_turn = false;
+        s_switch_ms = SWITCH_MIN_MS;
         if (!s_connected_once) {
             s_connected_once = true;
             joined();
@@ -526,8 +585,8 @@ static void reconcile(void)
         s_down_since = 0;   /* Wi-Fi's down: not the key's fault */
     } else if (!s_down_since) {
         s_down_since = t;
-    } else if (!s_with_key && t - s_down_since >= REJOIN_MS) {
-        rejoin_with_key();
+    } else if (s_set.joined && t - s_down_since >= s_switch_ms) {
+        switch_way();
     }
 }
 
@@ -575,6 +634,17 @@ static void ip_up(void)
     }
 }
 
+/* The events only wake the task: a got address while there is one is a renewal or a roam, and
+ * ip_up() decides whether MicroLink rebinds. */
+static void update_ip(uint32_t bits)
+{
+    if (!have_ip()) {
+        s_have_ip = false;
+    } else if (!s_have_ip || (bits & N_IP_UP)) {
+        ip_up();
+    }
+}
+
 static void log_clock(void)
 {
     uint32_t syncs = muse_time_syncs();
@@ -601,41 +671,39 @@ static void ts_task(void *arg)
         || esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_ip_event, NULL, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "no IP events: polling for an address");
     }
-    ESP_LOGI(TAG, "Tailscale %s, %s, Home Assistant %s", s_set.enabled ? "on" : "off (ts.up)",
-             s_has_key ? "auth key set" : "no auth key (ts.authkey)", s_set.ha.host[0] ? "set" : "not set (ts.ha)");
+    const char *key = s_has_key      ? "auth key set"
+                      : s_set.joined ? "joined, no auth key needed"
+                                     : "no auth key (ts.authkey)";
+    ESP_LOGI(TAG, "Tailscale %s, %s, Home Assistant %s", s_set.enabled ? "on" : "off (ts.up)", key,
+             s_set.ha.host[0] ? "set" : "not set (ts.ha)");
     refresh();
     for (;;) {
         uint32_t bits = 0;
         xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(TICK_MS));
-        if (bits & N_FORGET) {
-            stop_session("ts.forget");
-            if (!s_stuck) {
-                microlink_factory_reset();   /* MicroLink's keys and peer cache: a new node next time */
-                ESP_LOGI(TAG, "left the tailnet: remove the old machine in Tailscale's admin console");
-            }
-        }
-        if (bits & N_KEY) {
-            stop_session("new auth key");
-        }
-        if (bits & N_NAME) {
-            stop_session("new name");
-        }
         if (bits & (N_APPLY | N_KEY | N_NAME | N_FORGET)) {
             load_settings();
             s_retry_at = 0;
             s_retry_ms = 0;
+            s_switch_ms = SWITCH_MIN_MS;
         }
-        if (bits & N_IP_DOWN) {
-            s_have_ip = false;
+        if (bits & N_FORGET) {
+            stop_session("ts.forget");
+            s_forget = true;
+            s_key_turn = false;
         }
-        if ((bits & N_IP_UP) || (!s_have_ip && have_ip())) {
-            ip_up();
+        if (bits & N_KEY) {
+            new_key();
         }
+        if (bits & N_NAME) {
+            stop_session("new name");
+        }
+        update_ip(bits);
         if (s_stuck && tasks_gone()) {
             microlink_destroy(s_stuck);
             s_stuck = NULL;
             ESP_LOGI(TAG, "MicroLink's tasks ended at last");
         }
+        finish_forget();
         log_clock();
         reconcile();
         refresh();

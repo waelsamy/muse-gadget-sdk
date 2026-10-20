@@ -167,7 +167,9 @@ static bool run(const char *cmd, const char *value)
     memset(res, 'x', sizeof(res));
     applied = 0;
     applies = 0;
-    return ts_command(&store, &hooks, cmd, value, res, sizeof(res));
+    bool handled = ts_command(&store, &hooks, cmd, value, res, sizeof(res));
+    CHECK(!handled || strlen(cmd) + 2 + strlen(res) <= 63);   /* muse_ble.c's 64-byte "cmd: answer" holds it all */
+    return handled;
 }
 
 static const char *stored(const char *key)
@@ -207,15 +209,17 @@ static void check_no_key(const char *s, const char *key)
 
 static const char KEY[] = "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghijKLMNOPqrst";
 
-/* 0: ts.authkey saves a good key, refuses others, never echoes it, and forgets the join. */
+/* 0: ts.authkey saves a good key in one write, refuses others, never echoes it, and leaves the join. */
 static void authkey(void)
 {
     reset();
     set_u8((void *)&slot, TS_KEY_JOINED, 1);
+    int before = writes;
     CHECK(run("ts.authkey", KEY));
     CHECK_STR(res, "ok: saved");
     CHECK_STR(stored(TS_KEY_AUTHKEY), KEY);
-    CHECK(stored_u8(TS_KEY_JOINED) == 0);
+    CHECK(writes == before + 1);            /* saved or not: nothing half-done */
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);   /* the task sends a new key on its next session anyway */
     CHECK(applied == TS_APPLY_KEY && applies == 1);
     check_no_key(res, KEY);
 
@@ -245,17 +249,21 @@ static void authkey(void)
     CHECK(!ts_authkey_ok(too_long));
     CHECK(!ts_authkey_ok(NULL));
 
-    /* Empty clears it: a stored empty key wins over the seed. */
+    /* Empty clears it: a stored empty key wins over the seed, and a joined panel goes on without it. */
     CHECK(run("ts.authkey", ""));
     CHECK_STR(res, "ok: cleared");
     CHECK_STR(stored(TS_KEY_AUTHKEY), "");
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);
+    CHECK(applied == TS_APPLY_KEY);
     ts_settings_t s;
     ts_settings_load(&store, KEY, "", "", &s);
     CHECK_STR(s.authkey, "");
+    CHECK(s.joined && ts_can_start(false, s.joined));
 
     fail_writes = 1;
     CHECK(run("ts.authkey", KEY));
     CHECK_STR(res, "error: not saved");
+    CHECK_STR(stored(TS_KEY_AUTHKEY), "");   /* unchanged */
     CHECK(applies == 0);
     check_no_key(res, KEY);
 }
@@ -273,6 +281,10 @@ static void ha_addresses(void)
         { "homeassistant", "homeassistant:8123" },
         { "HomeAssistant.tail1234.ts.net.", "homeassistant.tail1234.ts.net:8123" },
         { "ha-1.tail1234.ts.net:8443", "ha-1.tail1234.ts.net:8443" },
+        { "homeassistant-in-the-garage-cupboard.tail1234.ts.net",
+          "homeassistant-in-the-garage-cupboard.tail1234.ts.net:8123" },
+        { "http://a123456789b123456789c123456789d123456789e123456789f123456789xyz.ts.net:65535/",
+          "a123456789b123456789c123456789d123456789e123456789f123456789xyz.ts.net:65535" },
         { "192.168.86.110", "error: not a tailnet address (100.64.0.0/10)" },
         { "100.128.0.1", "error: not a tailnet address (100.64.0.0/10)" },
         { "100.63.255.255", "error: not a tailnet address (100.64.0.0/10)" },
@@ -303,8 +315,9 @@ static void ha_addresses(void)
             CHECK(applies == 0);
         } else {
             char want[96];
-            snprintf(want, sizeof(want), "ok: http://%s", cases[i].out);
-            want[sizeof(res) - 1] = '\0';   /* a long name's answer is cut to fit */
+            if (snprintf(want, sizeof(want), "ok: http://%s", cases[i].out) >= (int)sizeof(res)) {
+                snprintf(want, sizeof(want), "ok: saved (ts.status shows it)");   /* never a cut-off URL */
+            }
             CHECK_STR(res, want);
             CHECK_STR(stored(TS_KEY_HA), cases[i].out);
             CHECK(applied == TS_APPLY_HA);
@@ -467,6 +480,20 @@ static void status_text(void)
     CHECK_STR(line, "registering 100.64.1.2 - 0 peers");
 }
 
+/* 6: when a session may start, and when it sends the key. */
+static void session_rules(void)
+{
+    CHECK(!ts_can_start(false, false));        /* nothing to join with */
+    CHECK(ts_can_start(true, false));
+    CHECK(ts_can_start(false, true));          /* joined, key cleared: the node key carries it */
+    CHECK(ts_can_start(true, true));
+    CHECK(ts_sends_key(true, false, false));   /* the first join */
+    CHECK(!ts_sends_key(true, true, false));   /* joined: the node key alone */
+    CHECK(ts_sends_key(true, true, true));     /* a new key, or the node key alone didn't connect */
+    CHECK(!ts_sends_key(false, false, true));
+    CHECK(!ts_sends_key(false, true, true));
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -479,6 +506,7 @@ int main(int argc, char **argv)
     case 3: forget(); break;
     case 4: settings(); break;
     case 5: status_text(); break;
+    case 6: session_rules(); break;
     default: return 2;
     }
     return 0;

@@ -25,7 +25,8 @@
  *   ha       string  Home Assistant's tailnet address, normalised to "host:port"
  *   name     string  the panel's name on the tailnet
  *   en       u8      0 after ts.down; absent means on
- *   joined   u8      1 once the panel has been on the tailnet: later joins leave the key out
+ *   joined   u8      1 once the panel has been on the tailnet: its node key carries later sessions,
+ *                    without the auth key, which may then be cleared; only ts.forget clears it
  * A string that is there wins, even empty, else its Kconfig seed is used (as Home Assistant's are).
  */
 
@@ -102,6 +103,15 @@ typedef struct {
 void ts_settings_load(const ts_store_t *st, const char *seed_key, const char *seed_ha, const char *seed_name,
                       ts_settings_t *out);
 
+/* A session can start with an auth key, or without one once the panel has joined (its node key). */
+bool ts_can_start(bool has_key, bool joined);
+
+/*
+ * The session sends the auth key when there is one and the panel hasn't joined, or key_turn says so:
+ * a key ts.authkey just set, or the node key alone that didn't connect (muse_ts.c).
+ */
+bool ts_sends_key(bool has_key, bool joined, bool key_turn);
+
 /* What a command changed, for the task (ts_hooks_t.apply). */
 enum {
     TS_APPLY_KEY = 1 << 0,
@@ -119,9 +129,11 @@ typedef struct {
 
 /*
  * Runs a ts.* setup command: cmd is the part before '=', value the rest. False when cmd isn't one.
- *   ts.authkey=K  saves the key (empty clears it) and forgets that the panel joined, so the next join
- *                 sends it; never echoed
- *   ts.ha=A       saves Home Assistant's address (empty: none); answers with the URL it makes
+ * Answers fit muse_ble.c's 56-byte result and its 64-byte "cmd: answer" line, and never hold the key.
+ *   ts.authkey=K  saves the key, one write; the task's next session sends it. Empty clears it: a
+ *                 panel that has joined stays on the tailnet without it. Never echoed
+ *   ts.ha=A       saves Home Assistant's address (empty: none); answers with the URL it makes when
+ *                 that fits, else just that it's saved
  *   ts.name=N     the panel's tailnet name (empty: the default)
  *   ts.up/down    on or off (kept)
  *   ts.status     the one-line state

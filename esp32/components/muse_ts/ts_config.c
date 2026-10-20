@@ -244,6 +244,16 @@ void ts_settings_load(const ts_store_t *st, const char *seed_key, const char *se
     out->joined = st->get_u8(st->ctx, TS_KEY_JOINED, &v) == 0 && v == 1;
 }
 
+bool ts_can_start(bool has_key, bool joined)
+{
+    return has_key || joined;
+}
+
+bool ts_sends_key(bool has_key, bool joined, bool key_turn)
+{
+    return has_key && (!joined || key_turn);
+}
+
 /* ---- setup commands ---- */
 
 static void apply(const ts_hooks_t *hooks, unsigned what)
@@ -264,10 +274,11 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
     char buf[TS_HA_MAX + 16];
     const char *out = "ok";
     if (!strcmp(c, "authkey")) {
-        /* Never echoed: no answer below holds any of v. */
+        /* Never echoed: no answer below holds any of v. One write, so it's saved or it isn't: the
+         * task sends a new key on its next session (TS_APPLY_KEY) whether or not the panel joined. */
         if (*v && !ts_authkey_ok(v)) {
             out = "error: not an auth key (tskey-...)";
-        } else if (st->set_str(st->ctx, TS_KEY_AUTHKEY, v) != 0 || st->set_u8(st->ctx, TS_KEY_JOINED, 0) != 0) {
+        } else if (st->set_str(st->ctx, TS_KEY_AUTHKEY, v) != 0) {
             out = "error: not saved";
         } else {
             apply(hooks, TS_APPLY_KEY);
@@ -289,9 +300,10 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
                 apply(hooks, TS_APPLY_HA);
                 if (!*v) {
                     out = "ok: none";
-                } else {
-                    snprintf(buf, sizeof(buf), "ok: http://%s", stored);
+                } else if (snprintf(buf, sizeof(buf), "ok: http://%s", stored) < (int)len) {
                     out = buf;
+                } else {
+                    out = "ok: saved (ts.status shows it)";   /* a long name: never a cut-off URL */
                 }
             }
         }

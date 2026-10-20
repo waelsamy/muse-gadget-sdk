@@ -32,7 +32,8 @@ extern "C" {
  *
  * Settings are in NVS (namespace "ts", see ts_config.h), set with the ts.*
  * setup commands; the auth key is never logged or echoed. The panel joins
- * once it has an IP and an auth key, after the clock is set (SNTP) or 20 s.
+ * once it has an IP and an auth key (none once it has joined), after the
+ * clock is set (SNTP) or 20 s.
  */
 
 /* Once, from muse_home's start (the LVGL task): starts the Tailscale task and returns at once. */
