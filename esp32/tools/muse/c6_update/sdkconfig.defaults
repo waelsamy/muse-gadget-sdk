@@ -14,7 +14,9 @@
 
 # The C6 updater runs on the panels' ESP32-P4 with Muse's chip, flash and
 # ESP-Hosted settings (devices/sdkconfig.muse-waveshare-p4-*), and Muse's
-# partition table, so it goes into ota_0 and leaves NVS alone.
+# standard partition table (partitions_muse.csv, with NVS and ota_0 where the
+# panels' partitions_muse_p4_home.csv has them), so it goes into ota_0 and
+# leaves NVS alone.
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_0=y
