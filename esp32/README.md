@@ -196,8 +196,8 @@ status screen.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental) | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build p4-4b` |
-| Waveshare ESP32-P4-86-Panel-ETH-2RO (experimental) | UI, touch, screen microphone push-to-talk, settings, images, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#the-86-panels-relays)) | `tools/muse/board.sh build p4-86` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (experimental) | UI, smooth avatar, touch, BOOT push-to-talk, settings, images, home pages with Home Assistant | `tools/muse/board.sh build p4-4b` |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO (experimental) | UI, smooth avatar, touch, screen microphone push-to-talk, settings, images, home pages with Home Assistant, two relays (mains wiring by a qualified electrician only; see [`devices/`](devices/README.md#the-86-panels-relays)) | `tools/muse/board.sh build p4-86` |
 | OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/ostb-echoear-2st.md) |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | AIPI Lite | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -276,9 +276,16 @@ VP8, the board decodes and draws it, 30 fps on the round 466 px boards. [`../pro
 
 To work on the UI without a board, use the
 [`simulator/`](simulator/README.md) desktop preview. It runs the production UI
-and avatar renderer in a 412 x 412 SenseCAP Watcher window (or a 720 x 720
-Waveshare P4 4B one), supports mouse and keyboard input, and can render
-scripted screenshots without a display server.
+and avatar renderer in a 412 x 412 SenseCAP Watcher window, or a 720 x 720
+Waveshare P4 4B one with the home pages beside the face, supports mouse and
+keyboard input, and can render scripted screenshots without a display server.
+
+The P4 panels' home pages (Home, Dimmer, Climate, Settings and an Effects
+lab, one swipe right of the face) come from a desktop simulator of their own
+and are copied into [`components/muse_home`](components/muse_home/README.md)
+by `tools/muse/sync_home.sh`. They show your Home Assistant's rooms and
+entities. Their entity store is where a backend, such as the 86 panel's
+relays, or later a command from Muse, plugs in.
 
 Replies from Muse are text: push-to-talk sends your voice note, Muse
 transcribes it and answers in writing, and boards with a screen show the
@@ -367,6 +374,11 @@ their upstream licenses:
 - [`third_party/esp_lvgl_adapter/`](third_party/esp_lvgl_adapter), Espressif's
   LVGL adapter, is Apache-2.0 under Espressif's copyright, as its file headers
   say. See [`third_party/esp_lvgl_adapter/LICENSE`](third_party/esp_lvgl_adapter/LICENSE).
+- [`components/muse_home/assets/`](components/muse_home/assets): the Inter
+  font files are under the SIL Open Font License 1.1 (see
+  [`OFL.txt`](components/muse_home/assets/OFL.txt)) and LVGL's "approve"
+  Lottie sample is MIT (see
+  [`LVGL-LICENCE.txt`](components/muse_home/assets/LVGL-LICENCE.txt)).
 
 ESP-IDF components fetched at build time (into `managed_components/`) are
 under their own licenses.

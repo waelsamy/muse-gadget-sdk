@@ -600,7 +600,9 @@ speaker codec and an ES7210 that takes two microphones and the speaker's echo
 reference, with an ESP32-C6 on SDIO for Wi-Fi 6 and Bluetooth through
 ESP-Hosted. The 86 panel's main board sits on a base that fits a standard
 86 mm wall box, with two relays, an RS485 port, Ethernet and a DC input. Both
-run the full UI with a 512 px Muse, from one driver
+run the full UI with a 512 px Muse drawn with LVGL's shapes
+(`CONFIG_MUSE_VECTOR_AVATAR`) and the home pages beside the face, from one
+driver
 ([`board_waveshare_p4_4b.c`](../components/muse/boards/board_waveshare_p4_4b.c)).
 Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
 alone. This port has run on one 86 panel: relay pins driven open at boot,
@@ -616,6 +618,21 @@ on the panel haven't been checked yet, so read those as what to expect. The
   instead, which should keep the press while a finger drifts off it. To
   confirm a pairing from the Muse app, press BOOT on the 4B, or tap anywhere
   on the 86 panel's screen.
+- **Home pages.** Swipe right on the face for the Home page, then left
+  through Dimmer, Climate, Settings and the Effects lab; swipe right past
+  Home, or left past the last page, to come back. A talk shows the face, and
+  once the turn is over and the screen has rested 8 seconds
+  (`CONFIG_MUSE_HOME_RETURN_S`) the pages come back if you came from them.
+  The 86 panel starts on the Home page a few seconds after the face appears
+  once it's paired (`CONFIG_MUSE_HOME_BOOT_TO_HOME`); unpaired, it stays on
+  the face, which shows the name to pick in the Muse app. The pages show
+  your Home Assistant's rooms and entities once it's set up with the setup
+  commands `ha.url=http://HOST:8123`, `ha.token=TOKEN` and `ha.room=AREA`,
+  then `ha.connect` (lines starting with `>` over USB serial, or the Muse
+  app's command characteristic). They're kept in NVS, and the token is
+  never echoed. Until then the Home page asks for it, or with
+  `CONFIG_MUSE_HOME_DEMO` shows a demo house that switches nothing. See
+  [`components/muse_home`](../components/muse_home/README.md).
 - **Power.** Neither panel turns itself off, so Settings has no Power off: a
   P4 wakes from deep sleep only on GPIO0 to GPIO15, and BOOT is GPIO35, so
   nothing but RESET would bring one back (and on the 86 panel, deep sleep
@@ -695,11 +712,12 @@ How Muse treats the relays:
   LED lights at boot, remove power at once. A board that closes them on low
   would need the option set to 0; with the wrong level every control is
   inverted.
-- Switch them in Settings > Relays. A tap opens a relay; closing one takes a
-  second tap on its switch within 4 s. A relay closes at most once every
-  half second and opens at once, and every change is logged
-  (`muse_relays: relay 1: close from settings`, then `board: relay 1
-  closed`). For loads that mustn't run together,
+- Switch them in Settings > Relays, or with the Relay 1 and Relay 2 cards on
+  the Home page. A tap opens a relay. Closing one is deliberate: hold its
+  card until the ring around the icon fills (0.6 s), or tap its switch in
+  Settings twice within 4 s. A relay closes at most once every half second
+  and opens at once, and every change is logged (`muse_relays: relay 1:
+  close from settings`, or `from home`, then `board: relay 1 closed`). For loads that mustn't run together,
   `CONFIG_MUSE_RELAYS_INTERLOCK` refuses to close one relay while the other
   is closed or within 200 ms of it opening.
 - **Restore after power loss**, on the same page, is off by default. On, the

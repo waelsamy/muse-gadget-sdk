@@ -280,12 +280,15 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   runs (ROM, bootloader), the base board's 10k pull-downs hold the relays
   open (its schematic; not measured on hardware).
 - Only a person closes a relay, and on purpose: a second tap on its switch on
-  the Relays page in settings, or "Restore after power loss", which is off
-  by default, counts down 10 s on a banner over every screen (Cancel stops
-  it) and never restores after a panic, watchdog, brownout or restart
-  (`muse_relays.c`). Don't add a code path that closes one on its own, such
-  as on boot, a timer or a command, without the user asking for it. Never
-  call `muse_board->relay_set` directly: go through `muse_relays_set()`.
+  the Relays page in settings, a hold on its card on the Home page
+  (`confirm_on` in `muse_home/port/model_extra.h`; `muse_home_relays.c`
+  refuses any request that isn't a touch), or "Restore after power loss",
+  which is off by default, counts down 10 s on a banner over every screen
+  (Cancel stops it) and never restores after a panic, watchdog, brownout or
+  restart (`muse_relays.c`). Don't add a code path that closes one on its
+  own, such as on boot, a timer or a command, without the user asking for
+  it. Never call `muse_board->relay_set` directly: go through
+  `muse_relays_set()`.
 - Keep the 500 ms minimum from a relay's last change to it closing again
   (opening is never refused), the interlock check in the board driver, and
   the log line for each change (`board: relay N closed`).
@@ -310,6 +313,28 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
   its 4B repo), and the base board schematic agrees. The user still checks it
   with no load connected. If a relay's LED or click comes on at power-up,
   the level is wrong: remove power at once rather than using the screen.
+
+### The P4 panels' home pages
+
+`components/muse_home` puts five room-panel pages beside the face on both P4
+panels (`CONFIG_MUSE_HOME_PANEL`), with Home Assistant behind them
+(`CONFIG_MUSE_HOME_HA`). Its `src/` is generated from lvgl-sim-p4, the room
+panel's own desktop simulator, outside this repository: change the simulator
+first, check it with its own `make`, `make lint` and self-tests, then copy it
+with `tools/muse/sync_home.sh SIM_DIR` (without `SIM_DIR`: `$MUSE_HOME_SIM`,
+else `~/muse-sdk/lvgl-sim-p4`; `--check` shows the diff only). Never edit
+`components/muse_home/src/` by hand. The pages need the LVGL options at the
+end of both P4 overlays, which `simulator/lv_conf.h` mirrors
+(`tests/test_p4_panels.py` compares them); check the UI in `simulator/` with
+`--board p4-4b` and the `page=` scenario key. Its README covers the entity
+store, Home Assistant's settings and how a command from Muse would reach the
+store (not built yet).
+
+Home Assistant's URL, token and room seeds (`CONFIG_MUSE_HOME_HA_URL`,
+`_TOKEN` and `_ROOM`) go only in a build directory's `sdkconfig`, never in
+`devices/`: a bin built with a token holds it. The panel keeps its settings
+in NVS (namespace `muse_home`), set with the `ha.*` setup commands, and never
+echoes or logs the token.
 
 All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board
@@ -533,7 +558,9 @@ run `python3 tools/muse/chat.py "question"`.
 
 The default avatar is in `avatar/`: its renderer (`muse_pixel.c`) and
 its animation (`jollybot.gif`, and `happy_anim.c/.h` made from it by
-`tools/gen_happy_anim.py`).
+`tools/gen_happy_anim.py`), and the smooth LVGL-drawn Muse the P4 panels and
+the simulator use instead (`muse_vector.c`, `CONFIG_MUSE_VECTOR_AVATAR`). A
+custom `components/muse/avatar/muse_pixel.c` shows only with that option off.
 
 Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `main/pixel_font.c` (BSD-2-Clause, Adafruit),
@@ -541,8 +568,10 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `main/epd_ssd1677.c` (MIT, Seeed-reTerminal-E10xx-Firmware),
 `components/tinyh264/src` (Apache-2.0, the Android Open Source Project),
 `components/libvpx_vp8/src` (BSD-3-Clause and `PATENTS`, the WebM Project),
-the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license) and
-Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0).
+the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license),
+Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0) and the home pages'
+fonts and Lottie in `components/muse_home/assets/` (Inter, SIL OFL 1.1;
+LVGL's sample, MIT; its `README.md` says where they're from).
 Each third-party file is listed under License in `README.md` and the root
 `README.md`; add a new one to both.
 Don't restyle them or replace their headers with the Apache one; `components/minimp3/README.md` says how to
