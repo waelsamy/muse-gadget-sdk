@@ -242,6 +242,16 @@ jobs:
           idf.py -B build -DIDF_TARGET="$TARGET" -DSDKCONFIG=build/sdkconfig \
             -DSDKCONFIG_DEFAULTS="$DEFAULTS" build
 
+      # The P4 panels' home pages should leave a fifth of their app slot to
+      # grow into (tests/test_p4_panels.py), long before the build fails.
+      - name: Check the image's headroom
+        if: matrix.target == 'esp32p4'
+        env:
+          MUSE_P4_BUILD_DIR: build
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          python -m unittest -v tests.test_p4_panels.P4PartitionTest.test_the_home_image_fits_with_a_fifth_to_spare
+
       # Boards listed in web-flasher/boards.json also go on the web flasher.
       - name: Package for the web flasher
         id: package

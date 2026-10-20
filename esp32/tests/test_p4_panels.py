@@ -18,6 +18,7 @@ table, component pins and the board driver's settings."""
 from __future__ import annotations
 
 import importlib
+import os
 import re
 import subprocess
 import sys
@@ -239,7 +240,9 @@ class P4PartitionTest(unittest.TestCase):
     STANDARD = "partitions_muse.csv"
     HOME = "partitions_muse_p4_home.csv"
     # muse-gadget.bin as `tools/muse/board.sh build p4-4b|p4-86` built it from
-    # scratch, the same size for both. Any panel build there is gets checked too.
+    # scratch, the same size for both (a record: the pages grow). Any panel
+    # build there is gets checked too, and the one MUSE_P4_BUILD_DIR names
+    # (CI's panel builds).
     HOME_IMAGE = 0x3C1000
     HEADROOM = 0.2   # a fifth of an app slot left for the pages to grow into
 
@@ -308,11 +311,15 @@ class P4PartitionTest(unittest.TestCase):
         self.assertEqual(extents["ota_1"][1], slot)   # an update has to fit either
         room = int(slot * (1 - self.HEADROOM))
         self.assertLessEqual(self.HOME_IMAGE, room)
-        for profile, *_ in PANELS.values():
-            image = ROOT / f"build-muse-{profile}" / "muse-gadget.bin"
-            if image.is_file():
-                with self.subTest(profile=profile):
-                    self.assertLessEqual(image.stat().st_size, room)
+        builds = [ROOT / f"build-muse-{profile}" for profile, *_ in PANELS.values()]
+        builds = [build for build in builds if (build / "muse-gadget.bin").is_file()]
+        if os.environ.get("MUSE_P4_BUILD_DIR"):   # named, so it has to have an image
+            builds.append(ROOT / os.environ["MUSE_P4_BUILD_DIR"])
+        for build in builds:
+            with self.subTest(build=build.name):
+                image = build / "muse-gadget.bin"
+                self.assertTrue(image.is_file(), f"no {image}")
+                self.assertLessEqual(image.stat().st_size, room)
 
     def test_a_build_folder_with_another_table_stops_the_build(self) -> None:
         # A build folder keeps the table its sdkconfig names, so one set up
