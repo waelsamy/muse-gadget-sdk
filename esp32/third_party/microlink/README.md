@@ -51,8 +51,18 @@ there in every build, Kconfig included.
 
 | File | From | License |
 |---|---|---|
-| `LICENSE`, `x25519-license.txt`, `components/microlink/` | upstream, unmodified | MIT, BSD-3-Clause |
+| `LICENSE`, `x25519-license.txt`, `components/microlink/` | upstream, unmodified except below | MIT, BSD-3-Clause |
+| `components/microlink/src/ml_net_io.c` | upstream, modified by Meta: its packet copies come from PSRAM (`ml_psram_malloc`) | MIT |
+| `components/microlink/src/ml_derp.c` | upstream, modified by Meta: its packet and frame copies come from PSRAM, and its task closes the relay connection (socket and TLS context) when it ends, which nothing did: each stop leaked one of lwIP's sockets | MIT |
+| `components/microlink/src/ml_wg_mgr.c` | upstream, modified by Meta: DISCO's decrypted copy comes from PSRAM | MIT |
+| `components/microlink/src/microlink.c` | upstream, modified by Meta: its six queues are in PSRAM (`xQueueCreateWithCaps`, about 9 KB) | MIT |
+| `components/microlink/components/wireguard_lwip/src/wireguardif.c` | upstream, modified by Meta: no raw `printf` (it ran under lwIP's core lock and stalled lwIP on the UART); accepts only IPv4 packets addressed to this node (IPv6 was let through unfiltered); refuses packets lwIP forwards from another interface (`CONFIG_LWIP_IP_FORWARD` would let the tailnet reach the LAN, and Muse's tunnel the tailnet); `wireguardif_periodic()` holds the core lock while it touches the keypairs and sends keepalives, so they can't share a send counter with a data packet | BSD-3-Clause |
 | `README.md`, `UPSTREAM.sha256` | Meta | Apache-2.0 |
+
+Every change in the code is marked `Muse:` or is a `malloc` turned into
+`ml_psram_malloc` (an `xQueueCreate` into `xQueueCreateWithCaps`).
+The PSRAM copies are freed with `free()` as before: `heap_caps_malloc()`
+memory can be.
 
 Left out: upstream's examples, docs, `TESTING_GUIDE.md`, root `CMakeLists.txt`
 and `README.md`, the `components/wireguard_lwip` symlink, and wireguard-lwip's

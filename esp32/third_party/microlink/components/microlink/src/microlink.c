@@ -285,13 +285,13 @@ microlink_t *microlink_init(const microlink_config_t *config) {
     }
 
     /* Create queues */
-    ml->derp_tx_queue = xQueueCreate(ML_DERP_TX_QUEUE_DEPTH, sizeof(ml_derp_tx_item_t));
-    ml->disco_rx_queue = xQueueCreate(ML_DISCO_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->wg_rx_queue = xQueueCreate(ML_WG_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->stun_rx_queue = xQueueCreate(ML_STUN_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->coord_cmd_queue = xQueueCreate(ML_COORD_CMD_QUEUE_DEPTH, sizeof(ml_coord_cmd_t));
+    ml->derp_tx_queue = xQueueCreateWithCaps(ML_DERP_TX_QUEUE_DEPTH, sizeof(ml_derp_tx_item_t), ML_TASK_STACK_CAPS);
+    ml->disco_rx_queue = xQueueCreateWithCaps(ML_DISCO_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t), ML_TASK_STACK_CAPS);
+    ml->wg_rx_queue = xQueueCreateWithCaps(ML_WG_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t), ML_TASK_STACK_CAPS);
+    ml->stun_rx_queue = xQueueCreateWithCaps(ML_STUN_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t), ML_TASK_STACK_CAPS);
+    ml->coord_cmd_queue = xQueueCreateWithCaps(ML_COORD_CMD_QUEUE_DEPTH, sizeof(ml_coord_cmd_t), ML_TASK_STACK_CAPS);
     ml->setdns_mu = xSemaphoreCreateMutex();
-    ml->peer_update_queue = xQueueCreate(ML_PEER_UPDATE_QUEUE_DEPTH, sizeof(ml_peer_update_t *));
+    ml->peer_update_queue = xQueueCreateWithCaps(ML_PEER_UPDATE_QUEUE_DEPTH, sizeof(ml_peer_update_t *), ML_TASK_STACK_CAPS);
 
     if (!ml->derp_tx_queue || !ml->disco_rx_queue || !ml->wg_rx_queue ||
         !ml->stun_rx_queue || !ml->coord_cmd_queue || !ml->peer_update_queue) {
@@ -569,13 +569,13 @@ void microlink_destroy(microlink_t *ml) {
     }
 
     /* Delete queues */
-    if (ml->derp_tx_queue) vQueueDelete(ml->derp_tx_queue);
-    if (ml->disco_rx_queue) vQueueDelete(ml->disco_rx_queue);
-    if (ml->wg_rx_queue) vQueueDelete(ml->wg_rx_queue);
-    if (ml->stun_rx_queue) vQueueDelete(ml->stun_rx_queue);
-    if (ml->coord_cmd_queue) vQueueDelete(ml->coord_cmd_queue);
+    if (ml->derp_tx_queue) vQueueDeleteWithCaps(ml->derp_tx_queue);
+    if (ml->disco_rx_queue) vQueueDeleteWithCaps(ml->disco_rx_queue);
+    if (ml->wg_rx_queue) vQueueDeleteWithCaps(ml->wg_rx_queue);
+    if (ml->stun_rx_queue) vQueueDeleteWithCaps(ml->stun_rx_queue);
+    if (ml->coord_cmd_queue) vQueueDeleteWithCaps(ml->coord_cmd_queue);
     if (ml->setdns_mu) vSemaphoreDelete(ml->setdns_mu);
-    if (ml->peer_update_queue) vQueueDelete(ml->peer_update_queue);
+    if (ml->peer_update_queue) vQueueDeleteWithCaps(ml->peer_update_queue);
 
     /* Delete event group */
     if (ml->events) vEventGroupDelete(ml->events);
