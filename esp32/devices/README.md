@@ -655,6 +655,12 @@ The 4B port hasn't been tried on a 4B.
   string, with the setup command `home.tz=<+04>-4` (the UAE) or
   `CONFIG_MUSE_HOME_TZ`; `>status` shows whether the clock is set and the
   zone.
+- **Tailscale (86 panel, experimental).** `MUSE_TAILSCALE=1
+  tools/muse/board.sh build|flash p4-86` builds the 86 panel with a Tailscale
+  client (MicroLink, not Tailscale's own software), so the pages reach Home
+  Assistant's tailnet address (the Home Assistant Tailscale add-on) away from
+  home. It's set up with the `ts.authkey` and `ts.ha` setup commands. See
+  [`components/muse_ts`](../components/muse_ts/README.md).
 - **Power.** Neither panel turns itself off, so Settings has no Power off: a
   P4 wakes from deep sleep only on GPIO0 to GPIO15, and BOOT is GPIO35, so
   nothing but RESET would bring one back (and on the 86 panel, deep sleep

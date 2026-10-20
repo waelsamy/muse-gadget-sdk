@@ -416,6 +416,41 @@ All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board
 with the full UI and one without (lvgl is the usual offender), delete both and build again.
 
+### Tailscale on the 86 panel (experimental)
+
+`components/muse_ts` joins the 86 panel to the user's tailnet with MicroLink
+(`third_party/microlink`), so the pages reach Home Assistant's own tailnet
+address (the Home Assistant Tailscale add-on) from anywhere. Its README has
+the setup, the commands and what hasn't been verified.
+
+- It's off everywhere (`CONFIG_MUSE_HOME_TAILSCALE`, a menu only the 86 panel
+  has, and only with `CONFIG_MUSE_HOME_HA`, whose start starts it).
+  `MUSE_TAILSCALE=1 tools/muse/board.sh build|flash p4-86` builds it
+  in `build-muse-waveshare-p4-86-tailscale/` with
+  `devices/sdkconfig.muse-tailscale`; the stock build, and every other
+  board's, must stay byte-identical with it off. Keep every call into it,
+  and its hook in `muse_home/port/ha_port.c`, inside
+  `#if CONFIG_MUSE_HOME_TAILSCALE` (`tests/test_muse_ts.py` checks).
+- The auth key and Home Assistant's tailnet address are runtime settings:
+  NVS namespace `ts`, set with `ts.authkey`, `ts.ha` and the other `ts.*`
+  setup commands. Their seeds (`CONFIG_MUSE_HOME_TS_AUTHKEY`, `_HA`,
+  `_HOSTNAME`) go only in a build directory's `sdkconfig`, never in
+  `devices/`. Never echo, log or commit an auth key, and never put one in
+  MicroLink's own `CONFIG_ML_TAILSCALE_AUTH_KEY` (the build stops).
+- Don't test against the user's tailnet unless asked: joining makes a new
+  machine in their admin console.
+- MicroLink is a client built by reverse engineering Tailscale's protocol,
+  not Tailscale's software: fine for the user's own panel, a legal review
+  before anything ships. Its files keep their licenses (MIT, wireguard-lwip's
+  BSD-3-Clause); every change to them is listed in
+  `third_party/microlink/README.md`, and `UPSTREAM.sha256` there lets the
+  test check the rest are upstream's.
+- Home Assistant's layer only gets a hook: Tailscale's way to Home Assistant
+  coming or going kicks an offline link (after an attempt under way ends),
+  never from `HA_AUTH_FAILED` and never a drop. The endpoint order (local,
+  tailnet, Home Assistant Cloud) is for the simulator's failover work;
+  `components/muse_ts/README.md` says how it plugs in.
+
 ### OSTB EchoEar-2ST (experimental)
 
 `tools/muse/board.sh build echoear` uses the measured ESP32-S3 rev 0.2 unit
@@ -645,14 +680,17 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `components/tinyh264/src` (Apache-2.0, the Android Open Source Project),
 `components/libvpx_vp8/src` (BSD-3-Clause and `PATENTS`, the WebM Project),
 the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license),
-Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0) and the home pages'
+Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0), MicroLink in
+`third_party/microlink/` (MIT; its wireguard-lwip BSD-3-Clause; its X25519
+MIT) and the home pages'
 fonts and Lottie in `components/muse_home/assets/` (Inter, SIL OFL 1.1;
 LVGL's sample, MIT; its `README.md` says where they're from).
 Each third-party file is listed under License in `README.md` and the root
 `README.md`; add a new one to both.
 Don't restyle them or replace their headers with the Apache one; `components/minimp3/README.md` says how to
 update minimp3, `components/muse/tjpgd/README.md` what differs from upstream, and
-`third_party/esp_lvgl_adapter/README.md` how to update the adapter and what was changed in it.
+`third_party/esp_lvgl_adapter/README.md` how to update the adapter and what was changed in it, and
+`third_party/microlink/README.md` the same for MicroLink.
 
 The Apache License doesn't cover the Jollybot avatar in `avatar/`. Its files
 carry only a Meta copyright line; don't add the Apache header to them.
