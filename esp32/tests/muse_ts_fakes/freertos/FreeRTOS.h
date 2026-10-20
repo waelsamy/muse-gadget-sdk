@@ -35,3 +35,4 @@ typedef int portMUX_TYPE;
 typedef struct fake_event_group *EventGroupHandle_t;
 typedef uint32_t EventBits_t;
 EventBits_t xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits);
+EventBits_t xEventGroupGetBits(EventGroupHandle_t group);

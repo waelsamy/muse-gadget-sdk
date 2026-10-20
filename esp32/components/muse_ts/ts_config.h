@@ -98,6 +98,16 @@ int ts_ha_format(const ts_ha_t *ha, char *out, size_t len);
 /* "http://a.b.c.d:port", what Home Assistant's layer is handed. Returns snprintf's length. */
 int ts_url(uint32_t ip, uint16_t port, char *out, size_t len);
 
+/*
+ * Whether Home Assistant's layer may open url (muse_ts_url_allowed()): false when it's plain (ws://,
+ * http:// or no scheme, any case) and its host is a tailnet address other than tunnel_url's host, or an
+ * IPv6 literal in Tailscale's fd7a:115c:a1e0::/48, which MicroLink doesn't carry. An IPv4 host is read as
+ * lwIP's resolver reads it (ip4addr_aton: one to four parts, decimal, octal or hex), an IPv4-mapped IPv6
+ * literal as its IPv4 address. tunnel_url: muse_ts_ha_url()'s answer, "" while there's none. A name passes:
+ * lwIP's route guard sees the address it resolves to.
+ */
+bool ts_url_allowed(const char *url, const char *tunnel_url);
+
 /* Where the settings are kept: NVS on the device, a table in the tests. */
 typedef struct {
     int (*get_str)(void *ctx, const char *key, char *out, size_t len);   /* 0 found, 1 not there, -1 error */

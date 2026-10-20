@@ -1,0 +1,73 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Tailscale on the 86 panel: the tailnet's route guard (muse_ts_lwip_hooks.h), one of lwIP's sources in
+ * that build alone (CMakeLists.txt). lwIP calls it with its core lock held, as muse_ts.c does
+ * muse_ts_lwip_tunnel_up(). tests/muse_ts_lwip_harness.c runs it on the host against a fake lwIP.
+ */
+#include "lwip/def.h"
+#include "lwip/netif.h"
+#include "lwip_default_hooks.h"   /* ESP-IDF's ip4_route_src_hook(); it includes muse_ts_lwip_hooks.h */
+
+#include "muse_ts_lwip_hooks.h"
+
+static volatile uint32_t s_dropped;
+
+/* MicroLink's WireGuard netif (wireguardif_init() names it "wg"), while it's up with its tailnet address. */
+static struct netif *tunnel(void)
+{
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if (n->name[0] == 'w' && n->name[1] == 'g' && netif_is_up(n) && netif_is_link_up(n)
+            && MUSE_TS_IN_TAILNET(lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(n))))) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
+static err_t drop(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
+{
+    LWIP_UNUSED_ARG(netif);
+    LWIP_UNUSED_ARG(p);
+    LWIP_UNUSED_ARG(dest);
+    s_dropped++;
+    return ERR_RTE;   /* the caller frees p */
+}
+
+/* Where a tailnet packet goes without the tunnel: never in netif_list, never up, no address, and its output
+ * drops every packet. */
+static struct netif s_nowhere = { .output = drop, .name = { 'n', 'o' } };
+
+struct netif *muse_ts_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
+{
+    if (dest && MUSE_TS_IN_TAILNET(lwip_ntohl(ip4_addr_get_u32(dest)))) {
+        struct netif *wg = tunnel();
+        return wg ? wg : &s_nowhere;
+    }
+    return ip4_route_src_hook(src, dest);
+}
+
+bool muse_ts_lwip_tunnel_up(void)
+{
+    return tunnel() != NULL;
+}
+
+uint32_t muse_ts_lwip_dropped(void)
+{
+    return s_dropped;
+}

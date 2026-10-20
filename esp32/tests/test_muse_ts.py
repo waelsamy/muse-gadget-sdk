@@ -143,6 +143,9 @@ class SetupCommands(unittest.TestCase):
     def test_the_time_floor_stays_ahead(self):
         self.run_case(8)
 
+    def test_home_assistant_opens_a_plain_tailnet_address_only_through_the_tunnel(self):
+        self.run_case(9)
+
     def test_nvs_keys_fit_and_live_in_ts(self):
         header = (TS / "ts_config.h").read_text()
         self.assertIn('#define TS_NVS_NS       "ts"', header)
@@ -217,6 +220,9 @@ class SessionDecisions(unittest.TestCase):
     def test_home_assistants_url_and_its_listener(self):
         self.run_case(11)
 
+    def test_home_assistants_url_needs_the_tunnel_up(self):
+        self.run_case(12)
+
     def test_the_fakes_match_microlink(self):
         fake = (HERE / "muse_ts_fakes" / "microlink_internal.h").read_text()
         real = (ML / "include" / "microlink_internal.h").read_text()
@@ -224,6 +230,15 @@ class SessionDecisions(unittest.TestCase):
             with self.subTest(constant=name):
                 value = re.search(rf"#define {name}\s+(\d+)", real).group(1)
                 self.assertIn(f"#define {name} {value}\n", fake)
+        for name in ("ML_EVT_WG_READY", "ML_EVT_SHUTDOWN_REQUEST"):
+            with self.subTest(event=name):
+                bit = re.search(rf"#define {name}\s+BIT(\d+)\n", real).group(1)
+                self.assertIn(f"#define {name} (1 << {bit})\n", fake)
+        idf = os.environ.get("IDF_PATH")
+        if idf and Path(idf, "components/lwip/port/include/lwipopts.h").is_file():
+            lwipopts = Path(idf, "components/lwip/port/include/lwipopts.h").read_text()
+            name = re.search(r'#define TCPIP_THREAD_NAME\s+("\w+")', lwipopts).group(1)
+            self.assertIn(f"#define TCPIP_THREAD_NAME {name}\n", (HERE / "muse_ts_fakes" / "ml_lwip_lock.h").read_text())
         enum = lambda text: re.findall(r"^\s*(ML_REG_\w+)", text, re.M)
         self.assertEqual(enum(fake), enum(real))
         self.assertEqual(enum(real)[0], "ML_REG_UNKNOWN")
@@ -266,6 +281,102 @@ class HandshakeTimestamps(unittest.TestCase):
 
     def test_a_clock_stepped_back_never_takes_them_back(self):
         self.run_case(2)
+
+
+class RouteGuard(unittest.TestCase):
+    """lwIP's route guard for the tailnet (components/muse_ts/lwip/muse_ts_lwip_hooks.c), built as it's built
+    into lwIP and asked as lwIP's ip4.c asks, against a fake netif list (tests/muse_ts_lwip_harness.c)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.binary = Path(cls.tmp.name) / "muse_ts_lwip_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                        '-DESP_IDF_LWIP_HOOK_FILENAME="muse_ts_lwip_hooks.h"',
+                        "-DLWIP_HOOK_IP4_ROUTE_SRC=ip4_route_src_hook",   # as lwipopts.h sets it
+                        f"-I{HERE / 'muse_ts_fakes'}", f"-I{TS / 'lwip'}", str(HERE / "muse_ts_lwip_harness.c"),
+                        str(TS / "lwip" / "muse_ts_lwip_hooks.c"), "-o", str(cls.binary)],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_without_the_tunnel_the_tailnet_goes_nowhere(self):
+        self.run_case(0)
+
+    def test_with_the_tunnel_the_tailnet_goes_through_it(self):
+        self.run_case(1)
+
+    def test_a_tunnel_netif_that_isnt_up_carries_nothing(self):
+        self.run_case(2)
+
+    def test_a_network_on_100_64_10_gets_no_tailnet_packets(self):
+        self.run_case(3)
+
+
+class HomeAssistantHook(unittest.TestCase):
+    """ha_port.c's Tailscale hook: its tailnet_kick() lifted out of ha_port.c as it is and run against Home
+    Assistant's own statuses (tests/ha_tailnet_harness.c), and how ha_port.c wires it in."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.port = (HOME / "port" / "ha_port.c").read_text()
+        kick = function_body(cls.port, "static void tailnet_kick(void)\n")
+        lifted = cls.port[cls.port.index("static bool s_tailnet_kick;\n"):cls.port.index(kick) + len(kick)]
+        (Path(cls.tmp.name) / "ha_tailnet_kick.inc").write_text(lifted)
+        cls.binary = Path(cls.tmp.name) / "ha_tailnet_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", '-DHA_TAILNET_SRC="ha_tailnet_kick.inc"',
+                        f"-I{cls.tmp.name}", f"-I{HOME / 'src'}", str(HERE / "ha_tailnet_harness.c"),
+                        "-o", str(cls.binary)], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_only_an_offline_link_is_kicked_whatever_the_status(self):
+        self.run_case(0)
+
+    def test_an_attempt_under_way_is_waited_out(self):
+        self.run_case(1)
+
+    def test_the_way_going_away_leaves_the_backoff_alone(self):
+        self.run_case(2)
+
+    def test_ha_port_wires_it_in(self):
+        port = self.port
+        # EV_TAILNET sets the flag and tries; each pass of the task's loop tries again.
+        case = re.search(r"    case EV_TAILNET:\n(.*?)        break;\n", port, re.S)
+        self.assertIsNotNone(case)
+        self.assertEqual(case.group(1), "        s_tailnet_kick = true;\n        tailnet_kick();\n")
+        self.assertIn("            ha_tick();\n        }\n#if CONFIG_MUSE_HOME_TAILSCALE\n        tailnet_kick();\n#endif\n",
+                      port)
+        hooks = "".join(re.findall(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", port, re.M | re.S))
+        self.assertNotRegex(without_comments(hooks), r"ha_reconnect|ws_stop|ha_on_close")   # never a drop
+        # Tailscale starts first: nothing in Home Assistant's start keeps it from starting.
+        self.assertRegex(port, r"void ha_port_start\(void\)\n\{\n#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?"
+                               r"    muse_ts_set_ha_listener\(on_tailnet, NULL\);\n    muse_ts_start\(\);\n#endif\n")
+        # The transport opens a plain tailnet address only through the tunnel, before the client is touched.
+        ws_open = function_body(port, "static int ws_open(void *ctx, const char *url)\n")
+        self.assertRegex(ws_open, r"#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?    if \(!muse_ts_url_allowed\(url\)\) \{\n"
+                                  r"        ESP_LOGW\([^;]*\);\n        return -1;\n    \}\n#endif\n")
+        allowed = ws_open.index("muse_ts_url_allowed(url)")
+        self.assertLess(ws_open.index("ws_stop();"), allowed)
+        for call in ("esp_websocket_client_init(", "esp_websocket_client_set_uri(", "esp_websocket_client_start("):
+            self.assertLess(allowed, ws_open.index(call), call)
+
+
 
 
 class KconfigRules(unittest.TestCase):
@@ -352,51 +463,45 @@ class BuildRules(unittest.TestCase):
         start = ble.index('secret = secret || !strncmp(cmd, "ts.authkey", 10);')
         self.assertLess(start, ble.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
 
-    def test_home_assistants_hook_kicks_only_an_offline_link(self):
-        port = (HOME / "port" / "ha_port.c").read_text()
-        case = re.search(r"    case EV_TAILNET:\n(.*?)        break;\n", port, re.S)
-        self.assertIsNotNone(case)
-        self.assertEqual(case.group(1), "        s_tailnet_kick = true;\n        tailnet_kick();\n")
-        kick = port[port.index("static void tailnet_kick(void)\n"):]
-        kick = kick[:kick.index("\n}\n")]
-        # An attempt under way is waited out; then only an offline link is kicked (never AUTH_FAILED), and
-        # only while Tailscale's way is there: one that went away leaves the backoff alone.
-        self.assertIn("if (!s_tailnet_kick || st == HA_CONNECTING || st == HA_AUTH) {\n        return;\n    }\n"
-                      "    s_tailnet_kick = false;\n    char url[48];\n"
-                      "    if (st == HA_OFFLINE && muse_ts_ha_url(url, sizeof(url))) {", kick)
-        self.assertEqual(kick.count("ha_kick();"), 1)
-        self.assertIn("            ha_tick();\n        }\n#if CONFIG_MUSE_HOME_TAILSCALE\n        tailnet_kick();\n#endif\n",
-                      port)
-        hooks = "".join(re.findall(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", port, re.M | re.S))
-        self.assertNotRegex(without_comments(hooks), r"ha_reconnect|ws_stop|ha_on_close")   # never a drop
-        # Tailscale starts first: nothing in Home Assistant's start keeps it from starting.
-        self.assertRegex(port, r"void ha_port_start\(void\)\n\{\n#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?"
-                               r"    muse_ts_set_ha_listener\(on_tailnet, NULL\);\n    muse_ts_start\(\);\n#endif\n")
-
-    def test_lwip_gets_the_forwarding_hook_with_the_switch_alone(self):
+    def test_lwip_gets_the_tailnet_hooks_with_the_switch_alone(self):
         cmake = (TS / "CMakeLists.txt").read_text()
         block = cmake[cmake.index("if(CONFIG_MUSE_HOME_TAILSCALE AND NOT CMAKE_BUILD_EARLY_EXPANSION)"):]
         self.assertEqual(cmake.count("ESP_IDF_LWIP_HOOK_FILENAME"), 1)
         self.assertIn('target_compile_definitions(${lwip_lib} PRIVATE '
                       '"-DESP_IDF_LWIP_HOOK_FILENAME=\\"muse_ts_lwip_hooks.h\\"")', block)
         self.assertIn('target_include_directories(${lwip_lib} PRIVATE "${COMPONENT_DIR}/lwip")', block)
+        self.assertIn('target_sources(${lwip_lib} PRIVATE "${COMPONENT_DIR}/lwip/muse_ts_lwip_hooks.c")', block)
         self.assertIn("message(FATAL_ERROR", block[:block.index("target_include_directories")])   # never without it
         hook = (TS / "lwip" / "muse_ts_lwip_hooks.h").read_text()
         self.assertIn("#define LWIP_HOOK_IP4_CANFORWARD(p, addr)", hook)
-        # Every build directory there is: lwIP's ip4.c has the hook in the Tailscale build, and only there.
+        # The route guard takes ESP-IDF's source routing hook's place in lwIP's own sources, and stops the
+        # build if lwipopts.h ever stops setting it.
+        self.assertRegex(hook, r"#ifdef ESP_IDF_LWIP_HOOK_FILENAME[^\n]*\n#ifndef LWIP_HOOK_IP4_ROUTE_SRC\n#error [^\n]*\n#endif\n"
+                               r"(?:.*\n)*?#undef LWIP_HOOK_IP4_ROUTE_SRC\n#define LWIP_HOOK_IP4_ROUTE_SRC muse_ts_ip4_route_src\n#endif\n")
+        idf = os.environ.get("IDF_PATH")
+        if idf and Path(idf, "components/lwip/port/include/lwipopts.h").is_file():
+            lwipopts = Path(idf, "components/lwip/port/include/lwipopts.h").read_text()
+            self.assertRegex(lwipopts, r"\n#define LWIP_HOOK_IP4_ROUTE_SRC\s+ip4_route_src_hook\n")
+        # Every build directory there is: lwIP's ip4.c has the hooks, and lwIP builds the guard, in the
+        # Tailscale build alone.
         checked = 0
         for commands in ROOT.glob("build*/compile_commands.json"):
             config = commands.parent / "sdkconfig"
             if not config.is_file():
                 continue
-            entries = [e for e in json.loads(commands.read_text()) if e["file"].endswith("/core/ipv4/ip4.c")]
-            if not entries:
+            entries = json.loads(commands.read_text())
+            ip4 = [e for e in entries if e["file"].endswith("/core/ipv4/ip4.c")]
+            if not ip4:
                 continue
             checked += 1
             variant = "CONFIG_MUSE_HOME_TAILSCALE=y" in config.read_text()
             with self.subTest(build=commands.parent.name):
-                command = entries[0].get("command", " ".join(entries[0].get("arguments", [])))
+                command = ip4[0].get("command", " ".join(ip4[0].get("arguments", [])))
                 self.assertEqual("ESP_IDF_LWIP_HOOK_FILENAME" in command, variant)
+                guard = [e for e in entries if e["file"].endswith("/muse_ts/lwip/muse_ts_lwip_hooks.c")]
+                self.assertEqual(len(guard), 1 if variant else 0)
+                if guard:   # one of lwIP's own objects, so its ip4.c links against it
+                    self.assertIn("__idf_lwip.dir", guard[0].get("output", "") + guard[0].get("command", ""))
         if not checked:
             self.skipTest("no build directory")
 

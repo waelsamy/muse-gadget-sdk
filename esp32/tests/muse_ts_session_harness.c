@@ -318,6 +318,10 @@ static struct {
     microlink_t *last;
     uint32_t ha_ip;                  /* a peer in the netmap: Home Assistant */
     bool ha_online, ha_direct;
+    bool wg_ready;                   /* the session's ML_EVT_WG_READY: it started its WireGuard netif */
+    bool wg_up;                      /* that netif is up in lwIP (muse_ts_lwip_tunnel_up()) */
+    int locks;                       /* lwIP's core lock, held now */
+    uint32_t dropped;                /* the route guard's count */
 } ml;
 
 microlink_t *microlink_init(const microlink_config_t *config)
@@ -328,6 +332,7 @@ microlink_t *microlink_init(const microlink_config_t *config)
     m->config = *config;
     m->state = ML_STATE_IDLE;
     ml.cfg = *config;
+    ml.wg_ready = ml.wg_up = false;   /* a new session's: its netif comes once it has registered */
     snprintf(ml.auth_key, sizeof(ml.auth_key), "%s", config->auth_key ? config->auth_key : "(null)");
     if (!ml.save_fails && nvs_find(TS_ML_NVS_NS, TS_ML_NODE_KEY) < 0) {
         nvs_handle_t h;
@@ -351,8 +356,41 @@ EventBits_t xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits)
     (void)group;
     if ((bits & ML_EVT_SHUTDOWN_REQUEST) && !ml.tasks_stuck) {
         ml.tasks_alive = false;
+        ml.wg_up = false;   /* its WireGuard task takes the netif down and out as it ends */
     }
     return bits;
+}
+
+EventBits_t xEventGroupGetBits(EventGroupHandle_t group)
+{
+    (void)group;
+    return ml.wg_ready ? ML_EVT_WG_READY : 0;
+}
+
+/* ---- lwIP: its core lock and the route guard (lwip/muse_ts_lwip_hooks.c) ---- */
+
+bool ml_lwip_lock(void)
+{
+    CHECK(ml.locks == 0);
+    ml.locks++;
+    return true;
+}
+
+void ml_lwip_unlock(bool acquired)
+{
+    CHECK(acquired && ml.locks == 1);
+    ml.locks--;
+}
+
+bool muse_ts_lwip_tunnel_up(void)
+{
+    CHECK(ml.locks == 1);   /* it walks lwIP's netif list */
+    return ml.wg_up;
+}
+
+uint32_t muse_ts_lwip_dropped(void)
+{
+    return ml.dropped;
 }
 
 TaskHandle_t xTaskGetHandle(const char *name)
@@ -631,13 +669,14 @@ static const char *state(void)
     return line;
 }
 
-/* The running session connects: its address, its registration authorized. */
+/* The running session connects: its address, its registration authorized, its WireGuard netif up. */
 static void connect_session(void)
 {
     CHECK(ml.last && s_ml == ml.last);
     ml.last->muse_reg = ML_REG_OK;
     ml.last->state = ML_STATE_CONNECTED;
     ml.last->vpn_ip = 0x64400102u;
+    ml.wg_ready = ml.wg_up = true;
 }
 
 /* ---- cases ---- */
@@ -976,6 +1015,46 @@ static void home_assistant_url(void)
     CHECK(ha_calls == 2 && muse_ts_ha_epoch() == 2);
 }
 
+/* 12: Home Assistant's URL only while the session's WireGuard netif is up: not while it joins, not when
+ * MicroLink carries on without one, not once it's down; and Home Assistant's layer may open a plain
+ * tailnet address only then (muse_ts_url_allowed()). */
+static void url_needs_the_tunnel(void)
+{
+    static const char HA_WS[] = "ws://100.101.102.103:8123/api/websocket";
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_str(TS_KEY_HA, "100.101.102.103:8123");
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    ml.ha_ip = 0x64656667u;
+    ml.ha_online = true;
+    char url[48] = "";
+    CHECK(!muse_ts_url_allowed(HA_WS));                              /* joining: no tunnel yet */
+    connect_session();
+    ml.wg_ready = ml.wg_up = false;                                  /* wg_init_interface() failed */
+    step();
+    CHECK(microlink_get_state(s_ml) == ML_STATE_CONNECTED);
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 0);
+    CHECK(!muse_ts_url_allowed(HA_WS));
+    CHECK(muse_ts_url_allowed("ws://192.168.1.10:8123/api/websocket"));     /* the LAN isn't the tailnet */
+    CHECK(muse_ts_url_allowed("wss://abc.ui.nabu.casa/api/websocket"));
+    ml.wg_ready = true;                                              /* started, but not up in lwIP */
+    step();
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));
+    ml.wg_up = true;
+    step();
+    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 1);
+    CHECK(muse_ts_url_allowed(HA_WS));
+    CHECK(muse_ts_url_allowed("http://100.101.102.103:8124"));            /* that host, through the tunnel */
+    CHECK(!muse_ts_url_allowed("ws://100.101.102.104:8123/api/websocket"));  /* another tailnet host */
+    ml.wg_up = false;                                                /* set down: a stop on its way */
+    step();
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 2);
+    CHECK(!muse_ts_url_allowed(HA_WS));
+    CHECK(ml.locks == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -994,6 +1073,7 @@ int main(int argc, char **argv)
     case 9: time_floor_kept(); break;
     case 10: clock_wait(); break;
     case 11: home_assistant_url(); break;
+    case 12: url_needs_the_tunnel(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

@@ -512,6 +512,13 @@ static int ws_open(void *ctx, const char *url)
     if (s_running) {
         return -1;
     }
+#if CONFIG_MUSE_HOME_TAILSCALE
+    /* A plain ws:// tailnet address only through the tunnel, never on Wi-Fi with the token (muse_ts.h). */
+    if (!muse_ts_url_allowed(url)) {
+        ESP_LOGW(TAG, "not connecting: that tailnet address is reachable only while Tailscale's tunnel is up (ts.status)");
+        return -1;
+    }
+#endif
     /* Another endpoint gets a client of its own, made once its task is gone. esp_websocket_client_set_uri() keeps
      * the last URL's port (and user info) when the new one has none, so wss://<id>.ui.nabu.casa after ws://...:8123
      * would go to port 8123, and the task's stack is set at init. Every start makes the task and the transport

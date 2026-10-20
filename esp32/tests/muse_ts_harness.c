@@ -569,6 +569,61 @@ static void time_floor(void)
     CHECK(!ts_floor_due(UINT32_MAX - 10, 0, &next));         /* past 2106: never a wrapped value */
 }
 
+/* 9: which URLs Home Assistant's layer may open (muse_ts_url_allowed()): a plain tailnet address only when
+ * it's the tunnel's host, read as lwIP's resolver reads a numeric host; TLS, names and other addresses
+ * always. */
+static void home_assistant_urls(void)
+{
+    static const char TUNNEL[] = "http://100.101.102.103:8123";   /* muse_ts_ha_url()'s answer */
+    static const struct {
+        const char *url;
+        bool with_tunnel, without;   /* allowed with TUNNEL there, and with none */
+    } cases[] = {
+        { "ws://100.101.102.103:8123/api/websocket", true, false },
+        { "http://100.101.102.103:8123", true, false },
+        { "WS://100.101.102.103:8124/api/websocket", true, false },        /* its host, another port */
+        { "100.101.102.103:8123", true, false },                          /* no scheme: ha.c makes it ws:// */
+        { "ws://user:pw@100.101.102.103:8123/api/websocket", true, false },
+        { "ws://100.101.102.103", true, false },
+        { "ws://0x64656667:8123/api/websocket", true, false },             /* lwIP's other forms of it */
+        { "ws://1684366951:8123/api/websocket", true, false },
+        { "ws://5979334247:8123/api/websocket", true, false },             /* wraps to it, as in lwIP */
+        { "ws://100.6645351:8123/api/websocket", true, false },
+        { "ws://100.101.26215:8123/api/websocket", true, false },
+        { "ws://0144.0145.0146.0147:8123/api/websocket", true, false },
+        { "ws://[::ffff:100.101.102.103]:8123/api/websocket", true, false },
+        { "ws://100.101.102.104:8123/api/websocket", false, false },       /* another tailnet host */
+        { "ws://100.64.0.1/api/websocket", false, false },
+        { "ws://100.127.255.255:8123", false, false },
+        { "ws://100.100.100.100/api/websocket", false, false },
+        { "ws://[fd7a:115c:a1e0::1]:8123/api/websocket", false, false },   /* Tailscale's IPv6: never MicroLink's */
+        { "ws://[FD7A:115C:A1E0:AB12::1]:8123", false, false },
+        { "ws://192.168.1.10:8123/api/websocket", true, true },            /* the LAN */
+        { "ws://100.63.255.255:8123", true, true },
+        { "ws://100.128.0.1:8123", true, true },
+        { "ws://[fd00::1]:8123", true, true },
+        { "ws://[::ffff:192.168.1.10]:8123", true, true },
+        { "ws://homeassistant.local:8123/api/websocket", true, true },     /* names: the route guard sees them */
+        { "ws://100.101.102.103.example.com/api/websocket", true, true },
+        { "ws://08.101.102.103/api/websocket", true, true },               /* not a number to lwIP either */
+        { "ws://100.101.102.256/api/websocket", true, true },
+        { "wss://100.101.102.104:8123/api/websocket", true, true },        /* TLS checks the certificate */
+        { "wss://abc.ui.nabu.casa/api/websocket", true, true },
+        { "https://100.101.102.104", true, true },
+        { "ws://", true, true },
+        { "", true, true },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool with = ts_url_allowed(cases[i].url, TUNNEL);
+        bool without = ts_url_allowed(cases[i].url, "");
+        if (with != cases[i].with_tunnel || without != cases[i].without || ts_url_allowed(cases[i].url, NULL) != without) {
+            fprintf(stderr, "%s: %d with the tunnel, %d without\n", cases[i].url, with, without);
+            exit(1);
+        }
+    }
+    CHECK(ts_url_allowed(NULL, TUNNEL));
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -584,6 +639,7 @@ int main(int argc, char **argv)
     case 6: session_rules(); break;
     case 7: forwarding_hook(); break;
     case 8: time_floor(); break;
+    case 9: home_assistant_urls(); break;
     default: return 2;
     }
     return 0;

@@ -27,6 +27,7 @@
 
 #define ML_MAX_DERP_REGIONS 32
 #define ML_DISCO_TRUST_DURATION_MS 15000
+#define ML_EVT_WG_READY (1 << 3)
 #define ML_EVT_SHUTDOWN_REQUEST (1 << 6)
 
 enum {

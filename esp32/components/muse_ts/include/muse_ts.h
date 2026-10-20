@@ -52,10 +52,19 @@ int muse_ts_status_json(char *out, size_t len);
 
 /*
  * Home Assistant over the tailnet, for the Home Assistant layer's endpoints: "http://100.x.y.z:8123"
- * while the panel is connected, ts.ha is set and that node is in its netmap; false otherwise. Plain
- * http (ws://) is right here: WireGuard encrypts it.
+ * while the panel is connected with its WireGuard tunnel up, ts.ha is set and that node is in its netmap;
+ * false otherwise. Plain http (ws://) is right here: WireGuard encrypts it, and lwIP sends 100.64.0.0/10
+ * through the tunnel or nowhere (components/muse_ts/lwip/muse_ts_lwip_hooks.h).
  */
 bool muse_ts_ha_url(char *out, size_t len);
+
+/*
+ * Whether Home Assistant's layer may open url (its transport's open): false for a plain ws:// or http://
+ * URL to a tailnet address (100.64.0.0/10, or Tailscale's IPv6 range, which MicroLink doesn't carry) that
+ * isn't muse_ts_ha_url()'s host, as any is while the tunnel is down: lwIP would drop it, and without that,
+ * it would go out on Wi-Fi, Home Assistant's token and all. wss://, https:// and other hosts are fine.
+ */
+bool muse_ts_url_allowed(const char *url);
 
 /* Goes up each time muse_ts_ha_url()'s answer changes. */
 uint32_t muse_ts_ha_epoch(void);

@@ -37,6 +37,11 @@
  * admin's approval keeps its session. A session is only taken as joined once it's connected with a
  * tailnet address and a registration that wasn't turned down.
  *
+ * Home Assistant's tailnet URL is handed out only while MicroLink's WireGuard netif is up: lwIP sends the
+ * tailnet through it or nowhere (lwip/muse_ts_lwip_hooks.h), and muse_ts_url_allowed() keeps Home
+ * Assistant's layer off a plain ws:// tailnet address while there's no URL, so its token never goes out
+ * on Wi-Fi.
+ *
  * WireGuard's handshake timestamps never go back (a peer ignores one that isn't newer than the last it
  * saw): they get a floor kept in NVS (ts/tfloor) ahead of every one sent, so after a restart where SNTP
  * can't set the clock (UDP blocked) they still are. MicroLink's node key must be in NVS before a session
@@ -71,9 +76,11 @@
 #include "sdkconfig.h"
 
 #include "microlink.h"
-#include "microlink_internal.h"   /* the stop request, the home DERP region and muse_reg: no getters */
+#include "microlink_internal.h"   /* the stop request, WG_READY, the home DERP region and muse_reg: no getters */
+#include "ml_lwip_lock.h"         /* lwIP's core lock, for the route guard's netif check */
 #include "wireguard-platform.h"   /* the handshake timestamps' floor (a Muse patch) */
 
+#include "lwip/muse_ts_lwip_hooks.h"
 #include "muse_time.h"
 #include "ts_config.h"
 
@@ -364,7 +371,22 @@ static const char *state_name(void)
     return "retrying";
 }
 
-/* Home Assistant's node in the netmap: its address, how it's reached, and the URL while connected. */
+/* MicroLink's WireGuard netif is up: this session started it (ML_EVT_WG_READY; MicroLink carries on
+ * without one when it can't) and it's up in lwIP (a stop sets it down before it goes), which is when
+ * lwIP routes the tailnet into it rather than dropping it (lwip/muse_ts_lwip_hooks.h). */
+static bool tunnel_up(void)
+{
+    if (!s_ml || !(xEventGroupGetBits(s_ml->events) & ML_EVT_WG_READY)) {
+        return false;
+    }
+    bool locked = ml_lwip_lock();
+    bool up = muse_ts_lwip_tunnel_up();
+    ml_lwip_unlock(locked);
+    return up;
+}
+
+/* Home Assistant's node in the netmap: its address, how it's reached, and the URL while connected
+ * through the tunnel. */
 static void ha_route(ts_status_t *st)
 {
     if (!s_set.ha.host[0]) {
@@ -384,7 +406,7 @@ static void ha_route(ts_status_t *st)
         microlink_peer_info_t peer = { 0 };
         if (microlink_get_peer_info(s_ml, i, &peer) == ESP_OK && peer.vpn_ip == ip && peer.online) {
             st->ha_path = peer.direct_path ? "direct" : "derp";
-            if (microlink_get_state(s_ml) == ML_STATE_CONNECTED) {
+            if (microlink_get_state(s_ml) == ML_STATE_CONNECTED && tunnel_up()) {
                 ts_url(ip, s_set.ha.port, st->ha_url, sizeof(st->ha_url));
             }
             return;
@@ -956,6 +978,13 @@ bool muse_ts_ha_url(char *out, size_t len)
     }
     portEXIT_CRITICAL(&s_lock);
     return ok;
+}
+
+bool muse_ts_url_allowed(const char *url)
+{
+    char tunnel[TS_URL_MAX] = "";
+    muse_ts_ha_url(tunnel, sizeof(tunnel));
+    return ts_url_allowed(url, tunnel);
 }
 
 uint32_t muse_ts_ha_epoch(void)
