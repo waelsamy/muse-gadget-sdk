@@ -99,9 +99,11 @@ provided; factory-equivalent low-power behaviour is not claimed.
 pairing, touch, recording and playback, sleep and wake, and reconnect. See
 [validation limits](ostb-echoear-2st.md#validation).
 
-*Waveshare P4 entries describe the port as built. An earlier build ran on one
-86 panel, where it drove the display, started the touch controller, passed
-the audio self-test, joined Wi-Fi, paired over BLE and connected to Muse.
+*Waveshare P4 entries describe the port as built. This build ran on one 86
+panel (with its ESP32-C6 on ESP-Hosted 2.13.0), where it drove both relay pins
+to their open level at boot (the relays' active level is still unconfirmed),
+drove the display, started the touch controller, passed the audio self-test,
+joined Wi-Fi, paired over BLE and connected to Muse.
 Images from Muse (TJpgDec on the P4) and over-the-air updates haven't run on
 a panel, and the 4B port hasn't been tried on a 4B. See
 [the P4 panels](#waveshare-esp32-p4-panels).
@@ -601,9 +603,12 @@ Ethernet and a DC input. Both run the full UI with a 512 px Muse, from one
 driver
 ([`board_waveshare_p4_4b.c`](../components/muse/boards/board_waveshare_p4_4b.c)).
 Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
-alone. An earlier build of this port ran on an 86 panel; this one is built and
-tested on the desktop but hasn't run on a panel yet, so read what follows as
-what to expect. The 4B port hasn't been tried on a 4B.
+alone. This port has run on one 86 panel: relay pins driven open at boot
+(active level still unconfirmed), the display, touch controller start-up,
+audio self-test, Wi-Fi, BLE pairing and the Muse connection. A voice turn from
+the screen mic, switching the relays on hardware and the steps below that need
+a finger on the panel haven't been checked yet, so read those as what to
+expect. The 4B port hasn't been tried on a 4B.
 
 - **Talking.** Hold BOOT on the 4B. The 86 panel's BOOT is inside the wall box
   (it still talks if you can reach it, though GPIO35 is also the Ethernet
