@@ -24,7 +24,8 @@
 
 /*
  * Bring up the display and build the UI: the avatar on the first tile,
- * settings one swipe to the left. Also owns screen sleep and brightness.
+ * settings one swipe to the left, and with CONFIG_MUSE_HOME_PANEL the home
+ * pages one swipe to the right. Also owns screen sleep and brightness.
  */
 esp_err_t muse_ui_start(void);
 
@@ -38,6 +39,9 @@ bool muse_ui_face_active(void);
 
 /* Slide back to the face (e.g. when a talk starts). */
 void muse_ui_show_face(void);
+/* With CONFIG_MUSE_HOME_PANEL: slide to the home pages, on muse_home_page_t
+ * `page`, as soon as they're baked. False on a board without them. */
+bool muse_ui_show_home(int page);
 /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
 void muse_ui_set_swipe_enabled(bool enabled);
 /* Temporarily applies a brightness while a slider is dragged. */

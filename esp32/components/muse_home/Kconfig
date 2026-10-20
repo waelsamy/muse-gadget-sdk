@@ -28,6 +28,39 @@ menu "Muse home panel"
             Takes about 10 MB of PSRAM and 1.6 MB of flash, about half of it
             the two fonts.
 
+    config MUSE_HOME_BOOT_TO_HOME
+        bool "Start on the Home page"
+        depends on MUSE_HOME_PANEL
+        default y if MUSE_BOARD_WAVESHARE_P4_86
+        default n
+        help
+            Show the Home page instead of the face once the pages are ready,
+            about two seconds after the face first appears. Unpaired, the
+            face stays, with the name the Muse app pairs by; the Home page
+            follows once it's paired and the screen has rested
+            MUSE_HOME_RETURN_S seconds.
+
+    config MUSE_HOME_SLIDE_MS
+        int "Slide between the face and the pages (ms, 0 = switch at once)"
+        depends on MUSE_HOME_PANEL
+        range 0 1000
+        default 250
+        help
+            The face and the Home page slide past each other live, both
+            whole screens redrawn each frame, which hasn't been timed on the
+            P4. If it stutters there, 0 switches screens at once.
+
+    config MUSE_HOME_RETURN_S
+        int "Back to the Home page after a voice turn (seconds, 0 = stay)"
+        depends on MUSE_HOME_PANEL
+        range 0 600
+        default 8
+        help
+            Talking shows the face. Once the turn is over and the screen
+            hasn't been touched for this long, the panel goes back to the
+            Home page, if the face was opened from it or the panel starts on
+            it.
+
     config MUSE_HOME_LAB
         bool "Effects lab page"
         depends on MUSE_HOME_PANEL
