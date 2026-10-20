@@ -384,9 +384,11 @@ typedef struct {
 enum {
     ML_REG_UNKNOWN = 0,     /* no answer yet, or none that could be read */
     ML_REG_OK,              /* the machine is authorized */
-    ML_REG_REFUSED,         /* an error: a bad, used, expired or revoked auth key */
-    ML_REG_NEEDS_LOGIN,     /* a login URL, or the node key expired: a new auth key is needed */
+    ML_REG_REFUSED,         /* an error, or an HTTP 4xx: a bad, used, expired or revoked auth key */
+    ML_REG_NEEDS_LOGIN,     /* a login URL: a new auth key is needed */
     ML_REG_UNAPPROVED,      /* registered, waiting for an admin to approve the machine */
+    ML_REG_NODE_EXPIRED,    /* the node key expired: MicroLink never makes a new one, so an auth key
+                             * may not bring it back, and new keys (a new machine) do */
 };
 
 struct microlink_s {

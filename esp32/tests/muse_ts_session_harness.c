@@ -1055,6 +1055,79 @@ static void url_needs_the_tunnel(void)
     CHECK(ml.locks == 0);
 }
 
+/* 13: a joined panel's session that has connected and lost its control connection (RECONNECTING, the
+ * tunnel still carrying Home Assistant) is left to reconnect, however long; a refusal on the way back
+ * still stops it. */
+static void connected_session_kept(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    connect_session();
+    step();
+    ml.last->state = ML_STATE_RECONNECTING;   /* the control server is out of reach */
+    run(3 * 60 * 60);
+    CHECK(ml.starts == 1 && ml.destroys == 0);
+    CHECK(!logged("joining again"));
+    CHECK_STR(state(), "reconnecting 100.64.1.2 - 0 peers");
+    ml.last->muse_reg = ML_REG_NEEDS_LOGIN;   /* back, and the machine was removed */
+    step();
+    CHECK(!s_ml && ml.destroys == 1);
+    CHECK(logged("refused the node key"));
+}
+
+/* 14: an expired node key says so: the auth key gets a try, then only a new machine (ts.forget, then a
+ * key) helps; a joined panel without a key says so at once. */
+static void node_key_expired(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    synced = true;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    CHECK_STR(ml.auth_key, "");                /* joined: the node key alone */
+    ml.last->muse_reg = ML_REG_NODE_EXPIRED;
+    step();
+    CHECK(!s_ml);
+    CHECK(logged("node key has expired: ts.forget, then ts.authkey"));
+    run(6);
+    CHECK(ml.starts == 2);
+    CHECK_STR(ml.auth_key, KEY);               /* the auth key may bring it back */
+    ml.last->muse_reg = ML_REG_NODE_EXPIRED;
+    step();
+    CHECK(!s_ml);
+    CHECK_STR(state(), "node key expired");
+    run(30 * 60);
+    CHECK(ml.starts == 2);
+    CHECK_STR(state(), "node key expired");
+    CHECK_STR(command("ts.forget", ""), "ok: leaving the tailnet");
+    step();
+    CHECK(ml.factory_resets == 1);
+    CHECK_STR(state(), "no auth key");
+    CHECK_STR(command("ts.authkey", KEY2), "ok: saved");
+    step();
+    CHECK(ml.starts == 3);
+    CHECK_STR(ml.auth_key, KEY2);              /* new node keys: a new machine */
+    connect_session();
+    step();
+    CHECK(stored_u8(TS_KEY_JOINED) == 1);
+    CHECK_STR(command("ts.authkey", ""), "ok: cleared");
+    step();
+    CHECK(ml.starts == 4);
+    CHECK_STR(ml.auth_key, "");
+    ml.last->state = ML_STATE_REGISTERING;
+    ml.last->muse_reg = ML_REG_NODE_EXPIRED;
+    step();
+    CHECK(!s_ml);
+    CHECK_STR(state(), "node key expired");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1074,6 +1147,8 @@ int main(int argc, char **argv)
     case 10: clock_wait(); break;
     case 11: home_assistant_url(); break;
     case 12: url_needs_the_tunnel(); break;
+    case 13: connected_session_kept(); break;
+    case 14: node_key_expired(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

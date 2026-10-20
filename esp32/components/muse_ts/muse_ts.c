@@ -23,19 +23,22 @@
  *
  * The auth key goes to Tailscale until the panel has joined (TS_KEY_JOINED), and after that only when
  * ts.authkey sets a new one or the node key alone doesn't connect: an auth key expires (90 days at
- * most), the node's own key doesn't have to, and MicroLink doesn't read the control server's answer,
- * so a stale key sent on every boot could keep the panel off. A joined panel needs no key, so
- * clearing it leaves the panel on the tailnet. A joined panel whose session doesn't connect tries the
- * other way after two minutes (with the key if it went without, the node may be gone; without it if
- * it went with it, the key may have expired or been revoked), waiting twice as long each time up to
- * an hour, so an outage doesn't restart it every two minutes.
+ * most), the node's own key doesn't have to, so a stale key sent on every boot could keep the panel off.
+ * A joined panel needs no key, so clearing it leaves the panel on the tailnet. A joined panel whose
+ * session hasn't connected two minutes after it started tries the other way (with the key if it went
+ * without, the node may be gone; without it if it went with it, the key may have expired or been
+ * revoked), waiting twice as long each time up to an hour, so an outage doesn't restart it every two
+ * minutes. A session that has connected is left to reconnect by itself: MicroLink loses its control
+ * connection now and then while WireGuard carries on, and a refusal on the way back stops it anyway.
  *
  * MicroLink notes what the control server made of each registration (microlink_t.muse_reg, a Muse
  * patch). A way the server turns down, an auth key it refuses (bad, used, expired, revoked) or a node key
  * it no longer takes, isn't tried again until a setting changes or an hour has gone by: a joined panel
- * tries the other way if it has one, and otherwise the state says which key was refused (ts_next_way). A machine that waits for an
- * admin's approval keeps its session. A session is only taken as joined once it's connected with a
- * tailnet address and a registration that wasn't turned down.
+ * tries the other way if it has one, and otherwise the state says which key was refused (ts_next_way).
+ * An expired node key gets its own state: MicroLink never makes a new one, so a new auth key may not
+ * bring it back, and ts.forget does. A machine that waits for an admin's approval keeps its session. A
+ * session is only taken as joined once it's connected with a tailnet address and a registration that
+ * wasn't turned down.
  *
  * Home Assistant's tailnet URL is handed out only while MicroLink's WireGuard netif is up: lwIP sends the
  * tailnet through it or nowhere (lwip/muse_ts_lwip_hooks.h), and muse_ts_url_allowed() keeps Home
@@ -159,6 +162,7 @@ static bool s_forget;                /* ts.forget: MicroLink's keys go once its 
 static bool s_refused_key;           /* the control server turned the auth key down, */
 static bool s_refused_node;          /* or the node key alone: until a setting changes or an hour */
 static int64_t s_refused_at;         /* goes by (ts_next_way) */
+static bool s_node_expired;          /* the last refusal was the node key's expiry */
 static bool s_unsaved;               /* MicroLink couldn't keep its node key in NVS */
 static uint32_t s_floor;             /* ts/tfloor as stored */
 static int64_t s_switch_ms = SWITCH_MIN_MS;
@@ -329,6 +333,8 @@ static const char *state_name(void)
             case ML_REG_REFUSED:
             case ML_REG_NEEDS_LOGIN:
                 return s_with_key ? "auth key refused" : "node key refused";
+            case ML_REG_NODE_EXPIRED:
+                return "node key expired";
             case ML_REG_UNAPPROVED:
                 return "waiting for approval";
             default:
@@ -357,7 +363,7 @@ static const char *state_name(void)
         return "no auth key";
     }
     if (next_way() == TS_WAY_NONE) {
-        return s_has_key ? "auth key refused" : "node key refused";
+        return s_node_expired ? "node key expired" : s_has_key ? "auth key refused" : "node key refused";
     }
     if (s_unsaved) {
         return "node key not saved";
@@ -644,8 +650,9 @@ static void joined(void)
 }
 
 /* The control server turned this session's way down: it isn't tried again until a setting changes. A
- * joined panel goes on the other way after a short pause, if it has one (ts_next_way). */
-static void refused(void)
+ * joined panel goes on the other way after a short pause, if it has one (ts_next_way). An expired node key
+ * may come back with the auth key, so that's tried too; if not, only a new node key (ts.forget) helps. */
+static void refused(bool expired)
 {
     bool key = s_with_key;
     if (key) {
@@ -653,16 +660,21 @@ static void refused(void)
     } else {
         s_refused_node = true;
     }
+    s_node_expired = expired;
     s_refused_at = now_ms();
-    ESP_LOGW(TAG, "the control server refused the %s",
-             key ? "auth key: set a new one (ts.authkey)" : "node key (machine removed or expired?)");
+    if (expired) {
+        ESP_LOGW(TAG, "the panel's node key has expired: ts.forget, then ts.authkey (it joins as a new machine)");
+    } else {
+        ESP_LOGW(TAG, "the control server refused the %s",
+                 key ? "auth key: set a new one (ts.authkey)" : "node key (machine removed?)");
+    }
     s_key_turn = !key;
-    stop_session(key ? "auth key refused" : "node key refused");
+    stop_session(expired ? "node key expired" : key ? "auth key refused" : "node key refused");
     retry_later();
 }
 
-/* A joined panel that can't connect tries the other way, more slowly each time: with the key if it
- * went without and has one, else without it. */
+/* A joined panel whose session hasn't connected tries the other way, more slowly each time: with the key
+ * if it went without and has one, else without it. */
 static void switch_way(void)
 {
     s_key_turn = !s_with_key && s_has_key;
@@ -715,7 +727,7 @@ static void reconcile(void)
     }
     if (!s_ml) {
         if ((s_refused_key || s_refused_node) && t - s_refused_at >= REFUSED_HOLD_MS) {
-            s_refused_key = s_refused_node = false;
+            s_refused_key = s_refused_node = s_node_expired = false;
             ESP_LOGI(TAG, "trying the refused way again, an hour on");
         }
         bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
@@ -726,8 +738,8 @@ static void reconcile(void)
         return;
     }
     uint8_t reg = s_ml->muse_reg;
-    if (reg == ML_REG_REFUSED || reg == ML_REG_NEEDS_LOGIN) {
-        refused();
+    if (reg == ML_REG_REFUSED || reg == ML_REG_NEEDS_LOGIN || reg == ML_REG_NODE_EXPIRED) {
+        refused(reg == ML_REG_NODE_EXPIRED);
         return;
     }
     if (microlink_get_state(s_ml) == ML_STATE_CONNECTED && microlink_get_vpn_ip(s_ml) != 0) {
@@ -750,7 +762,9 @@ static void reconcile(void)
         s_down_since = 0;   /* Wi-Fi's down: not the key's fault */
     } else if (!s_down_since) {
         s_down_since = t;
-    } else if (s_set.joined && t - s_down_since >= s_switch_ms) {
+    } else if (s_set.joined && !s_connected_once && t - s_down_since >= s_switch_ms) {
+        /* Only a session that never connected: one that did reconnects by itself (MicroLink retries its
+         * control connection for ever while WireGuard carries on), and a refusal on the way back stops it. */
         switch_way();
     }
 }
@@ -870,7 +884,7 @@ static void ts_step(uint32_t bits)
         s_retry_at = 0;
         s_retry_ms = 0;
         s_switch_ms = SWITCH_MIN_MS;
-        s_refused_key = s_refused_node = false;   /* a setting changed: each way gets a new try */
+        s_refused_key = s_refused_node = s_node_expired = false;   /* a setting changed: each way gets a new try */
         s_unsaved = false;
     }
     if (bits & N_FORGET) {

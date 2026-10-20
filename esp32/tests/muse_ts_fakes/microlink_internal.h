@@ -36,6 +36,7 @@ enum {
     ML_REG_REFUSED,
     ML_REG_NEEDS_LOGIN,
     ML_REG_UNAPPROVED,
+    ML_REG_NODE_EXPIRED,
 };
 
 typedef struct {

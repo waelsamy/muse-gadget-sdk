@@ -223,6 +223,12 @@ class SessionDecisions(unittest.TestCase):
     def test_home_assistants_url_needs_the_tunnel_up(self):
         self.run_case(12)
 
+    def test_a_connected_session_reconnects_by_itself(self):
+        self.run_case(13)
+
+    def test_an_expired_node_key_says_so(self):
+        self.run_case(14)
+
     def test_the_fakes_match_microlink(self):
         fake = (HERE / "muse_ts_fakes" / "microlink_internal.h").read_text()
         real = (ML / "include" / "microlink_internal.h").read_text()
@@ -377,6 +383,88 @@ class HomeAssistantHook(unittest.TestCase):
             self.assertLess(allowed, ws_open.index(call), call)
 
 
+# RFC 7541 Appendix B: the digits' Huffman codes.
+HUFFMAN_DIGITS = {"0": "00000", "1": "00001", "2": "00010", "3": "011001", "4": "011010", "5": "011011",
+                  "6": "011100", "7": "011101", "8": "011110", "9": "011111"}
+
+
+def huffman(digits: str) -> bytes:
+    bits = "".join(HUFFMAN_DIGITS[c] for c in digits)
+    bits += "1" * (-len(bits) % 8)   # padding: the start of EOS
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+
+
+def literal_status(status: str, first: int = 0x48, coded: bool | None = None) -> bytes:
+    """:status as Go's hpack encoder writes one that isn't in the static table: a literal with :status's
+    name (index 8, with incremental indexing unless first says otherwise), its value Huffman-coded when
+    that's shorter, or as coded says."""
+    code = huffman(status)
+    if coded is None:
+        coded = len(code) < len(status)
+    value = bytes([0x80 | len(code)]) + code if coded else bytes([len(status)]) + status.encode()
+    return bytes([first]) + value
+
+
+class RegisterStatus(unittest.TestCase):
+    """The RegisterResponse's :status (a Muse patch in the vendored ml_coord.c): muse_h2_status() lifted out
+    as it is (tests/ml_h2_status_harness.c) and given header blocks HPACK-encoded here."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        coord = (ML / "src" / "ml_coord.c").read_text()
+        lifted = function_body(coord, "static int muse_hpack_int(") + function_body(coord, "static int muse_h2_status(")
+        (Path(cls.tmp.name) / "ml_h2_status.inc").write_text(lifted)
+        cls.binary = Path(cls.tmp.name) / "ml_h2_status_harness"
+        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", '-DML_H2_STATUS_SRC="ml_h2_status.inc"',
+                        f"-I{cls.tmp.name}", str(HERE / "ml_h2_status_harness.c"), "-o", str(cls.binary)],
+                       check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def statuses(self, *blocks: bytes) -> list[int]:
+        run = subprocess.run([str(self.binary), *(b.hex() for b in blocks)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [int(line) for line in run.stdout.split()]
+
+    def test_every_status_as_go_sends_it(self):
+        codes = [str(s) for s in range(100, 600)]
+        want = [int(c) for c in codes]
+        self.assertEqual(self.statuses(*(literal_status(c) for c in codes)), want)
+        for coded in (True, False):
+            self.assertEqual(self.statuses(*(literal_status(c, coded=coded) for c in codes)), want)
+        for first in (0x08, 0x18):   # without indexing, never indexed
+            self.assertEqual(self.statuses(*(literal_status(c, first) for c in codes)), want)
+        self.assertEqual(self.statuses(*(bytes([0x88 + i]) for i in range(7))), [200, 204, 206, 304, 400, 404, 500])
+        # After dynamic table size updates (4096, 0), and whatever follows in the block.
+        self.assertEqual(self.statuses(bytes([0x3F, 0xE1, 0x1F, 0x88]), bytes([0x20]) + literal_status("401"),
+                                       literal_status("403") + bytes([0x5F, 0x10]) + b"application/json"),
+                         [200, 401, 403])
+
+    def test_what_isnt_a_status_is_not_known(self):
+        blocks = [
+            b"",
+            bytes([0xBE]),                                          # the dynamic table
+            bytes([0x87]),                                          # :scheme https
+            bytes([0x8F]),                                          # accept-charset
+            bytes([0x48]),                                          # cut off
+            bytes([0x48, 0x03]) + b"40",
+            bytes([0x48, 0x82, 0x68]),
+            bytes([0x5F, 0x03]) + b"401",                           # content-type's name
+            bytes([0x40, 0x07]) + b":status" + bytes([0x03]) + b"401",   # a new name: not read
+            literal_status("40"),
+            literal_status("4011"),
+            bytes([0x48, 0x03]) + b"4a1",
+            bytes([0x48, 0x82, 0x10, 0x02]),                        # "201" with a 0 in its padding
+            bytes([0x48, 0x82]) + huffman("01"),
+            bytes([0x48, 0x83]) + huffman("40") + b"\xff",          # a byte of padding too many
+            bytes([0x3F]),                                          # a size update cut off
+            bytes([0xFF] * 6),                                      # an index too big to read
+        ]
+        self.assertEqual(self.statuses(*blocks), [0] * len(blocks))
 
 
 class KconfigRules(unittest.TestCase):
@@ -640,9 +728,18 @@ class VendoredMicroLink(unittest.TestCase):
         coord = (ML / "src" / "ml_coord.c").read_text()
         register = function_body(coord, "static int do_register(microlink_t *ml, ml_noise_state_t *noise) {")
         self.assertIn("ml->muse_reg = ML_REG_UNKNOWN;", "\n".join(register.split("\n")[:4]))
-        for answer in ("ML_REG_REFUSED", "ML_REG_NEEDS_LOGIN", "ML_REG_UNAPPROVED", "ML_REG_OK"):
+        for answer in ("ML_REG_REFUSED", "ML_REG_NEEDS_LOGIN", "ML_REG_UNAPPROVED", "ML_REG_NODE_EXPIRED", "ML_REG_OK"):
             self.assertIn(f"ml->muse_reg = {answer};", register)
-        self.assertNotRegex(register, r"ESP_LOG\w\([^;]*(reg_err|auth_url)")
+        self.assertNotRegex(register, r"ESP_LOG\w\([^;]*(reg_err|auth_url|parse_start|json_data)")
+        self.assertNotIn("First 100 chars", coord)
+        # A 4xx (but a timeout or too many requests) is a refusal, read from the first HEADERS frame's
+        # :status (RegisterStatus checks the reader) before the body, which needn't be JSON.
+        refusal = "if (http_status >= 400 && http_status < 500 && http_status != 408 && http_status != 429) {"
+        self.assertIn(refusal, register)
+        self.assertIn("ml->muse_reg = ML_REG_REFUSED;", register[register.index(refusal):][:200])
+        self.assertLess(register.index("http_status = muse_h2_status(hb, hl);"), register.index(refusal))
+        self.assertLess(register.index(refusal), register.index("cJSON_Parse(parse_start)"))
+        self.assertLess(register.index(refusal), register.index('"No DATA frame in RegisterResponse"'))
         self.assertNotRegex(without_comments(register), r"\bfree\((json_str|h2_buf)\)")
         self.assertIn("mbedtls_platform_zeroize(auth_key->valuestring, strlen(auth_key->valuestring));", register)
         self.assertLess(register.index("mbedtls_platform_zeroize(auth_key->valuestring"),

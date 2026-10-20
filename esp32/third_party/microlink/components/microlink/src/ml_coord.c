@@ -908,6 +908,86 @@ static void free_wiped(void *buf, size_t len) {
     }
 }
 
+/* Muse: an HPACK integer with a prefix-bit prefix (RFC 7541 5.1) at p[*pos], *pos moved past it; -1 if
+ * it's cut off or too big. */
+static int muse_hpack_int(const uint8_t *p, size_t len, size_t *pos, int prefix, uint32_t *out) {
+    uint32_t max = (1u << prefix) - 1;
+    if (*pos >= len) return -1;
+    uint32_t v = p[(*pos)++] & max;
+    if (v < max) {
+        *out = v;
+        return 0;
+    }
+    for (int shift = 0; shift <= 21; shift += 7) {
+        if (*pos >= len) return -1;
+        uint8_t b = p[(*pos)++];
+        v += (uint32_t)(b & 0x7F) << shift;
+        if (!(b & 0x80)) {
+            *out = v;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* Muse: a response's :status, from the start of its header block (RFC 7541), where Go's HTTP/2 server,
+ * the control server's, puts it: a static-table index (200, 204, 206, 304, 400, 404, 500), or a literal
+ * with :status's name (index 8) and three digits, raw or Huffman-coded, after any table size update. 0 for
+ * anything else (a dynamic-table index, say): not known. */
+static int muse_h2_status(const uint8_t *p, size_t len) {
+    static const int indexed[] = { 200, 204, 206, 304, 400, 404, 500 };   /* static table 8 to 14 */
+    size_t pos = 0;
+    uint32_t v;
+    while (pos < len && (p[pos] & 0xE0) == 0x20) {   /* dynamic table size updates */
+        if (muse_hpack_int(p, len, &pos, 5, &v) < 0) return 0;
+    }
+    if (pos >= len) return 0;
+    if (p[pos] & 0x80) {   /* indexed */
+        if (muse_hpack_int(p, len, &pos, 7, &v) < 0) return 0;
+        return v >= 8 && v <= 14 ? indexed[v - 8] : 0;
+    }
+    /* a literal, with incremental indexing (01) or without it or never indexed (000) */
+    if (muse_hpack_int(p, len, &pos, (p[pos] & 0xC0) == 0x40 ? 6 : 4, &v) < 0 || v != 8) return 0;
+    if (pos >= len) return 0;
+    bool huffman = (p[pos] & 0x80) != 0;
+    uint32_t n;
+    if (muse_hpack_int(p, len, &pos, 7, &n) < 0 || n == 0 || n > 3 || n > len - pos) return 0;
+    int status = 0, digits = 0;
+    if (!huffman) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint8_t c = p[pos + i];
+            if (c < '0' || c > '9') return 0;
+            status = status * 10 + (c - '0');
+            digits++;
+        }
+    } else {
+        /* The digits' codes (RFC 7541 Appendix B): '0' to '2' are 00000 to 00010, '3' to '9' 011001 to
+         * 011111; then up to 7 bits of padding, all ones. */
+        uint32_t bits = 0;
+        int have = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            bits = bits << 8 | p[pos + i];
+            have += 8;
+        }
+        while (have >= 5) {
+            uint32_t five = (bits >> (have - 5)) & 0x1F;
+            uint32_t six = have >= 6 ? (bits >> (have - 6)) & 0x3F : 0;
+            if (five <= 2) {
+                status = status * 10 + (int)five;
+                have -= 5;
+            } else if (six >= 0x19 && six <= 0x1F) {
+                status = status * 10 + (int)(six - 0x19 + 3);
+                have -= 6;
+            } else {
+                break;
+            }
+            if (++digits > 3) return 0;
+        }
+        if (have >= 8 || (bits & ((1u << have) - 1)) != (1u << have) - 1) return 0;
+    }
+    return digits == 3 ? status : 0;
+}
+
 static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     int64_t t_reg_start = esp_timer_get_time();
     ml->muse_reg = ML_REG_UNKNOWN;   /* Muse: this registration's answer, once read */
@@ -1069,6 +1149,7 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
 
     /* Parse H2 frames from accumulated buffer */
     bool got_end_stream = false;
+    int http_status = 0;   /* Muse: the response's :status, 0 if it couldn't be read */
     int fpos = 0;
     while (fpos + 9 <= (int)h2_resp_len) {
         uint32_t f_len = (h2_resp[fpos] << 16) | (h2_resp[fpos + 1] << 8) | h2_resp[fpos + 2];
@@ -1096,6 +1177,24 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
                 }
                 if (f_flags & 0x01) got_end_stream = true;
             }
+            if (f_type == 0x01 && !http_status) {   /* Muse: HEADERS, the first: its :status */
+                const uint8_t *hb = h2_resp + fpos;
+                size_t hl = f_len;
+                if ((f_flags & 0x08) && hl > 0) {   /* PADDED */
+                    size_t pad = hb[0];
+                    hb++;
+                    hl = pad < hl ? hl - 1 - pad : 0;
+                }
+                if (f_flags & 0x20) {               /* PRIORITY */
+                    if (hl < 5) {
+                        hl = 0;
+                    } else {
+                        hb += 5;
+                        hl -= 5;
+                    }
+                }
+                http_status = muse_h2_status(hb, hl);
+            }
             if (f_type == 0x01 && (f_flags & 0x01)) got_end_stream = true;
         }
 
@@ -1112,6 +1211,15 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     }
 
     ESP_LOGI(TAG, "RegisterResponse: %d bytes total data", (int)resp_total);
+
+    /* Muse: a 4xx turns the registration down whatever its body says, and that needn't be JSON (408 and
+     * 429, a timeout and too many requests, are only a pause). */
+    if (http_status >= 400 && http_status < 500 && http_status != 408 && http_status != 429) {
+        ml->muse_reg = ML_REG_REFUSED;
+        ESP_LOGW(TAG, "Registration not accepted: refused (HTTP %d)", http_status);
+        free(resp_buf);
+        return 0;
+    }
 
     if (resp_total == 0) {
         ESP_LOGW(TAG, "No DATA frame in RegisterResponse");
@@ -1158,7 +1266,7 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     cJSON *resp_json = cJSON_Parse(parse_start);
     if (!resp_json) {
         ESP_LOGW(TAG, "Failed to parse RegisterResponse JSON (len=%d)", (int)parse_len);
-        ESP_LOGW(TAG, "First 100 chars: %.100s", parse_start);
+        /* Muse: not its first 100 characters: the server's text could quote what was sent. */
         parse_start[parse_len] = saved;
         free(resp_buf);
         return 0;  /* Not fatal - we'll get peers in MapResponse */
@@ -1174,8 +1282,9 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
         cJSON *authorized = cJSON_GetObjectItem(resp_json, "MachineAuthorized");
         if (cJSON_IsString(reg_err) && reg_err->valuestring && reg_err->valuestring[0]) {
             ml->muse_reg = ML_REG_REFUSED;
-        } else if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired")) ||
-                   (cJSON_IsString(auth_url) && auth_url->valuestring && auth_url->valuestring[0])) {
+        } else if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired"))) {
+            ml->muse_reg = ML_REG_NODE_EXPIRED;
+        } else if (cJSON_IsString(auth_url) && auth_url->valuestring && auth_url->valuestring[0]) {
             ml->muse_reg = ML_REG_NEEDS_LOGIN;
         } else if (cJSON_IsFalse(authorized)) {
             ml->muse_reg = ML_REG_UNAPPROVED;
@@ -1185,6 +1294,7 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
         if (ml->muse_reg != ML_REG_OK) {
             ESP_LOGW(TAG, "Registration not accepted: %s",
                      ml->muse_reg == ML_REG_REFUSED ? "refused (the auth key?)"
+                     : ml->muse_reg == ML_REG_NODE_EXPIRED ? "the node key has expired"
                      : ml->muse_reg == ML_REG_NEEDS_LOGIN ? "a login or a new auth key is needed"
                                                           : "the machine waits for approval");
         }
