@@ -190,6 +190,10 @@ against a real Home Assistant with 15 areas and 93 entities, in a build with
   confirmed each call within 300 ms.
 - `>ha.drop`: online again 6 s later, and changes from Home Assistant still
   arrived.
+- A Home Assistant restart: during the bring-up, an update to Home
+  Assistant 2026.10.2 (not started by the tests) restarted it twice, and
+  both times the panel waited through its start-up and synced again. That
+  build came before the last changes to the connection's timeouts and pings.
 - A 15-minute soak with the screen asleep: no Home Assistant disconnect, no
   reset, every WebSocket ping answered and memory steady (`muse_ha: mem:`).
 - Boot to Home: after a reset, with no touch, the paired panel opened the
@@ -206,7 +210,8 @@ Not verified yet:
 - A voice turn from the on-screen microphone, and the return to the pages
   after it.
 - An unpaired panel staying on the face at boot, a soak with the screen
-  awake, a Home Assistant restart, and anything on a 4B.
+  awake, a Home Assistant restart with the connection's current timeouts and
+  pings, and anything on a 4B.
 
 Known gap: nothing in `esp32/` starts SNTP, so the system time is never set
 and the clock on the Home page shows 12:00.
