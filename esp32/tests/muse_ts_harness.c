@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lwip/muse_ts_lwip_hooks.h"
 #include "ts_config.h"
 
 #define CHECK(cond)                                                                 \
@@ -494,6 +495,34 @@ static void session_rules(void)
     CHECK(!ts_sends_key(false, true, true));
 }
 
+/* 7: lwIP's forwarding hook: nothing is forwarded into 100.64.0.0/10, the rest is lwIP's to decide. */
+static void forwarding_hook(void)
+{
+    static const struct {
+        uint32_t addr;   /* host order, as ip4_canforward() passes it */
+        int want;
+    } cases[] = {
+        { 0x64400000u, 0 },    /* 100.64.0.0 */
+        { 0x64400102u, 0 },    /* 100.64.1.2, a peer */
+        { 0x64656667u, 0 },    /* 100.101.102.103, Home Assistant */
+        { 0x64646464u, 0 },    /* 100.100.100.100, Tailscale's DNS */
+        { 0x647FFFFFu, 0 },    /* 100.127.255.255 */
+        { 0x643FFFFFu, -1 },   /* 100.63.255.255 */
+        { 0x64800000u, -1 },   /* 100.128.0.0 */
+        { 0xC0A8010Au, -1 },   /* 192.168.1.10, the LAN */
+        { 0x0A000001u, -1 },   /* 10.0.0.1 */
+        { 0x08080808u, -1 },   /* 8.8.8.8 */
+        { 0xE40000FBu, -1 },   /* 228.0.0.251: lwIP's own rules */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int got = LWIP_HOOK_IP4_CANFORWARD(NULL, cases[i].addr);
+        if (got != cases[i].want) {
+            fprintf(stderr, "address %08x: %d, not %d\n", (unsigned)cases[i].addr, got, cases[i].want);
+            exit(1);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -507,6 +536,7 @@ int main(int argc, char **argv)
     case 4: settings(); break;
     case 5: status_text(); break;
     case 6: session_rules(); break;
+    case 7: forwarding_hook(); break;
     default: return 2;
     }
     return 0;

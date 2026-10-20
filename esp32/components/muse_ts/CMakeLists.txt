@@ -29,6 +29,17 @@ idf_component_register(
 )
 
 if(CONFIG_MUSE_HOME_TAILSCALE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    # lwIP never forwards a packet into the tailnet (lwip/muse_ts_lwip_hooks.h):
+    # the firmware forwards between its interfaces for Muse's own tunnel.
+    # lwIP comes before this component (esp_netif needs it), so its target is
+    # there to change; stop rather than build without the hook.
+    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+    if(NOT TARGET ${lwip_lib})
+        message(FATAL_ERROR "muse_ts: lwIP's target isn't defined yet, so its forwarding hook can't be added")
+    endif()
+    target_include_directories(${lwip_lib} PRIVATE "${COMPONENT_DIR}/lwip")
+    target_compile_definitions(${lwip_lib} PRIVATE "-DESP_IDF_LWIP_HOOK_FILENAME=\"muse_ts_lwip_hooks.h\"")
+
     idf_build_get_property(build_components BUILD_COMPONENTS)
     if("microlink" IN_LIST build_components)
         # MicroLink's code for size (about 14 KB less flash): its time goes to

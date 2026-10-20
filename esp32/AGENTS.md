@@ -431,6 +431,12 @@ the setup, the commands and what hasn't been verified.
   board's, must stay byte-identical with it off. Keep every call into it,
   and its hook in `muse_home/port/ha_port.c`, inside
   `#if CONFIG_MUSE_HOME_TAILSCALE` (`tests/test_muse_ts.py` checks).
+- The firmware forwards between interfaces (`CONFIG_LWIP_IP_FORWARD`, NAPT for
+  Muse's tunnel). `components/muse_ts/CMakeLists.txt` builds a forwarding
+  hook into lwIP (`muse_ts/lwip/muse_ts_lwip_hooks.h`) so nothing is
+  forwarded into the tailnet; the test checks lwIP's `ip4.c` gets it in that
+  build alone. Don't try to block forwarding in a netif's output function:
+  lwIP doesn't say there which interface a forwarded packet came in on.
 - The auth key and Home Assistant's tailnet address are runtime settings:
   NVS namespace `ts`, set with `ts.authkey`, `ts.ha` and the other `ts.*`
   setup commands. Their seeds (`CONFIG_MUSE_HOME_TS_AUTHKEY`, `_HA`,

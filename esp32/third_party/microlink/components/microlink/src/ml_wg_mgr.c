@@ -29,6 +29,7 @@
 #include "wireguardif.h"
 #include "wireguard.h"
 #include "mbedtls/base64.h"
+#include "mbedtls/platform_util.h"   /* Muse: mbedtls_platform_zeroize */
 #include <string.h>
 #include <errno.h>
 
@@ -125,7 +126,14 @@ static err_t wg_derp_output_cb(const uint8_t *peer_public_key,
                                 const uint8_t *data, size_t len, void *ctx) {
     microlink_t *ml = (microlink_t *)ctx;
     if (!ml || !ml->derp.connected) {
-        ESP_LOGW(TAG, "DERP output cb: not connected, dropping %d bytes", (int)len);
+        /* Muse: this runs under lwIP's core lock, once per packet: a line every 10 s at most, so
+         * the UART doesn't hold up lwIP while the relay is down. */
+        static uint64_t s_dropped_logged_ms;
+        uint64_t now_ms = ml_get_time_ms();
+        if (s_dropped_logged_ms == 0 || now_ms - s_dropped_logged_ms >= 10000) {
+            s_dropped_logged_ms = now_ms ? now_ms : 1;
+            ESP_LOGW(TAG, "DERP output cb: not connected, dropping %d bytes", (int)len);
+        }
         return ERR_CONN;
     }
 
@@ -348,7 +356,10 @@ static void wg_update_vpn_ip(microlink_t *ml) {
         uint8_t b = (ml->vpn_ip >> 16) & 0xFF;
         uint8_t c = (ml->vpn_ip >> 8) & 0xFF;
         uint8_t d = ml->vpn_ip & 0xFF;
+        /* Muse: under the core lock: lwIP reads the address on every packet. */
+        bool _wl = ml_lwip_lock();
         IP4_ADDR(&netif->ip_addr.u_addr.ip4, a, b, c, d);
+        ml_lwip_unlock(_wl);
     }
 }
 
@@ -954,8 +965,10 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                 ip_addr_t ep_ip;
                 IP_SET_TYPE_VAL(ep_ip, IPADDR_TYPE_V4);
                 ip4_addr_set_u32(ip_2_ip4(&ep_ip), htonl(pkt->src_ip));
-                wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
-                                             &ep_ip, pkt->src_port);
+                { bool _wl = ml_lwip_lock();   /* Muse: the peer is lwIP's too */
+                  wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+                                               &ep_ip, pkt->src_port);
+                  ml_lwip_unlock(_wl); }
 
                 /* With an active WG session, move it to the new endpoint if it
                  * changed (no handshake: the keys do not depend on the path) */
@@ -990,8 +1003,10 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                     if (!p->tried_initial_handshake) {
                         p->tried_initial_handshake = true;
                         /* Store endpoint so wireguardif_connect sends to it */
-                        wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
-                                                     &ep_ip, pkt->src_port);
+                        { bool _wl = ml_lwip_lock();   /* Muse: the peer is lwIP's too */
+                          wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+                                                       &ep_ip, pkt->src_port);
+                          ml_lwip_unlock(_wl); }
                         /* Fire one handshake init but don't leave peer active.
                          * wireguardif_connect sets active=true internally, so
                          * we immediately clear it after to prevent retries. */
@@ -1392,8 +1407,10 @@ esp_err_t ml_wg_mgr_trigger_handshake(microlink_t *ml, uint32_t dest_vpn_ip) {
         ip_addr_t ep_ip;
         IP_SET_TYPE_VAL(ep_ip, IPADDR_TYPE_V4);
         ip4_addr_set_u32(ip_2_ip4(&ep_ip), htonl(p->best_ip));
-        wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
-                                     &ep_ip, p->best_port);
+        { bool _wl = ml_lwip_lock();   /* Muse: the peer is lwIP's too */
+          wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+                                       &ep_ip, p->best_port);
+          ml_lwip_unlock(_wl); }
         { bool _wl = ml_lwip_lock(); wireguardif_connect(netif, (u8_t)p->wg_peer_index); ml_lwip_unlock(_wl); }
         ESP_LOGI(TAG, "WG handshake triggered (direct) to %s at %d.%d.%d.%d:%d",
                  p->hostname,
@@ -1719,9 +1736,10 @@ void ml_wg_mgr_task(void *arg) {
         }
         free(netif);
         /* Muse: wireguardif_init()'s device (14 KB with its peers and their
-         * keys), which nothing freed: each stop leaked it. Wiped first. */
+         * keys), which nothing freed: each stop leaked it. Wiped first, in a
+         * way the compiler can't drop as a store before a free. */
         if (device) {
-            memset(device, 0, sizeof(struct wireguard_device));
+            mbedtls_platform_zeroize(device, sizeof(struct wireguard_device));
             mem_free(device);
         }
     }

@@ -359,11 +359,6 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 // The ipaddr here is the one inside the VPN which we use to lookup the correct peer/endpoint
 static err_t wireguardif_output(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr) {
 	struct wireguard_device *device = (struct wireguard_device *)netif->state;
-	// Muse: never a packet lwIP is forwarding from another interface (the LAN,
-	// Muse's own tunnel): only this node's traffic goes into the tailnet.
-	if (ip_current_input_netif() != NULL && ip_current_input_netif() != netif) {
-		return ERR_RTE;
-	}
 	// Send to peer that matches dest IP
 	// Convert ip4_addr_t to ip_addr_t for lookup
 	ip_addr_t addr;
@@ -1475,6 +1470,10 @@ err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {
 	struct wireguard_peer *peer;
 	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
 	if (result == ERR_OK) {
+		// Muse: wireguardif_output() reads the endpoint under lwIP's core lock:
+		// change it under the lock too, and leave the handshake's X25519 work
+		// outside it (as wireguardif_periodic() does).
+		bool locked = wg_core_lock();
 		// Mark peer as active so timer will initiate handshakes
 		peer->active = true;
 		// Force immediate handshake by setting send_handshake flag
@@ -1486,6 +1485,7 @@ err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {
 		// Force immediate handshake - clear last_initiation_tx to bypass REKEY_TIMEOUT
 		// This is safe because DISCO has confirmed the path works
 		peer->last_initiation_tx = 0;
+		wg_core_unlock(locked);
 		// Now start handshake immediately
 		wireguard_start_handshake(netif, peer);
 		result = ERR_OK;

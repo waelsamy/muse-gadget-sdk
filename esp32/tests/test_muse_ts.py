@@ -19,6 +19,7 @@ MicroLink, out of every other build."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -34,6 +35,8 @@ TS = ROOT / "components" / "muse_ts"
 MUSE = ROOT / "components" / "muse"
 HOME = ROOT / "components" / "muse_home"
 VENDOR = ROOT / "third_party" / "microlink"
+ML = VENDOR / "components" / "microlink"
+WG = ML / "components" / "wireguard_lwip" / "src"
 FRAGMENT = ROOT / "devices" / "sdkconfig.muse-tailscale"
 PINNED = "4856f01da173e5ee6011e0f84ff9d51afa807412"
 # The vendored files Meta changed (third_party/microlink/README.md lists each).
@@ -64,6 +67,19 @@ def kconfig_block(source: str, symbol: str) -> str:
     return source[start:start + 1 + following.start()] if following else source[start:]
 
 
+def function_body(source: str, signature: str) -> str:
+    """From signature to the first closing brace at the start of a line."""
+    start = source.index(signature)
+    return source[start:source.index("\n}\n", start) + 3]
+
+
+def compiler() -> list[str]:
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    if not cc or shutil.which(cc[0]) is None:
+        raise unittest.SkipTest("C compiler not available")
+    return cc
+
+
 def without_comments(source: str) -> str:
     source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
     return re.sub(r"//[^\n]*", "", source)
@@ -80,9 +96,7 @@ class SetupCommands(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        if not cc or shutil.which(cc[0]) is None:
-            raise unittest.SkipTest("C compiler not available")
+        cc = compiler()
         cls.tmp = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.tmp.name) / "muse_ts_harness"
         subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
@@ -117,6 +131,9 @@ class SetupCommands(unittest.TestCase):
 
     def test_a_joined_panel_needs_no_key_and_a_new_key_is_sent(self):
         self.run_case(6)
+
+    def test_lwip_never_forwards_into_the_tailnet(self):
+        self.run_case(7)
 
     def test_nvs_keys_fit_and_live_in_ts(self):
         header = (TS / "ts_config.h").read_text()
@@ -229,6 +246,33 @@ class BuildRules(unittest.TestCase):
         self.assertRegex(port, r"void ha_port_start\(void\)\n\{\n#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?"
                                r"    muse_ts_set_ha_listener\(on_tailnet, NULL\);\n    muse_ts_start\(\);\n#endif\n")
 
+    def test_lwip_gets_the_forwarding_hook_with_the_switch_alone(self):
+        cmake = (TS / "CMakeLists.txt").read_text()
+        block = cmake[cmake.index("if(CONFIG_MUSE_HOME_TAILSCALE AND NOT CMAKE_BUILD_EARLY_EXPANSION)"):]
+        self.assertEqual(cmake.count("ESP_IDF_LWIP_HOOK_FILENAME"), 1)
+        self.assertIn('target_compile_definitions(${lwip_lib} PRIVATE '
+                      '"-DESP_IDF_LWIP_HOOK_FILENAME=\\"muse_ts_lwip_hooks.h\\"")', block)
+        self.assertIn('target_include_directories(${lwip_lib} PRIVATE "${COMPONENT_DIR}/lwip")', block)
+        self.assertIn("message(FATAL_ERROR", block[:block.index("target_include_directories")])   # never without it
+        hook = (TS / "lwip" / "muse_ts_lwip_hooks.h").read_text()
+        self.assertIn("#define LWIP_HOOK_IP4_CANFORWARD(p, addr)", hook)
+        # Every build directory there is: lwIP's ip4.c has the hook in the Tailscale build, and only there.
+        checked = 0
+        for commands in ROOT.glob("build*/compile_commands.json"):
+            config = commands.parent / "sdkconfig"
+            if not config.is_file():
+                continue
+            entries = [e for e in json.loads(commands.read_text()) if e["file"].endswith("/core/ipv4/ip4.c")]
+            if not entries:
+                continue
+            checked += 1
+            variant = "CONFIG_MUSE_HOME_TAILSCALE=y" in config.read_text()
+            with self.subTest(build=commands.parent.name):
+                command = entries[0].get("command", " ".join(entries[0].get("arguments", [])))
+                self.assertEqual("ESP_IDF_LWIP_HOOK_FILENAME" in command, variant)
+        if not checked:
+            self.skipTest("no build directory")
+
     def test_validate_config_refuses_what_microlink_cant_run_on(self):
         source = (ROOT / "cmake" / "validate_config.cmake").read_text()
         start = source.index("if(CONFIG_MUSE_HOME_TAILSCALE)")
@@ -318,13 +362,21 @@ class VendoredMicroLink(unittest.TestCase):
                     self.assertIn(f"`{path}`", readme)
 
     def test_patches_are_the_ones_described(self):
-        wg = (VENDOR / "components/microlink/components/wireguard_lwip/src/wireguardif.c").read_text()
+        wg = (WG / "wireguardif.c").read_text()
         # printf only inside WG_DEBUG, which is compiled out (WG_DEBUG_LOGGING 0).
         self.assertIn("#define WG_DEBUG_LOGGING 0\n", wg)
         code = re.sub(r"^#define WG_DEBUG\(\.\.\.\) .*$", "", without_comments(wg), flags=re.M)
         self.assertNotRegex(code, r"\bprintf\(")
-        self.assertIn("if (ip_current_input_netif() != NULL && ip_current_input_netif() != netif) {", wg)
+        # Forwarding is lwIP's hook's to refuse (components/muse_ts/lwip): the output function is upstream's.
+        # ip_current_input_netif() is NULL while lwIP forwards, so a check on it there never fired.
+        self.assertNotIn("ip_current_input_netif", wg)
+        self.assertNotIn("Muse", function_body(wg, "static err_t wireguardif_output(struct netif *netif,"))
         self.assertIn("!ip4_addr_eq(ip_2_ip4(&dest), netif_ip4_addr(device->netif))", wg)
+        # The endpoint wireguardif_output() reads changes under the core lock; the handshake runs outside it.
+        derp = function_body(wg, "err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {")
+        self.assertLess(derp.index("bool locked = wg_core_lock();"), derp.index("ip_addr_set_any(false, &peer->ip);"))
+        self.assertLess(derp.index("peer->last_initiation_tx = 0;"), derp.index("wg_core_unlock(locked);"))
+        self.assertLess(derp.index("wg_core_unlock(locked);"), derp.index("wireguard_start_handshake(netif, peer);"))
         periodic = wg[wg.index("void wireguardif_periodic(struct netif *netif) {"):]
         periodic = periodic[:periodic.index("\n}\n")]
         lock, unlock, start = (periodic.index(s) for s in ("bool locked = wg_core_lock();", "wg_core_unlock(locked);",
@@ -342,8 +394,16 @@ class VendoredMicroLink(unittest.TestCase):
                          r"netif_remove\(netif\);\s*ml->wg_netif = NULL;\s*ml_lwip_unlock\(_wl\);\s*\}\s*free\(netif\);")
         self.assertEqual(exit_block.count("ml->wg_netif = NULL;"), 1)
         self.assertLess(exit_block.index("netif_remove(netif);"), exit_block.index("mem_free(device);"))
-        self.assertLess(exit_block.index("memset(device, 0, sizeof(struct wireguard_device));"),
+        self.assertLess(exit_block.index("mbedtls_platform_zeroize(device, sizeof(struct wireguard_device));"),
                         exit_block.index("mem_free(device);"))
+        # Every endpoint and address write is under the core lock; the relay-down line is rate-limited.
+        self.assertEqual(len(re.findall(r"wireguardif_update_endpoint\(", wg_mgr)), 3)
+        self.assertEqual(len(re.findall(r"ml_lwip_lock\(\);   /\* Muse: the peer is lwIP's too \*/\s*"
+                                        r"wireguardif_update_endpoint\(", wg_mgr)), 3)
+        vpn_ip = function_body(wg_mgr, "static void wg_update_vpn_ip(microlink_t *ml) {")
+        self.assertLess(vpn_ip.index("ml_lwip_lock();"), vpn_ip.index("IP4_ADDR(&netif->ip_addr.u_addr.ip4"))
+        derp_cb = function_body(wg_mgr, "static err_t wg_derp_output_cb(")
+        self.assertIn("now_ms - s_dropped_logged_ms >= 10000", derp_cb)
         core = (VENDOR / "components/microlink/src/microlink.c").read_text()
         self.assertEqual(len(re.findall(r"xQueueCreateWithCaps\(", core)), 6)
         self.assertNotRegex(core, r"xQueueCreate\(|vQueueDelete\(")

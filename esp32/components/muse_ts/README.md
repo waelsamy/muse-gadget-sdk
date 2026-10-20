@@ -35,6 +35,7 @@ or changes.
 | `muse_ts.c` | the `muse_ts` task: starts, watches and stops the MicroLink session; NVS; status; Home Assistant's URL |
 | `ts_config.c`, `ts_config.h` | the settings, their checks, the `ts.*` commands and the status text: plain C, run on the host by `tests/test_muse_ts.py` |
 | `muse_time.c` | SNTP and the time zone |
+| `lwip/muse_ts_lwip_hooks.h` | lwIP's forwarding hook, built into lwIP in this build alone: nothing is forwarded into the tailnet |
 | `include/muse_ts.h` | what the rest of the firmware calls |
 | `idf_component.yml` | adds MicroLink (`microlink`, `wireguard_lwip`) by path, for this build alone |
 | `Kconfig` | the switch, build-local seeds, the time server and zone |
@@ -191,6 +192,18 @@ build has.
   table: set from `ts.ha` (or what its name resolves to) as it changes,
   without a restart.
 
+- **Forwarding.** The firmware forwards between its interfaces
+  (`CONFIG_LWIP_IP_FORWARD`, with NAPT on Muse's own tunnel), so lwIP would
+  forward a packet that came in on that tunnel or on Wi-Fi for 100.64.0.0/10
+  into the tailnet, NATed to the panel's address: the Muse VM could reach
+  every machine the panel can. `lwip/muse_ts_lwip_hooks.h` is lwIP's
+  `LWIP_HOOK_IP4_CANFORWARD` in this build (`CMakeLists.txt` adds it to lwIP
+  with `ESP_IDF_LWIP_HOOK_FILENAME`), so lwIP never forwards to
+  100.64.0.0/10. The panel's own traffic isn't forwarded, so it's untouched,
+  and Muse's tunnel still reaches the LAN. The other way, MicroLink's netif
+  takes only packets addressed to the panel, so nothing from the tailnet goes
+  on to the LAN or the tunnel.
+
 ## Home Assistant
 
 `muse_ts_ha_url()` hands out `http://<HA's tailnet address>:<port>` while the
@@ -295,7 +308,7 @@ legal review first. It doesn't check the control server's or the relays'
 TLS certificates (the Noise handshake authenticates the control server,
 against a key compiled in), enforces no ACLs and has no Tailnet Lock, so use
 ACLs on the other nodes and tag the panel. The auth key and the node keys
-are in plain NVS. Two of our changes to MicroLink close paths that lwIP's IP
-forwarding (`CONFIG_LWIP_IP_FORWARD`, for Muse's own tunnel) would otherwise
-open: the tunnel takes only packets addressed to the panel, and lwIP can't
-forward anything into it.
+are in plain NVS. Two changes close paths that lwIP's IP forwarding
+(`CONFIG_LWIP_IP_FORWARD`, for Muse's own tunnel) would otherwise open: lwIP
+never forwards into the tailnet (`lwip/muse_ts_lwip_hooks.h`), and the tunnel
+takes only packets addressed to the panel.
