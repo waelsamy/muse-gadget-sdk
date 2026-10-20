@@ -226,9 +226,10 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - Never flash, power or test it with anything wired to the relays. Bench work
   is on 12 to 24 V DC or USB-C with the relay terminals empty (Waveshare says
   6 to 30 V, but the input TVS is rated 26 V). Mains wiring is for a
-  qualified electrician, once the relays' contact rating is confirmed: the
-  base board schematic ("86 Panel Bottom Board" on the Waveshare wiki) shows
-  HLS8L-family relays, but not which variant.
+  qualified electrician, within the relays' rating: the base board schematic
+  (`schematic/86_Panel_Bottom_Board.pdf` in Waveshare's 4B repo) names them
+  HLS8L-DC5V-S-C, and Waveshare's store page rates each one's normally open
+  contact at 10 A, 250 V AC or 30 V DC.
 - Before anyone works on anything wired to the relays, its circuit breaker
   must be off: an open relay doesn't isolate the wiring (it may switch only
   one pole, and the panel's supply and the load circuit stay live). Never
@@ -242,8 +243,8 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - Every relay starts open. `board_waveshare_p4_4b.c` powers LDO VO4 and sets
   each relay pin's level before making it an output, in a constructor that
   runs before `app_main`. Keep that order, and don't add pulls. Before it
-  runs (ROM, bootloader), only the base board's own bias holds the relays,
-  unverified on hardware.
+  runs (ROM, bootloader), the base board's 10k pull-downs hold the relays
+  open (its schematic; not measured on hardware).
 - Only a person closes a relay, and on purpose: a second tap on its switch on
   the Relays page in settings, or "Restore after power loss", which is off
   by default, counts down 10 s on a banner over every screen (Cancel stops
@@ -264,8 +265,9 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - No deep sleep on this board, which would let go of the relays: it has no
   `power_off`, so Settings has no Power off. A restart or an update opens
   both relays.
-- The relays' active level is unconfirmed
-  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1 by default). The user checks it
+- A high level closes a relay (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1):
+  Waveshare's own driver says so (`bsp_extra`'s `bsp_board_peripherals.h` in
+  its 4B repo), and the base board schematic agrees. The user still checks it
   with no load connected. If a relay's LED or click comes on at power-up,
   the level is wrong: remove power at once rather than using the screen.
 

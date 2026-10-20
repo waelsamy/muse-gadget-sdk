@@ -128,7 +128,7 @@ class P4KconfigTest(unittest.TestCase):
         self.assertIn("depends on MUSE_BOARD_WAVESHARE_P4_86", level)
         self.assertIn("range 0 1", level)
         self.assertIn("default 1", level)
-        self.assertIn("Unconfirmed", level)
+        self.assertIn("bsp_board_peripherals.h", level)   # Waveshare's driver: active high
         self.assertIn("default n", kconfig_block(self.kconfig, "MUSE_RELAYS_INTERLOCK"))
 
     def test_console_is_the_ch343p_uart(self) -> None:

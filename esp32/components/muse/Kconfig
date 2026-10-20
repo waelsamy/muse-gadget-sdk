@@ -224,13 +224,16 @@ menu "Muse"
         default 1
         help
             The level on GPIO32 and GPIO46 that energises relay 1 and relay
-            2. Unconfirmed: Waveshare doesn't say, and the base board's
-            schematic hasn't been checked for the driver. 1 is a guess to
-            check with no load connected (the relay's LED and click). Both
-            relays are driven to the other level before their pins become
-            outputs, so they start open. If a relay's LED or click comes on
-            at power-up, the level is wrong and every control is inverted:
-            remove power at once, don't use the screen to turn it off.
+            2: high. Waveshare's driver for the panel says so
+            (bsp_board_peripherals.h in its bsp_extra component: "active-high
+            relay outputs"), and the base board's schematic agrees: each pin
+            drives an NPN transistor through 4.7k, with a 10k pull-down.
+            Both relays are driven to the other level before their pins
+            become outputs, so they start open. Still check it with no load
+            connected (the relay's LED and click): if a relay's LED or click
+            comes on at power-up, the level is wrong and every control is
+            inverted: remove power at once, don't use the screen to turn it
+            off.
 
     config MUSE_RELAYS_INTERLOCK
         bool "Never close two relays at once"

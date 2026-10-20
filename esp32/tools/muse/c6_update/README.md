@@ -75,11 +75,11 @@ the panel.
 
 On the 86 panel, the relay terminals must be empty, or the circuit breaker of
 whatever is wired to them off. The updater never drives the relay pins: from
-the moment it's flashed until Muse is back, only the base board's own bias
-holds the relays, and that hasn't been checked on hardware. With anything
-wired to them, also turn Settings > Relays > Restore after power loss off
-first: the resets count as power-ons, so Muse would close the relays again
-once it's back.
+the moment it's flashed until Muse is back, only the base board's 10k
+pull-downs hold the relays open (its schematic; not measured on hardware).
+With anything wired to them, also turn Settings > Relays > Restore after
+power loss off first: the resets count as power-ons, so Muse would close the
+relays again once it's back.
 
 1. Build the updater, from this directory:
 

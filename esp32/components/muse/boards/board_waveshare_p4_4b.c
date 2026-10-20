@@ -41,10 +41,17 @@
  * PHY over RMII (GPIO28-31, 34, 35, 49-52). Muse drives only the relays; the
  * RS485 and Ethernet pins are left alone. BOOT (GPIO35, also the PHY's TXD1)
  * still talks while Ethernet is off, but it's inside the wall box, so the
- * screen's microphone talks too. The wiki doesn't give the relays' active
- * level (CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL). GPIO47/48, and it seems
- * GPIO46, are powered from LDO VO4, which the BSP turns on only when it
- * starts the display, so the relays take it first.
+ * screen's microphone talks too. A high level closes a relay
+ * (CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL): Waveshare's driver for the base
+ * board says so (bsp_extra's bsp_board_peripherals.h, in
+ * waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B), and its schematic
+ * (86_Panel_Bottom_Board.pdf) has each pin drive an SS8050 through 4.7k,
+ * with a 10k pull-down, then a PC817 optocoupler and a second SS8050 that
+ * switches the coil of an HLS8L-DC5V-S-C relay. GPIO39-48 are on the P4's
+ * VDD_IO_5 (Espressif's ESP32-P4 datasheet, pin table), which the 4B's
+ * schematic feeds from LDO VO4. The BSP turns VO4 on only when it starts the
+ * display or mounts the SD card (bsp_sdcard_mount(), which Muse doesn't
+ * call), so the relays take it first, for GPIO46.
  */
 #include "bsp/display.h"
 #include "bsp/esp-bsp.h"
@@ -77,7 +84,7 @@ static muse_gpio_button_t s_boot;
 #define RELAY_ON CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL
 #define RELAY_MIN_US (500 * 1000)   /* from a relay's last change to it closing again */
 #define RELAY_DEAD_US (200 * 1000)  /* interlock: from one relay opening to another closing */
-#define RELAY_LDO_CHAN 4            /* VO4, which seems to power GPIO46 */
+#define RELAY_LDO_CHAN 4            /* VO4: VDD_IO_5, which powers GPIO46 */
 #define RELAYS 2
 
 static const gpio_num_t RELAY_GPIO[RELAYS] = { GPIO_NUM_32, GPIO_NUM_46 };
@@ -89,8 +96,8 @@ static esp_ldo_channel_handle_t s_relay_ldo;
 /* Open before anything else: VO4 is on, so the pad can drive, and the level is
  * set while the pin is still an input, so it never drives a relay closed on
  * its way to being an output. Sleep keeps the level. No pulls; before this
- * runs, only the base board's own bias holds them. The BSP later shares VO4
- * at the same fixed 3.3 V. */
+ * runs, the base board's 10k pull-downs hold them open. The BSP later shares
+ * VO4 at the same fixed 3.3 V. */
 static esp_err_t relays_init(void)
 {
     const esp_ldo_channel_config_t ldo = { .chan_id = RELAY_LDO_CHAN, .voltage_mv = 3300 };

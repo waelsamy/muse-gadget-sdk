@@ -101,8 +101,7 @@ pairing, touch, recording and playback, sleep and wake, and reconnect. See
 
 *Waveshare P4 entries describe the port as built. This build ran on one 86
 panel (with its ESP32-C6 on ESP-Hosted 2.13.0), where it drove both relay pins
-to their open level at boot (the relays' active level is still unconfirmed),
-drove the display, started the touch controller, passed the audio self-test,
+to their open level at boot, drove the display, started the touch controller, passed the audio self-test,
 joined Wi-Fi, paired over BLE and connected to Muse.
 Images from Muse (TJpgDec on the P4) and over-the-air updates haven't run on
 a panel, and the 4B port hasn't been tried on a 4B. See
@@ -603,8 +602,8 @@ Ethernet and a DC input. Both run the full UI with a 512 px Muse, from one
 driver
 ([`board_waveshare_p4_4b.c`](../components/muse/boards/board_waveshare_p4_4b.c)).
 Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
-alone. This port has run on one 86 panel: relay pins driven open at boot
-(active level still unconfirmed), the display, touch controller start-up,
+alone. This port has run on one 86 panel: relay pins driven open at boot,
+the display, touch controller start-up,
 audio self-test, Wi-Fi, BLE pairing and the Muse connection. A voice turn from
 the screen mic, switching the relays on hardware and the steps below that need
 a finger on the panel haven't been checked yet, so read those as what to
@@ -654,11 +653,13 @@ expect. The 4B port hasn't been tried on a 4B.
 - Check the relays with no load first: each one's LED, its click and a
   multimeter across its contacts. If a relay's LED or click comes on at
   power-up, remove power at once; don't use the screen to turn it off.
-- Mains wiring only after you've confirmed the relays' contact rating, and
-  only installed by a **qualified electrician**, with the power off. The
-  base board's schematic ("86 Panel Bottom Board" on the Waveshare wiki)
-  shows HLS8L-family relays but not the variant, so the rating is
-  unconfirmed.
+- Mains wiring only within the relays' rating, and only installed by a
+  **qualified electrician**, with the power off. The base board's schematic
+  ("86 Panel Bottom Board" on the Waveshare wiki) names the relays
+  HLS8L-DC5V-S-C, and Waveshare's
+  [store page](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4b.htm?sku=31570)
+  rates each one's normally open contact at up to 10 A, at 250 V AC or
+  30 V DC.
 - Before working on anything wired to the relays, switch off its circuit
   breaker. An open relay doesn't isolate the wiring: its contact isn't an
   isolator, it may switch only one pole, and the panel's own supply and the
@@ -669,13 +670,17 @@ How Muse treats the relays:
 
 - Both start open (off). The firmware sets each relay pin to its off level
   before making it an output, early in the app's start-up, after the ROM
-  and the bootloader. Until then only the base board's own circuit holds the
-  relays, which hasn't been checked on hardware.
-- Relay 1 is GPIO32 and relay 2 is GPIO46. Waveshare doesn't say which level
-  closes a relay. The firmware assumes high
-  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, under **Muse** in `menuconfig`).
-  Check it with no load: if a relay's LED lights at boot, remove power, then
-  set the option to 0 and rebuild. With the wrong level every control is
+  and the bootloader. Until then the base board's 10k pull-downs hold the
+  relays open (per its schematic; not measured on hardware).
+- Relay 1 is GPIO32 and relay 2 is GPIO46, and a high level closes them.
+  Waveshare's driver for the base board says so (`bsp_board_peripherals.h`
+  in [its 4B repo](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B)),
+  and so does the schematic: each pin drives a transistor that lights the
+  relay's LED and, through an optocoupler, switches its coil. The firmware
+  closes them with a high level (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`,
+  under **Muse** in `menuconfig`). Still check it with no load: if a relay's
+  LED lights at boot, remove power at once. A board that closes them on low
+  would need the option set to 0; with the wrong level every control is
   inverted.
 - Switch them in Settings > Relays. A tap opens a relay; closing one takes a
   second tap on its switch within 4 s. A relay closes at most once every

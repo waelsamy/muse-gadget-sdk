@@ -21,9 +21,11 @@
 # devices/sdkconfig.muse-waveshare-p4-4b (tests/test_p4_panels.py).
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y
-# Unconfirmed: check with no load connected before wiring anything to the
-# relays. If a relay's LED or click comes on at power-up, remove power at once;
-# don't use the screen to turn it off.
+# A high level closes a relay, per Waveshare's bsp_extra driver
+# (bsp_board_peripherals.h) and the base board's schematic. Still check with
+# no load connected before wiring anything to the relays. If a relay's LED or
+# click comes on at power-up, remove power at once; don't use the screen to
+# turn it off.
 CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL=1
 # A task watchdog on the LVGL task only (board_waveshare_p4_4b.c feeds it):
 # a UI hung for 10 s panics and restarts, which opens the relays and skips a
