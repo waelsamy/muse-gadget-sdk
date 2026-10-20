@@ -790,7 +790,8 @@ class MuseHome(unittest.TestCase):
 
 class HomeBuildRules(unittest.TestCase):
     """How the pages are built: the LVGL they share with Muse and the simulator,
-    the copy of the simulator's sources, and the board driver's ThorVG stacks."""
+    the copy of the simulator's sources, the board driver's ThorVG stacks and
+    muse_ui.c's home_build()."""
 
     def test_one_lvgl_9_6_everywhere(self):
         for manifest in (MUSE / "idf_component.yml", HOME / "idf_component.yml"):
@@ -848,6 +849,15 @@ class HomeBuildRules(unittest.TestCase):
             self.assertIn('default ""', block[:block.index("help")])
         for overlay in (ROOT / "devices").glob("sdkconfig*"):
             self.assertNotIn("MUSE_HOME_HA", overlay.read_text(), overlay.name)
+
+    def test_home_build_starts_on_the_face_tile(self):
+        # A tileview has no active tile until a scroll ends, and the pages open
+        # by themselves only from the face tile: without it, the 86 panel stayed
+        # on the face after boot instead of starting on the Home page.
+        ui = (MUSE / "muse_ui.c").read_text()
+        build = re.search(r"^static void home_build\(void\)\n\{\n(.*?)^\}$", ui, re.M | re.S)
+        self.assertIsNotNone(build)
+        self.assertIn("lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);", build.group(1))
 
 
 if __name__ == "__main__":

@@ -1859,6 +1859,9 @@ static void home_build(void)
     /* Gestures on Muse and its icons end at the face tile, which takes a swipe right. */
     lv_obj_set_gesture_bubble(s_face, false);
     lv_obj_add_event_cb(s_face, on_face_swipe, LV_EVENT_GESTURE_RIGHT, NULL);
+    /* A tileview has no active tile until a scroll ends, and the pages open
+     * by themselves (on_home_ready(), home_tick()) only from the face's. */
+    lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
 }
 
 /* Each frame, awake. Returns true while the pages are showing. */
