@@ -241,10 +241,10 @@ menu "Muse"
         default n
         help
             Refuse to close one relay while another is closed, or within
-            200 ms of it opening, from the Relays page or a restore after
-            power loss, for loads that mustn't run together (the two
-            directions of a blind motor, for example). The board driver
-            checks it as it switches. Open the closed one first.
+            200 ms of it opening, from the Relays page, a Home card or a
+            restore after power loss, for loads that mustn't run together
+            (the two directions of a blind motor, for example). The board
+            driver checks it as it switches. Open the closed one first.
 
     config MUSE_CJK_FONT
         bool "Show Chinese and Japanese in captions"

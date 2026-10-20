@@ -746,7 +746,8 @@ class RelaysPage(unittest.TestCase):
         self.assertIn("switch off its circuit breaker: an open relay doesn't isolate the wiring", note)
         self.assertIn("Turn restore off before flashing or pressing RESET.", note)
         self.assertIn("qualified electrician", note)
-        self.assertNotIn("Home", note)
+        # The other way a person closes one: a hold on its Home card (muse_home_relays.c).
+        self.assertIn("Closing a relay takes a second tap here, or a hold on its Home card.", note)
 
 
 class RelayRules(unittest.TestCase):

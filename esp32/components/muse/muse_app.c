@@ -27,6 +27,9 @@
 #include "muse_chat.h"
 #include "muse_input.h"
 #if CONFIG_MUSE_RELAYS
+#if CONFIG_MUSE_HOME_PANEL
+#include "muse_home_relays.h"
+#endif
 #include "muse_relays.h"
 #endif
 #include "muse_settings.h"
@@ -85,6 +88,9 @@ void muse_app_run(const muse_board_t *board)
 #if CONFIG_MUSE_RELAYS
     muse_board->display_lock(-1);
     muse_relays_init();   /* a restore after power loss counts down on screen */
+#if CONFIG_MUSE_HOME_PANEL
+    muse_home_relays_init();
+#endif
     muse_board->display_unlock();
 #endif
     ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
