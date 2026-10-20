@@ -89,11 +89,13 @@ from that vendor's code.
 | UI | LVGL avatar, voice and settings | an overlay on top of `sdkconfig.muse` and a `muse_board_t` | `sdkconfig.muse-*` |
 
 A board with a screen, mic and speaker should run the full UI. The UI needs 8 MB
-of flash or more: 16 MB boards use `partitions_muse.csv`, 8 MB boards
-`partitions_muse_8mb.csv`, and the 32 MB Waveshare P4 panels
-`partitions_muse_p4.csv`. Without PSRAM it loses the tunnel and images, and voice
-notes go over Link's session with text-only replies. Link builds need 8 MB or
-more, since `partitions.csv` ends past 4 MB and its offsets must not move.
+of flash or more: 16 MB and 32 MB boards use `partitions_muse.csv`, and 8 MB
+boards `partitions_muse_8mb.csv`. Keep app slots below 16 MB: from quad flash,
+ESP-IDF runs code above that only with an experimental option
+(`CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`). Without PSRAM it loses the
+tunnel and images, and voice notes go over Link's session with text-only
+replies. Link builds need 8 MB or more, since `partitions.csv` ends past 4 MB
+and its offsets must not move.
 
 ## 3. Name it
 

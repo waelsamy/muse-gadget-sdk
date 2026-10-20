@@ -187,9 +187,7 @@ which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
 more, except the StickS3, StickC Plus2, Cardputer ADV and AI Passport, which have 8 MB and use
-`partitions_muse_8mb.csv`, and the two Waveshare P4 panels, which use
-`partitions_muse_p4.csv` (12 MB app slots, NVS where `partitions_muse.csv` has
-it).
+`partitions_muse_8mb.csv`.
 
 ### The Waveshare P4 panels
 
@@ -203,11 +201,14 @@ panel yet (an earlier one did). `devices/README.md` has the details.
   opening the port where you can (the user, or a log already captured), and
   flash with `tools/muse/board.sh flash p4-4b|p4-86`, or esptool with the
   build's `@flash_args`; both write the app without erasing.
-- They share `partitions_muse_p4.csv`, so firmware for them can come and go
-  without touching NVS. Only a panel coming from factory firmware or another
-  partition table needs `idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT
-  erase-flash` before its first flash, which also wipes pairing and Wi-Fi.
-  Never erase a panel that already runs Muse.
+- They use `partitions_muse.csv`, like the other boards with the full UI, so
+  firmware for them can come and go without touching NVS. Only a panel coming
+  from Waveshare's firmware, or anything else with its own partition table,
+  needs `idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT erase-flash`
+  before its first flash, which also wipes pairing and Wi-Fi. Never erase a
+  panel that already runs Muse. A bigger table would have to end its app
+  slots below 16 MB: from quad flash, a P4 runs code above that only with
+  the experimental `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`.
 - Wi-Fi and Bluetooth come from their ESP32-C6 over ESP-Hosted. The host
   (`espressif/esp_hosted`, `~2.13.0` in `components/muse`, `main` and
   `tools/muse/c6_update`) has to match the C6's major.minor: a 3.x host gets
@@ -649,8 +650,7 @@ the design, the Wi-Fi protocol and the numbers.
 - Don't move offsets in `partitions.csv`. `prod_data` and `prod_bak` are fixed
   manufacturing locations, and the table offset of `0x10000` leaves room for a
   larger Secure Boot bootloader. Check the `check_sizes` line in the build
-  output: app slots are 2 MB (4 MB on Muse, 12 MB on the Waveshare P4
-  panels).
+  output: app slots are 2 MB (4 MB on Muse).
 
 ## Adding a command
 

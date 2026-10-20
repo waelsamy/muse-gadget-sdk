@@ -38,7 +38,7 @@ P4_IDS = [ids[1] for ids in PANELS.values()]
 # panel's relay level and watchdog. Everything else comes from the shared
 # overlays loaded before it.
 BOARD_OVERLAY_KEY = re.compile(
-    r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*|PARTITION_TABLE_CUSTOM_FILENAME"
+    r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*"
     r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT"
     r"|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+)")
 # Lines that had no effect in the build the 86 panel was verified with.
@@ -146,7 +146,6 @@ class P4OverlayTest(unittest.TestCase):
                 values = overlay(profile)
                 self.assertEqual(values["CONFIG_IDF_TARGET"], '"esp32p4"')
                 self.assertEqual(values[f"CONFIG_{symbol}"], "y")
-                self.assertEqual(values["CONFIG_PARTITION_TABLE_CUSTOM_FILENAME"], '"partitions_muse_p4.csv"')
                 self.assertEqual(values["CONFIG_ESPTOOLPY_FLASHSIZE"], '"32MB"')
                 self.assertEqual(values["CONFIG_ESP32P4_SELECTS_REV_LESS_V3"], "y")
                 self.assertEqual(values["CONFIG_SPIRAM_SPEED_200M"], "y")
@@ -201,6 +200,13 @@ class P4OverlayTest(unittest.TestCase):
 
 
 class P4PartitionTest(unittest.TestCase):
+    """The panels keep Muse's standard table. A P4 runs code from quad flash
+    only below 16 MB: ESP-IDF v6.0.1 maps nothing past it without the
+    experimental CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH, so an app slot
+    reaching past it couldn't hold a full image."""
+
+    STANDARD = "partitions_muse.csv"
+
     @staticmethod
     def rows(name: str) -> list[list[str]]:
         rows = []
@@ -211,20 +217,33 @@ class P4PartitionTest(unittest.TestCase):
 
     @staticmethod
     def size(text: str) -> int:
-        return int(text[:-1]) << 20 if text.endswith("M") else int(text, 0)
+        units = {"K": 1 << 10, "M": 1 << 20}
+        return int(text[:-1]) * units[text[-1]] if text[-1:] in units else int(text, 0)
 
-    def test_nvs_stays_where_partitions_muse_has_it(self) -> None:
-        p4 = self.rows("partitions_muse_p4.csv")
-        self.assertEqual(p4[:3], self.rows("partitions_muse.csv")[:3])
-        self.assertEqual([r[0] for r in p4[:3]], ["nvs", "otadata", "phy_init"])
+    @staticmethod
+    def table(profile: str) -> str | None:
+        """The table a panel builds with: the last one its defaults name, in
+        tools/muse/board.sh's order."""
+        named = None
+        for path in (ROOT / "sdkconfig.defaults", ROOT / "devices" / "sdkconfig.muse",
+                     ROOT / "devices" / f"sdkconfig.muse-{profile}"):
+            found = re.findall(r'^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="(.*)"$', path.read_text(), re.M)
+            named = found[-1] if found else named
+        return named
 
-    def test_twelve_megabyte_app_slots_inside_32_mb(self) -> None:
-        p4 = {r[0]: r for r in self.rows("partitions_muse_p4.csv")}
-        for slot in ("ota_0", "ota_1"):
-            self.assertEqual(self.size(p4[slot][4]), 12 << 20, slot)
-        end = max(self.size(r[3]) + self.size(r[4]) for r in p4.values())
-        self.assertLessEqual(end, 32 << 20)
+    def test_the_panels_use_muses_standard_table(self) -> None:
+        for profile, *_ in PANELS.values():
+            with self.subTest(profile=profile):
+                self.assertNotIn("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME", overlay(profile))
+                self.assertEqual(self.table(profile), self.STANDARD)
         self.assertIn("CONFIG_PARTITION_TABLE_OFFSET=0x10000", (ROOT / "sdkconfig.defaults").read_text())
+
+    def test_every_partition_ends_inside_the_first_16_mb(self) -> None:
+        rows = self.rows(self.STANDARD)
+        self.assertEqual([r[0] for r in rows if r[1] == "app"], ["ota_0", "ota_1"])
+        for name, _, _, offset, size in rows:
+            with self.subTest(partition=name):
+                self.assertLessEqual(self.size(offset) + self.size(size), 16 << 20)
 
 
 class P4ComponentPinTest(unittest.TestCase):
@@ -238,7 +257,7 @@ class P4ComponentPinTest(unittest.TestCase):
                          manifest(MUSE / "idf_component.yml")["espressif/esp_wifi_remote"]["version"])
         table = re.search(r'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="(.*)"',
                           (self.UPDATER / "sdkconfig.defaults").read_text()).group(1)
-        self.assertEqual((self.UPDATER / table).resolve(), (ROOT / "partitions_muse_p4.csv").resolve())
+        self.assertEqual((self.UPDATER / table).resolve(), (ROOT / P4PartitionTest.STANDARD).resolve())
 
     def test_esp_hosted_matches_the_c6s_2_13(self) -> None:
         for path in self.MANIFESTS:

@@ -626,12 +626,11 @@ expect. The 4B port hasn't been tried on a 4B.
   Opening it resets the panel. The two panels look alike on USB, so
   `tools/muse/board.sh flash p4-4b|p4-86` warns; the `muse: board:` line a
   reset logs says which one it is.
-- **Flash.** Both use [`partitions_muse_p4.csv`](../partitions_muse_p4.csv):
-  12 MB app slots, with NVS where the other boards with the full UI have it,
-  so moving between firmware for these panels keeps pairing and Wi-Fi. Coming
-  from Waveshare's firmware or another partition table, back up the flash and
-  erase it once before the first flash, which wipes pairing and Wi-Fi. Never
-  erase a panel that already runs Muse.
+- **Flash.** Both use [`partitions_muse.csv`](../partitions_muse.csv), like
+  the other boards with the full UI, so moving between firmware for these
+  panels keeps pairing and Wi-Fi. Coming from Waveshare's firmware, back up
+  the flash and erase it once before the first flash, which wipes pairing and
+  Wi-Fi. Never erase a panel that already runs Muse.
 
   ```sh
   python -m esptool --chip esp32p4 -p PORT -b 460800 read-flash 0 0x2000000 waveshare-p4-backup.bin
@@ -770,9 +769,7 @@ idf.py -B build-muse-aipi -DIDF_TARGET=esp32s3 \
 
 To flash, add `-p PORT flash` with the same arguments. Boards with the full UI need 16 MB
 of flash or more, except the StickS3, StickC Plus2, Cardputer ADV and AI Passport, whose overlays switch
-to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv). The two
-Waveshare P4 panels use [`partitions_muse_p4.csv`](../partitions_muse_p4.csv): 12 MB app
-slots, with NVS where the others have it (see [the P4 panels](#waveshare-esp32-p4-panels)).
+to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
 

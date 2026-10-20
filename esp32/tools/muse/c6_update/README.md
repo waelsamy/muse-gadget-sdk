@@ -37,8 +37,8 @@ This is a one-shot P4 app that updates the C6 over SDIO, with no soldering:
    restarts the P4, which takes it back to step 1.
 
 It tries twice per power-on at most, then logs `GAVE UP`. It uses Muse's
-partition table (`partitions_muse_p4.csv`) and goes into `ota_0`, where
-Muse is, so flash Muse again afterwards. NVS (pairing, Wi-Fi, settings) is
+partition table (`partitions_muse.csv`) and goes into `ota_0`, where Muse
+is, so flash Muse again afterwards. NVS (pairing, Wi-Fi, settings) is
 never touched. Every line for you is on the `C6UPD` tag.
 
 ## The C6 image

@@ -124,7 +124,7 @@ class C6UpdaterProjectTest(unittest.TestCase):
     def test_it_keeps_muses_partition_table(self) -> None:
         config = self.config()
         table = config["CONFIG_PARTITION_TABLE_CUSTOM_FILENAME"].strip('"')
-        self.assertEqual((UPDATER / table).resolve(), (ROOT / "partitions_muse_p4.csv").resolve())
+        self.assertEqual((UPDATER / table).resolve(), (ROOT / "partitions_muse.csv").resolve())
         self.assertEqual(config["CONFIG_PARTITION_TABLE_OFFSET"], "0x10000")
 
     def test_esp_hosted_is_muses(self) -> None:
