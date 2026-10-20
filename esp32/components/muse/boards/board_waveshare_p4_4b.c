@@ -96,9 +96,14 @@ static esp_ldo_channel_handle_t s_relay_ldo;
 
 /* Open before anything else: VO4 is on, so the pad can drive, and the level is
  * set while the pin is still an input, so it never drives a relay closed on
- * its way to being an output. Sleep keeps the level. No pulls; before this
- * runs, the base board's 10k pull-downs hold them open. The BSP later shares
- * VO4 at the same fixed 3.3 V. */
+ * its way to being an output. No pulls; before this runs, the base board's
+ * 10k pull-downs hold them open. The BSP later shares VO4 at the same fixed
+ * 3.3 V. Light sleep wouldn't keep the level: IDF's sleep start-up
+ * (CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND) runs after this constructor and
+ * sets every pin, these too, to float in light sleep, undoing
+ * gpio_sleep_sel_dis(). The pull-downs would open the relays while it
+ * slept, and waking would close them again. Nothing light-sleeps on this
+ * board (esp32/AGENTS.md, "The 86 panel's relays"). */
 static esp_err_t relays_init(void)
 {
     const esp_ldo_channel_config_t ldo = { .chan_id = RELAY_LDO_CHAN, .voltage_mv = 3300 };

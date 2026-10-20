@@ -270,6 +270,12 @@ The Waveshare ESP32-P4-86-Panel-ETH-2RO has two relays that can switch mains.
 - No deep sleep on this board, which would let go of the relays: it has no
   `power_off`, so Settings has no Power off. A restart or an update opens
   both relays.
+- No light sleep either, unless the relay pins are held through it first.
+  IDF's sleep start-up (`CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND`) sets every
+  pin to float in light sleep, after the driver's constructor has run, so
+  the base board's pull-downs would open the relays while the chip slept,
+  and waking would close them again. The board has no `display_pause` and
+  its overlay no PM block; keep it that way.
 - A high level closes a relay (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`, 1):
   Waveshare's own driver says so (`bsp_extra`'s `bsp_board_peripherals.h` in
   its 4B repo), and the base board schematic agrees. The user still checks it
