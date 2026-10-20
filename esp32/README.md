@@ -364,6 +364,9 @@ their upstream licenses:
 - [`components/muse/tjpgd/`](components/muse/tjpgd), ChaN's TJpgDec JPEG
   decoder for the ESP32-P4 (whose ROM has none), is under ChaN's own license.
   See [`components/muse/tjpgd/LICENSE.txt`](components/muse/tjpgd/LICENSE.txt).
+- [`third_party/esp_lvgl_adapter/`](third_party/esp_lvgl_adapter), Espressif's
+  LVGL adapter, is Apache-2.0 under Espressif's copyright, as its file headers
+  say. See [`third_party/esp_lvgl_adapter/LICENSE`](third_party/esp_lvgl_adapter/LICENSE).
 
 ESP-IDF components fetched at build time (into `managed_components/`) are
 under their own licenses.

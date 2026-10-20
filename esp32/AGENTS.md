@@ -540,12 +540,14 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `components/muse/boards/ostb_echoear_display_init.h` (MIT, 78/xiaozhi-esp32),
 `main/epd_ssd1677.c` (MIT, Seeed-reTerminal-E10xx-Firmware),
 `components/tinyh264/src` (Apache-2.0, the Android Open Source Project),
-`components/libvpx_vp8/src` (BSD-3-Clause and `PATENTS`, the WebM Project)
-and the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license).
+`components/libvpx_vp8/src` (BSD-3-Clause and `PATENTS`, the WebM Project),
+the TJpgDec sources in `components/muse/tjpgd/` (ChaN's license) and
+Espressif's `third_party/esp_lvgl_adapter/` (Apache-2.0).
 Each third-party file is listed under License in `README.md` and the root
 `README.md`; add a new one to both.
 Don't restyle them or replace their headers with the Apache one; `components/minimp3/README.md` says how to
-update minimp3, and `components/muse/tjpgd/README.md` what differs from upstream.
+update minimp3, `components/muse/tjpgd/README.md` what differs from upstream, and
+`third_party/esp_lvgl_adapter/README.md` how to update the adapter and what was changed in it.
 
 The Apache License doesn't cover the Jollybot avatar in `avatar/`. Its files
 carry only a Meta copyright line; don't add the Apache header to them.

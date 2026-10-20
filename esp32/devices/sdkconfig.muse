@@ -54,6 +54,10 @@ CONFIG_LV_THEME_DEFAULT_DARK=y
 CONFIG_LV_USE_LOG=y
 CONFIG_LV_LOG_LEVEL_WARN=y
 CONFIG_LV_LOG_PRINTF=y
+# LVGL 9.6 turned its asserts off by default; keep the ones 9.5 had on.
+CONFIG_LV_USE_ASSERT=y
+CONFIG_LV_USE_ASSERT_NULL=y
+CONFIG_LV_USE_ASSERT_MALLOC=y
 
 # NimBLE: Link's pairing service and Muse's phone setup service share one
 # connection. Bonds persist so the phone setup passkey is asked once.

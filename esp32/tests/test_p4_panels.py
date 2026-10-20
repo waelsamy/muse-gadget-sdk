@@ -285,13 +285,18 @@ class P4ComponentPinTest(unittest.TestCase):
         self.assertEqual(deps["waveshare/esp32_p4_wifi6_touch_lcd_4b"]["version"], "~3.0.1")
         self.assertEqual(deps["espressif/esp_wifi_remote"]["version"], "~1.6.5")
 
-    def test_lvgl_and_its_adapter_come_from_the_registry(self) -> None:
+    def test_lvgl_9_6_with_the_vendored_adapter(self) -> None:
+        # LVGL 9.6 for every board; the adapter is third_party/'s copy, which
+        # the BSPs that depend on it get too. Nothing else is overridden.
         deps = manifest(MUSE / "idf_component.yml")
-        self.assertEqual(deps["lvgl/lvgl"]["version"], "9.5.0")
+        self.assertEqual(deps["lvgl/lvgl"]["version"], "9.6.0")
         adapter = deps["espressif/esp_lvgl_adapter"]
         self.assertEqual(adapter["version"], "0.6.4")
-        for dep in deps.values():
-            self.assertNotIn("override_path", dep)
+        self.assertEqual(adapter.get("override_path"), "../../third_party/esp_lvgl_adapter")
+        self.assertTrue((MUSE / adapter["override_path"] / "idf_component.yml").is_file())
+        for name, dep in deps.items():
+            if name != "espressif/esp_lvgl_adapter":
+                self.assertNotIn("override_path", dep, name)
         for ident in P4_IDS:
             self.assertIn(ident, rule_ids(adapter["rules"][0]))
 
