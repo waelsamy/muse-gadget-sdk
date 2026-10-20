@@ -68,6 +68,15 @@ if((CONFIG_ESP_TLS_INSECURE OR CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY) AND
         "CONFIG_ESP_TLS_INSECURE / CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY are only allowed in the data-path bench (CONFIG_HOMEHUB_PIPELINE_BENCH). ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
+# The P4 panels' home pages need partitions_muse_p4_home.csv's 8000 KB app
+# slots. A build folder set up before the panels had that table keeps the one
+# its sdkconfig names, such as partitions_muse.csv, whose 4 MB slots hold the
+# image only until it grows.
+if(CONFIG_MUSE_HOME_PANEL AND NOT CONFIG_PARTITION_TABLE_FILENAME STREQUAL "partitions_muse_p4_home.csv")
+    message(FATAL_ERROR
+        "The home pages (CONFIG_MUSE_HOME_PANEL) need partitions_muse_p4_home.csv, but ${SDKCONFIG} has ${CONFIG_PARTITION_TABLE_FILENAME}, likely from a build before the panels had it. Delete its CONFIG_PARTITION_TABLE_CUSTOM_FILENAME line (the SDK token can stay) and build again.")
+endif()
+
 # A token from gadgets.muse.ai is mgst_ plus 43 canonical base64url characters.
 # Manufacturer builds pair with fleet attestation instead, and internal builds
 # without a token disable CONFIG_GADGET_SDK_TOKEN_WARN.

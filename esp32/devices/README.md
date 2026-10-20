@@ -650,7 +650,10 @@ on the panel haven't been checked yet, so read those as what to expect. The
   where that table has it, so moving between firmware for these panels keeps
   pairing and Wi-Fi. Set your SDK token in
   `build-muse-waveshare-p4-<4b|86>/sdkconfig` (ignored by Git) before
-  building; [`AGENTS.md`](../AGENTS.md#build) says how. Coming from
+  building; [`AGENTS.md`](../AGENTS.md#build) says how. A build folder set up
+  before the panels had this table keeps its old one, and the build stops
+  and says so: delete the `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` line from
+  its `sdkconfig` (the token stays) and build again. Coming from
   Waveshare's firmware, back up the whole 32 MB flash and keep the backup
   outside Git, then erase the flash once before the first flash, which wipes
   pairing and Wi-Fi. Never erase a panel that already runs Muse.

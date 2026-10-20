@@ -214,8 +214,11 @@ panel, but without touch input, a voice turn or the relays switching.
   `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`. NVS, `ota_0` and
   `prod_data`/`prod_bak` are where `partitions_muse.csv` has them, so
   firmware for the panels on either table (the C6 updater too) can come and
-  go without touching NVS. Only a panel coming from Waveshare's firmware, or
-  anything else with its NVS somewhere else, needs
+  go without touching NVS. A build folder set up before this table keeps its
+  old one, and `cmake/validate_config.cmake` stops the build: delete the
+  `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` line from its `sdkconfig` (the
+  SDK token stays) and build again. Only a panel coming from Waveshare's
+  firmware, or anything else with its NVS somewhere else, needs
   `idf.py -B build-muse-waveshare-p4-<4b|86> -p PORT erase-flash` before its
   first flash, which also wipes pairing and Wi-Fi; back it up first
   (`devices/README.md`). Never erase a panel that already runs Muse.
@@ -697,7 +700,8 @@ the design, the Wi-Fi protocol and the numbers.
   later edits to `sdkconfig.defaults` or the overlays. After changing those,
   delete the generated `sdkconfig` (or the whole build directory) and rebuild.
   `cmake/validate_config.cmake` stops the build if a stale config has the old
-  TCP buffer sizes or cJSON nesting limit.
+  TCP buffer sizes or cJSON nesting limit, or puts the P4 panels' home pages
+  on a table other than `partitions_muse_p4_home.csv`.
 - Edit per-build settings with `idf.py -B <dir> menuconfig` (under "ESP32
   Device SDK"). Don't commit a generated `sdkconfig`: it's gitignored for a reason.
 - Sticky's LVGL task stack must be in internal RAM: touch settings callbacks

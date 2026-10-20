@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import importlib
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -311,6 +313,32 @@ class P4PartitionTest(unittest.TestCase):
             if image.is_file():
                 with self.subTest(profile=profile):
                     self.assertLessEqual(image.stat().st_size, room)
+
+    def test_a_build_folder_with_another_table_stops_the_build(self) -> None:
+        # A build folder keeps the table its sdkconfig names, so one set up
+        # before this table would quietly put the pages in 4 MB slots.
+        source = (ROOT / "cmake" / "validate_config.cmake").read_text()
+        start = source.index("if(CONFIG_MUSE_HOME_PANEL AND")
+        guard = source[start:source.index("endif()", start) + len("endif()")]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "guard.cmake"
+            for home, table, accepted in (
+                (None, self.STANDARD, True),   # boards without the pages
+                ("", self.STANDARD, True),
+                ("y", self.HOME, True),
+                ("y", self.STANDARD, False),   # folders from before this table
+                ("y", "partitions_muse_p4.csv", False),
+                ("y", "partitions_singleapp.csv", False),
+            ):
+                with self.subTest(home=home, table=table):
+                    setting = "" if home is None else f'set(CONFIG_MUSE_HOME_PANEL "{home}")\n'
+                    script.write_text(setting + f'set(CONFIG_PARTITION_TABLE_FILENAME "{table}")\n'
+                                      'set(SDKCONFIG "build/sdkconfig")\n' + guard)
+                    ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+                    self.assertEqual(ran.returncode == 0, accepted, ran.stderr)
+                    if not accepted:
+                        self.assertIn("Delete its CONFIG_PARTITION_TABLE_CUSTOM_FILENAME line",
+                                      " ".join(ran.stderr.split()))
 
 
 class P4ComponentPinTest(unittest.TestCase):
