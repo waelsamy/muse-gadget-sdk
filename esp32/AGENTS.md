@@ -214,8 +214,9 @@ panel, but without touch input, a voice turn or the relays switching.
   `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`. NVS, `ota_0` and
   `prod_data`/`prod_bak` are where `partitions_muse.csv` has them, so
   firmware for the panels on either table (the C6 updater too) can come and
-  go without touching NVS. A build folder set up before this table keeps its
-  old one, and `cmake/validate_config.cmake` stops the build: delete the
+  go without touching NVS. Only a USB flash writes the table; an update over
+  the air keeps the panel's. A build folder set up before this table keeps
+  its old one, and `cmake/validate_config.cmake` stops the build: delete the
   `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` line from its `sdkconfig` (the
   SDK token stays) and build again. Only a panel coming from Waveshare's
   firmware, or anything else with its NVS somewhere else, needs

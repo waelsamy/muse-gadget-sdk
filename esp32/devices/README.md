@@ -648,7 +648,9 @@ on the panel haven't been checked yet, so read those as what to expect. The
   8000 KB app slots leave the home pages room to grow, where the 4 MB slots of
   [`partitions_muse.csv`](../partitions_muse.csv) would be nearly full. NVS is
   where that table has it, so moving between firmware for these panels keeps
-  pairing and Wi-Fi. Set your SDK token in
+  pairing and Wi-Fi. Only a USB flash (`board.sh flash`, or esptool with the
+  build's `@flash_args`) writes the table: an update over the air keeps the
+  one the panel has. Set your SDK token in
   `build-muse-waveshare-p4-<4b|86>/sdkconfig` (ignored by Git) before
   building; [`AGENTS.md`](../AGENTS.md#build) says how. A build folder set up
   before the panels had this table keeps its old one, and the build stops
