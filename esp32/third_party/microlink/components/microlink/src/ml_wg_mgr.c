@@ -1699,6 +1699,7 @@ void ml_wg_mgr_task(void *arg) {
     /* Shutdown WireGuard interface */
     if (ml->wg_netif) {
         struct netif *netif = (struct netif *)ml->wg_netif;
+        void *device = netif->state;
         {
             bool _wl = ml_lwip_lock();
             wireguardif_shutdown(netif);
@@ -1710,10 +1711,19 @@ void ml_wg_mgr_task(void *arg) {
         {
             bool _wl = ml_lwip_lock();
             netif_remove(netif);
+            /* Muse: cleared under the lock and before anything is freed, so
+             * nothing on lwIP's side (ml_zerocopy.c's receive callback) can
+             * reach the netif or its device once they're gone. */
+            ml->wg_netif = NULL;
             ml_lwip_unlock(_wl);
         }
         free(netif);
-        ml->wg_netif = NULL;
+        /* Muse: wireguardif_init()'s device (14 KB with its peers and their
+         * keys), which nothing freed: each stop leaked it. Wiped first. */
+        if (device) {
+            memset(device, 0, sizeof(struct wireguard_device));
+            mem_free(device);
+        }
     }
 
     ESP_LOGI(TAG, "WG Manager task exiting");

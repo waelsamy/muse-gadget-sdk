@@ -315,6 +315,16 @@ class VendoredMicroLink(unittest.TestCase):
         self.assertLess(unlock, start)   # the handshake's X25519 work runs unlocked
         derp = (VENDOR / "components/microlink/src/ml_derp.c").read_text()
         self.assertRegex(derp, r"ml_derp_disconnect\(ml\);\r?\n    ESP_LOGI\(TAG, \"DERP I/O task exiting\"\);")
+        wg_mgr = (VENDOR / "components/microlink/src/ml_wg_mgr.c").read_text()
+        exit_block = wg_mgr[wg_mgr.index("/* Shutdown WireGuard interface */"):wg_mgr.index('"WG Manager task exiting"')]
+        self.assertIn("void *device = netif->state;", exit_block)
+        # The pointer goes under the core lock, right after netif_remove() and before any free.
+        self.assertRegex(without_comments(exit_block),
+                         r"netif_remove\(netif\);\s*ml->wg_netif = NULL;\s*ml_lwip_unlock\(_wl\);\s*\}\s*free\(netif\);")
+        self.assertEqual(exit_block.count("ml->wg_netif = NULL;"), 1)
+        self.assertLess(exit_block.index("netif_remove(netif);"), exit_block.index("mem_free(device);"))
+        self.assertLess(exit_block.index("memset(device, 0, sizeof(struct wireguard_device));"),
+                        exit_block.index("mem_free(device);"))
         core = (VENDOR / "components/microlink/src/microlink.c").read_text()
         self.assertEqual(len(re.findall(r"xQueueCreateWithCaps\(", core)), 6)
         self.assertNotRegex(core, r"xQueueCreate\(|vQueueDelete\(")
