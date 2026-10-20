@@ -1,0 +1,7 @@
+# A swipe left on Home slides to the Dimmer: the same pixels as dimmer.txt.
+page=home
+wifi=connected
+paired=true
+advance=1500
+drag=600,360,150,360
+advance=1500

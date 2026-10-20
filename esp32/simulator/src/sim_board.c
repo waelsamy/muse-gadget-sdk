@@ -17,6 +17,7 @@
 #include "sim_board.h"
 #include "sim_platform.h"
 
+#include <SDL.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +26,8 @@
 
 static lv_display_t *s_display;
 static const char *s_key;
+static lv_indev_t *s_sdl_mouse;
+static lv_indev_read_cb_t s_sdl_mouse_read;
 
 /* muse_ui.c reads the selected board through this production global. */
 const muse_board_t *muse_board;
@@ -32,6 +35,51 @@ const muse_board_t *muse_board;
 static esp_err_t sim_init(void)
 {
     return ESP_OK;
+}
+
+/* The home pages wrap their touch device's read callback, but LVGL's SDL
+ * driver finds its mouse by that callback. So the UI gets a pointer that reads
+ * the SDL mouse, which stays as created, disabled, where the driver finds it. */
+static void proxy_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    s_sdl_mouse_read(s_sdl_mouse, data);
+}
+
+static lv_indev_t *create_pointer(lv_display_t *display)
+{
+    s_sdl_mouse = lv_sdl_mouse_create();
+    if (!s_sdl_mouse) {
+        return NULL;
+    }
+    s_sdl_mouse_read = lv_indev_get_read_cb(s_sdl_mouse);
+    lv_indev_enable(s_sdl_mouse, false);
+    lv_indev_t *proxy = lv_indev_create();
+    lv_indev_set_type(proxy, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(proxy, display);
+    lv_indev_set_read_cb(proxy, proxy_read);
+    return proxy;
+}
+
+/* lv_sdl_window.c is compiled with SDL_CreateWindow routed here (CMakeLists.txt)
+ * so the window gets a full-resolution backbuffer on Retina displays. */
+SDL_Window *sim_sdl_create_window(const char *title, int x, int y, int w, int h, Uint32 flags);
+SDL_Window *sim_sdl_create_window(const char *title, int x, int y, int w, int h, Uint32 flags)
+{
+    return SDL_CreateWindow(title, x, y, w, h, flags | SDL_WINDOW_ALLOW_HIGHDPI);
+}
+
+/* One LVGL pixel to one screen pixel (zoom 0.5 on a 2x Retina display), so the
+ * window shows the panel's own pixels instead of a copy the OS stretched. */
+static void apply_pixel_zoom(lv_display_t *display)
+{
+    SDL_Window *window = lv_sdl_window_get_window(display);
+    int ww, wh, pw, ph;
+    SDL_GetWindowSize(window, &ww, &wh);
+    SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    if (ww > 0 && pw > ww) {
+        lv_sdl_window_set_zoom(display, (float)ww / (float)pw);
+    }
 }
 
 static lv_display_t *sim_display_start(lv_indev_t **touch)
@@ -48,8 +96,9 @@ static lv_display_t *sim_display_start(lv_indev_t **touch)
     snprintf(title, sizeof(title), "Muse Gadget Simulator (%s)", s_key);
     lv_sdl_window_set_title(s_display, title);
     lv_sdl_window_set_resizeable(s_display, false);
+    apply_pixel_zoom(s_display);
     if (touch) {
-        *touch = lv_sdl_mouse_create();
+        *touch = create_pointer(s_display);
     }
     return s_display;
 }

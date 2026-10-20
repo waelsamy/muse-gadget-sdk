@@ -26,6 +26,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 SCENARIOS = tuple(sorted((HERE / "scenarios").glob("*.txt")))
+# The home pages (page=), on the boards wide enough for them.
+HOME_SCENARIOS = tuple(sorted((HERE / "scenarios/home").glob("*.txt")))
+HOME_BOARDS = ("p4-4b",)
 # --board profiles: the framebuffer's size and the layout the UI reports,
 # Muse's size and how far its centre sits from the screen's (+ is down).
 # Muse sits on top of the captions, so the offset moves with them: the 4B's
@@ -67,7 +70,7 @@ def render(
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=30,
+        timeout=60,
     )
     assert proc.returncode == 0, f"{board}/{scenario.name}:\n{proc.stdout}\n{proc.stderr}"
     pixels = read_ppm(output, BOARDS[board]["size"])
@@ -95,6 +98,23 @@ def main() -> None:
                 # Each board keeps its layout.
                 assert want["geometry"] in proc.stderr, f"{tag}: unexpected UI geometry:\n{proc.stderr}"
 
+        assert HOME_SCENARIOS, "no home page scenarios found"
+        for board in HOME_BOARDS:
+            for scenario in HOME_SCENARIOS:
+                tag = f"{board}-home-{scenario.stem}"
+                first, proc = render(binary, scenario, tmp_path / f"{tag}-1.ppm", board)
+                second, _ = render(binary, scenario, tmp_path / f"{tag}-2.ppm", board)
+                assert first == second, f"{tag}: framebuffer is not deterministic"
+                assert "pages ready" in proc.stderr, f"{tag}: the home pages never baked:\n{proc.stderr}"
+                hashes[tag] = first
+
+            # Each of these ends where another scenario does: a voice turn
+            # started on the home pages back on them, a swipe on the face on
+            # Home, a swipe on Home in the Dimmer.
+            for path, same in (("return", "home"), ("swipe_open", "home"), ("swipe_next", "dimmer")):
+                got = hashes.pop(f"{board}-home-{path}")
+                assert got == hashes[f"{board}-home-{same}"], f"{board}: {path} didn't end as {same}"
+
         assert len(set(hashes.values())) == len(hashes), f"scenarios rendered identically: {hashes}"
 
         # Showing shutdown must not lock subsequent preview state selections.
@@ -104,7 +124,8 @@ def main() -> None:
         assert recovered == hashes["watcher-listening"], "Off prevented the next preview state"
 
         invalid = tmp_path / "invalid.txt"
-        for setting in ("face=definitely-not-a-mode", "level=nan"):
+        # page= needs a board with the home pages: the default Watcher has none.
+        for setting in ("face=definitely-not-a-mode", "level=nan", "page=kitchen", "page=home"):
             invalid.write_text(f"{setting}\n")
             proc = subprocess.run(
                 [str(binary), "--headless", "--scenario", str(invalid)],

@@ -13,8 +13,14 @@
 # limitations under the License.
 
 cmake_minimum_required(VERSION 3.24)
+# LVGL and its ThorVG need each other, so CMake repeats both static libraries
+# on the link line. From CMake 3.29 it doesn't on linkers that don't need it,
+# such as Apple's, which warns about every repeat.
+if(POLICY CMP0156)
+    cmake_policy(SET CMP0156 NEW)
+endif()
 
-project(muse_ui_simulator VERSION 0.1.0 LANGUAGES C)
+project(muse_ui_simulator VERSION 0.1.0 LANGUAGES C CXX)
 
 if(WIN32 OR NOT UNIX)
     message(FATAL_ERROR "The UI simulator currently supports Linux and macOS")
@@ -38,7 +44,8 @@ option(MUSE_SIM_SANITIZERS "Build the simulator with AddressSanitizer and Undefi
 option(MUSE_SIM_WARNINGS_AS_ERRORS "Treat simulator warnings as errors" OFF)
 
 set(MUSE_SIM_LVGL_VERSION "9.6.0")
-set(MUSE_SIM_SDL_MIN_VERSION "2.0.18")
+# 2.26 for SDL_GetWindowSizeInPixels, which keeps a Retina window sharp (src/sim_board.c).
+set(MUSE_SIM_SDL_MIN_VERSION "2.26.0")
 set(MUSE_SIM_SDL_FETCH_VERSION "2.32.10")
 
 find_package(PkgConfig QUIET)
@@ -127,7 +134,9 @@ else()
     set(LV_BUILD_SET_CONFIG_OPTS OFF CACHE BOOL "" FORCE)
     set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
     set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "" FORCE)
+    # ThorVG (C++) draws the home pages' SVG icons and Lottie.
+    set(CONFIG_LV_USE_THORVG ON CACHE BOOL "" FORCE)
+    set(CONFIG_LV_USE_THORVG_INTERNAL ON CACHE BOOL "" FORCE)
     set(CONFIG_LV_USE_PRIVATE_API ON CACHE BOOL "" FORCE)
     FetchContent_Declare(
         lvgl
@@ -142,9 +151,36 @@ else()
     # headers while LVGL itself is compiled.
     target_link_libraries(lvgl PRIVATE ${MUSE_SIM_SDL_TARGET})
     target_compile_definitions(lvgl PRIVATE _POSIX_C_SOURCE=200809L)
+    # LVGL's SDL window omits SDL_WINDOW_ALLOW_HIGHDPI, so on a Retina Mac the
+    # OS stretched the framebuffer and it looked soft and jagged. Only this file
+    # has SDL_CreateWindow routed to sim_sdl_create_window (src/sim_board.c).
+    set_source_files_properties("${lvgl_SOURCE_DIR}/src/drivers/sdl/lv_sdl_window.c"
+        TARGET_DIRECTORY lvgl
+        PROPERTIES COMPILE_DEFINITIONS "SDL_CreateWindow=sim_sdl_create_window")
 endif()
 
 set(MUSE_COMPONENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../components/muse")
+set(MUSE_HOME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../components/muse_home")
+
+# The home pages, built as the firmware builds them (components/muse_home).
+include("${MUSE_HOME_DIR}/muse_home_assets.cmake")
+muse_home_assets("${CMAKE_CURRENT_BINARY_DIR}/muse_home_assets" MUSE_HOME_ASSET_SOURCES)
+file(GLOB MUSE_HOME_PAGE_SOURCES CONFIGURE_DEPENDS "${MUSE_HOME_DIR}/src/*.c")
+# Home Assistant's protocol (src/ha.c, cJSON) needs the firmware's transport,
+# port/ha_port.c: the simulator runs the store without it.
+list(FILTER MUSE_HOME_PAGE_SOURCES EXCLUDE REGEX "/src/ha\\.c$")
+set(MUSE_HOME_SOURCES
+    "${MUSE_HOME_DIR}/muse_home.c"
+    "${MUSE_HOME_DIR}/muse_home_store.c"
+    "${MUSE_HOME_DIR}/port/pace_device.c"
+    ${MUSE_HOME_PAGE_SOURCES}
+)
+# The simulator's own flags for the pages: they're written for -Wall -Wextra
+# without the unused-parameter and missing-initializer warnings.
+set_source_files_properties(${MUSE_HOME_PAGE_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-missing-field-initializers")
+set_source_files_properties(${MUSE_HOME_SOURCES} ${MUSE_HOME_ASSET_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS "LV_DISABLE_API_MAPPING;UI_LAB=1;UI_ORB=0")
 
 add_executable(muse_simulator
     src/main.c
@@ -156,6 +192,8 @@ add_executable(muse_simulator
     "${MUSE_COMPONENT_DIR}/muse_text.c"
     "${MUSE_COMPONENT_DIR}/../../avatar/muse_pixel.c"
     "${MUSE_COMPONENT_DIR}/../../avatar/muse_vector.c"
+    ${MUSE_HOME_SOURCES}
+    ${MUSE_HOME_ASSET_SOURCES}
 )
 
 target_include_directories(muse_simulator PRIVATE
@@ -163,6 +201,10 @@ target_include_directories(muse_simulator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${MUSE_COMPONENT_DIR}"
+    "${MUSE_HOME_DIR}/include"
+    "${MUSE_HOME_DIR}"
+    "${MUSE_HOME_DIR}/port"
+    "${MUSE_HOME_DIR}/src"
 )
 
 target_link_libraries(muse_simulator PRIVATE
@@ -224,7 +266,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     endif()
     set_tests_properties(muse_simulator_headless PROPERTIES
         ENVIRONMENT "${MUSE_SIM_TEST_ENVIRONMENT}"
-        TIMEOUT 60
+        TIMEOUT 300
     )
 endif()
 

@@ -1,0 +1,7 @@
+# The home pages: Dimmer, slid to from Home.
+page=home
+wifi=connected
+paired=true
+advance=1500
+page=dimmer
+advance=1500

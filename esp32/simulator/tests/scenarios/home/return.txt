@@ -1,0 +1,12 @@
+# After a voice turn and 8 s without a touch, back to the home pages
+# (CONFIG_MUSE_HOME_RETURN_S): the same pixels as home.txt.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=600
+face=thinking
+advance=500
+face=idle
+advance=9000

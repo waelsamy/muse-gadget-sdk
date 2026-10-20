@@ -22,6 +22,13 @@ The simulator uses these upstream projects at build and runtime:
   under the MIT License.
 - [SDL 2.32.10](https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10),
   licensed under the zlib License.
+- [ThorVG](https://github.com/thorvg/thorvg), bundled with LVGL and built
+  with it for the home pages' SVG icons and Lottie, licensed under the MIT
+  License.
+
+The home pages also bring the Inter font (SIL Open Font License 1.1) and a
+Lottie sample from LVGL's examples (MIT) from `components/muse_home/assets/`;
+see its `README.md`.
 
 CMake prefers a compatible system SDL2 package. It fetches the pinned LVGL
 archive by default so the simulator always uses its required fonts, drivers,

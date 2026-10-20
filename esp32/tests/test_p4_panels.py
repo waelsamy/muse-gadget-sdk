@@ -196,6 +196,17 @@ class P4OverlayTest(unittest.TestCase):
                 for dead in DEAD:
                     self.assertNotIn(dead, text)
 
+    def test_the_simulator_has_the_pages_lvgl_features(self) -> None:
+        # The home pages were tuned in the simulator: its lv_conf.h has the
+        # same LVGL features, at the same values, as the panels' overlays.
+        conf = dict(re.findall(r"^#define (LV_\w+) (\S+)", (ROOT / "simulator" / "lv_conf.h").read_text(), re.M))
+        for profile, *_ in PANELS.values():
+            values = overlay(profile)
+            for key in HOME_LVGL:
+                with self.subTest(profile=profile, key=key):
+                    want = values[f"CONFIG_{key}"]
+                    self.assertEqual(conf.get(key), "1" if want == "y" else want)
+
     def test_overlay_lines_take_effect_in_the_build(self) -> None:
         # A line the build ignores (a misspelt or hidden symbol) reads as a
         # setting the board doesn't get. Checked against any build there is.

@@ -1,0 +1,5 @@
+# The home pages: Home, once they have baked.
+page=home
+wifi=connected
+paired=true
+advance=1500

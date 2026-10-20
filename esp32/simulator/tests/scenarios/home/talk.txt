@@ -1,0 +1,9 @@
+# Talking on the home pages shows the face.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+level=0.6
+progress=0.3
+advance=600

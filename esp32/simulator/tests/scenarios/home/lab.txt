@@ -1,0 +1,7 @@
+# The home pages: the Effects lab, slid to from Home.
+page=home
+wifi=connected
+paired=true
+advance=1500
+page=lab
+advance=1500
