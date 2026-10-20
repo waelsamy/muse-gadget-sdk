@@ -90,8 +90,9 @@ from that vendor's code.
 
 A board with a screen, mic and speaker should run the full UI. The UI needs 8 MB
 of flash or more: 16 MB and 32 MB boards use `partitions_muse.csv`, and 8 MB
-boards `partitions_muse_8mb.csv`. Keep app slots below 16 MB: from quad flash,
-ESP-IDF runs code above that only with an experimental option
+boards `partitions_muse_8mb.csv` (the Waveshare P4 panels' home pages need the
+bigger slots of `partitions_muse_p4_home.csv`). Keep app slots below 16 MB:
+from quad flash, ESP-IDF runs code above that only with an experimental option
 (`CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH`). Without PSRAM it loses the
 tunnel and images, and voice notes go over Link's session with text-only
 replies. Link builds need 8 MB or more, since `partitions.csv` ends past 4 MB

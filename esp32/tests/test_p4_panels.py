@@ -48,7 +48,7 @@ HOME_LVGL = ("LV_USE_SNAPSHOT", "LV_USE_MATRIX", "LV_USE_FLOAT", "LV_USE_VECTOR_
 # 86 panel's relay level and watchdog. Everything else comes from the shared
 # overlays loaded before it.
 BOARD_OVERLAY_KEY = re.compile(
-    r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*"
+    r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*|PARTITION_TABLE_CUSTOM_FILENAME"
     r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT"
     r"|HOMEHUB_WIFI_STRONGEST_AP|MUSE_VECTOR_AVATAR|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+|"
     + "|".join(HOME_LVGL) + ")")
@@ -225,12 +225,21 @@ class P4OverlayTest(unittest.TestCase):
 
 
 class P4PartitionTest(unittest.TestCase):
-    """The panels keep Muse's standard table. A P4 runs code from quad flash
-    only below 16 MB: ESP-IDF v6.0.1 maps nothing past it without the
+    """The panels use partitions_muse_p4_home.csv: the home pages' image would
+    nearly fill partitions_muse.csv's 4 MB app slots. A P4 runs code from quad
+    flash only below 16 MB: ESP-IDF v6.0.1 maps nothing past it without the
     experimental CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH, so an app slot
-    reaching past it couldn't hold a full image."""
+    reaching past it couldn't hold a full image. nvs, otadata, phy_init,
+    ota_0's offset and prod_data/prod_bak stay where partitions_muse.csv has
+    them, so a panel moves between the two tables (firmware without the home
+    pages, the C6 updater) without an erase."""
 
     STANDARD = "partitions_muse.csv"
+    HOME = "partitions_muse_p4_home.csv"
+    # muse-gadget.bin as `tools/muse/board.sh build p4-4b|p4-86` built it from
+    # scratch, the same size for both. Any panel build there is gets checked too.
+    HOME_IMAGE = 0x3C1000
+    HEADROOM = 0.2   # a fifth of an app slot left for the pages to grow into
 
     @staticmethod
     def rows(name: str) -> list[list[str]]:
@@ -245,6 +254,11 @@ class P4PartitionTest(unittest.TestCase):
         units = {"K": 1 << 10, "M": 1 << 20}
         return int(text[:-1]) * units[text[-1]] if text[-1:] in units else int(text, 0)
 
+    @classmethod
+    def extents(cls, name: str) -> dict[str, tuple[int, int]]:
+        """Partition name -> (offset, size) in bytes."""
+        return {r[0]: (cls.size(r[3]), cls.size(r[4])) for r in cls.rows(name)}
+
     @staticmethod
     def table(profile: str) -> str | None:
         """The table a panel builds with: the last one its defaults name, in
@@ -256,19 +270,47 @@ class P4PartitionTest(unittest.TestCase):
             named = found[-1] if found else named
         return named
 
-    def test_the_panels_use_muses_standard_table(self) -> None:
+    def test_the_panels_use_the_home_table(self) -> None:
         for profile, *_ in PANELS.values():
             with self.subTest(profile=profile):
-                self.assertNotIn("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME", overlay(profile))
-                self.assertEqual(self.table(profile), self.STANDARD)
+                self.assertEqual(self.table(profile), self.HOME)
         self.assertIn("CONFIG_PARTITION_TABLE_OFFSET=0x10000", (ROOT / "sdkconfig.defaults").read_text())
 
     def test_every_partition_ends_inside_the_first_16_mb(self) -> None:
-        rows = self.rows(self.STANDARD)
+        rows = self.rows(self.HOME)
         self.assertEqual([r[0] for r in rows if r[1] == "app"], ["ota_0", "ota_1"])
-        for name, _, _, offset, size in rows:
+        end = 0
+        for name, (offset, size) in sorted(self.extents(self.HOME).items(), key=lambda item: item[1]):
             with self.subTest(partition=name):
-                self.assertLessEqual(self.size(offset) + self.size(size), 16 << 20)
+                self.assertGreaterEqual(offset, end)   # no overlap
+                end = offset + size
+                self.assertLessEqual(end, 16 << 20)
+
+    def test_nvs_and_ota_0_stay_where_the_standard_table_has_them(self) -> None:
+        home, standard = self.rows(self.HOME), self.rows(self.STANDARD)
+        self.assertEqual([r[0] for r in home[:3]], ["nvs", "otadata", "phy_init"])
+        self.assertEqual(home[:3], standard[:3])
+        self.assertEqual(self.extents(self.HOME)["ota_0"][0], self.extents(self.STANDARD)["ota_0"][0])
+
+    def test_prod_data_and_prod_bak_keep_their_fixed_offsets(self) -> None:
+        home = {r[0]: r for r in self.rows(self.HOME)}
+        standard = {r[0]: r for r in self.rows(self.STANDARD)}
+        for name, offset in (("prod_data", 0x820000), ("prod_bak", 0x821000)):
+            with self.subTest(partition=name):
+                self.assertEqual(home[name], standard[name])
+                self.assertEqual(self.size(home[name][3]), offset)
+
+    def test_the_home_image_fits_with_a_fifth_to_spare(self) -> None:
+        extents = self.extents(self.HOME)
+        slot = extents["ota_0"][1]
+        self.assertEqual(extents["ota_1"][1], slot)   # an update has to fit either
+        room = int(slot * (1 - self.HEADROOM))
+        self.assertLessEqual(self.HOME_IMAGE, room)
+        for profile, *_ in PANELS.values():
+            image = ROOT / f"build-muse-{profile}" / "muse-gadget.bin"
+            if image.is_file():
+                with self.subTest(profile=profile):
+                    self.assertLessEqual(image.stat().st_size, room)
 
 
 class P4ComponentPinTest(unittest.TestCase):
@@ -280,6 +322,7 @@ class P4ComponentPinTest(unittest.TestCase):
         self.assertEqual(deps["espressif/esp_hosted"]["version"], "~2.13.0")
         self.assertEqual(deps["espressif/esp_wifi_remote"]["version"],
                          manifest(MUSE / "idf_component.yml")["espressif/esp_wifi_remote"]["version"])
+        # The standard table: its NVS and ota_0 are where the panels' home table has them.
         table = re.search(r'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="(.*)"',
                           (self.UPDATER / "sdkconfig.defaults").read_text()).group(1)
         self.assertEqual((self.UPDATER / table).resolve(), (ROOT / P4PartitionTest.STANDARD).resolve())

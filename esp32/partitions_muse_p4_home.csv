@@ -1,0 +1,35 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Name,    Type, SubType, Offset,   Size,     Flags
+# The Waveshare ESP32-P4 panels with the home pages (32 MB flash). Their image
+# is about 3.75 MB (0x3C1000 bytes), which would leave 6% of
+# partitions_muse.csv's 4 MB app slots free. Here both app slots are 8000 KB
+# and end inside the first 16 MB: from quad flash, a P4 runs code above 16 MB
+# only with the experimental CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH
+# (spi_flash_mmap refuses anything past 0x1000000 without it), so the upper
+# 16 MB stays empty. ota_1 takes the space between prod_bak and 16 MB, and
+# ota_0 is the same size, since an update has to fit either. nvs, otadata,
+# phy_init and ota_0 start where partitions_muse.csv has them, and
+# prod_data/prod_bak keep their fixed manufacturing offsets, so a panel moves
+# between this table and that one (firmware without the home pages, the C6
+# updater) with a normal flash, keeping pairing, Wi-Fi and settings.
+# tests/test_p4_panels.py checks this.
+nvs,       data, nvs,     0x11000,  0xC000,
+otadata,   data, ota,     0x1D000,  0x2000,
+phy_init,  data, phy,     0x1F000,  0x1000,
+ota_0,     app,  ota_0,   0x20000,  0x7D0000,
+prod_data, data, 0x40,    0x820000, 0x1000,
+prod_bak,  data, 0x41,    0x821000, 0x1000,
+ota_1,     app,  ota_1,   0x830000, 0x7D0000,

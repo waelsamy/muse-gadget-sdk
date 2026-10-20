@@ -643,9 +643,12 @@ on the panel haven't been checked yet, so read those as what to expect. The
   Opening it resets the panel. The two panels look alike on USB, so
   `tools/muse/board.sh flash p4-4b|p4-86` warns; the `muse: board:` line a
   reset logs says which one it is.
-- **Flash.** Both use [`partitions_muse.csv`](../partitions_muse.csv), like
-  the other boards with the full UI, so moving between firmware for these
-  panels keeps pairing and Wi-Fi. Set your SDK token in
+- **Flash.** Both use
+  [`partitions_muse_p4_home.csv`](../partitions_muse_p4_home.csv): its
+  8000 KB app slots leave the home pages room to grow, where the 4 MB slots of
+  [`partitions_muse.csv`](../partitions_muse.csv) would be nearly full. NVS is
+  where that table has it, so moving between firmware for these panels keeps
+  pairing and Wi-Fi. Set your SDK token in
   `build-muse-waveshare-p4-<4b|86>/sdkconfig` (ignored by Git) before
   building; [`AGENTS.md`](../AGENTS.md#build) says how. Coming from
   Waveshare's firmware, back up the whole 32 MB flash and keep the backup

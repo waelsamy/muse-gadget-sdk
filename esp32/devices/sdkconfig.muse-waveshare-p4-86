@@ -39,9 +39,12 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 
-# partitions_muse.csv, from sdkconfig.muse, as on the other 32 MB boards: a
-# P4 runs code from quad flash only below 16 MB. A board coming from factory
-# firmware needs a full erase before its first flash (devices/README.md).
+# partitions_muse_p4_home.csv: 8000 KB app slots, since the home pages' image
+# would nearly fill partitions_muse.csv's 4 MB ones, both inside the first
+# 16 MB (a P4 runs code from quad flash only below it), with NVS and ota_0
+# where partitions_muse.csv has them. A board coming from factory firmware
+# needs a full erase before its first flash (devices/README.md).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_p4_home.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
 
