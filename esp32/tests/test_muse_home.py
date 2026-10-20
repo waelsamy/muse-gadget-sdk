@@ -25,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MUSE = ROOT / "components/muse"
 HOME = ROOT / "components/muse_home"
+# Home Assistant's protocol parses with cJSON, which configuring a build fetches.
+JSON = Path(os.environ.get("CJSON_SOURCE_DIR", ROOT / "managed_components/espressif__cjson/cJSON"))
 
 # The room-panel simulator's P4 rules (`make lint` in ~/muse-sdk/lvgl-sim-p4, SPEC section 2): names banned
 # everywhere, then techniques its ONLY/LAB_ONLY lists allow in a few of its own files, none of them glue.
@@ -699,6 +701,104 @@ int main(int argc, char **argv) {
 """
 
 
+# run_command()'s guard and log line from muse_ble.c, which take USB serial's
+# `>` lines and the BLE command characteristic alike.
+BLE_LOG_TESTS = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *TAG = "muse_ble";
+static char logged[256];
+#define ESP_LOGI(tag, ...) ((void)(tag), (void)snprintf(logged, sizeof(logged), __VA_ARGS__))
+
+static void log_command(const char *cmd, const char *v, const char *res) {
+@GUARD@
+@LOG@
+}
+
+int main(void) {
+    static const char *const secrets[] = { "ha.token", "ha.token+", "wifi.pass", "hatch.token", "hatch.token+" };
+    for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
+        log_command(secrets[i], "s3cr3t", "ok");
+        assert(strstr(logged, secrets[i]) && !strstr(logged, "s3cr3t"));
+    }
+    /* Any other command logs its value: only the guard keeps a secret out. */
+    static const char *const others[] = { "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host" };
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        log_command(others[i], "s3cr3t", "ok");
+        assert(strstr(logged, "=s3cr3t"));
+    }
+    return 0;
+}
+"""
+
+# src/ha.c through an authentication, with a transport and a log of its own.
+HA_LOG_TESTS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ha.h"
+
+/* Shorter than a real token, so the 160-character limit on logged messages
+ * can't be what keeps the auth message out. */
+#define TOKEN "fake-token-0123"
+
+static char logged[8192], sent[8192];
+
+static void append(char *buf, size_t cap, const char *text, size_t len) {
+    size_t n = strlen(buf);
+    assert(n + len + 2 <= cap);
+    memcpy(buf + n, text, len);
+    memcpy(buf + n + len, "\n", 2);
+}
+static void log_line(int level, const char *fmt, ...) {
+    (void)level;
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    append(logged, sizeof(logged), line, strlen(line));
+}
+static int t_open(void *ctx, const char *url) { (void)ctx; (void)url; return 0; }
+static int t_send(void *ctx, const char *text, size_t len) {
+    (void)ctx;
+    append(sent, sizeof(sent), text, len);
+    return (int)len;
+}
+static void t_close(void *ctx) { (void)ctx; }
+static uint32_t now_ms(void) { return 1000; }
+static void on_status(void *ctx, ha_status_t st, int detail) { (void)ctx; (void)st; (void)detail; }
+static void on_catalog(void *ctx, ha_catalog_t *cat) { (void)ctx; free(cat); }
+static void on_state(void *ctx, const ha_state_t *st) { (void)ctx; (void)st; }
+static void on_result(void *ctx, uint32_t tag, bool ok) { (void)ctx; (void)tag; (void)ok; }
+static void receive(const char *text) { ha_on_text(text, strlen(text)); }
+
+int main(void) {
+    ha_config_t cfg = { .url = "http://192.0.2.1:8123", .token = TOKEN, .home_area = "reception",
+                        .now_ms = now_ms, .log = log_line };
+    ha_transport_t t = { t_open, t_send, t_close, NULL };
+    ha_sink_t sink = { on_status, on_catalog, on_state, on_result, NULL };
+    ha_init(&cfg, &t, &sink);
+    ha_start();
+    ha_on_open();
+    receive("{\"type\":\"auth_required\",\"ha_version\":\"2026.10.2\"}");
+    receive("{\"type\":\"auth_ok\",\"ha_version\":\"2026.10.2\"}");
+    assert(strstr(sent, "{\"type\":\"auth\",\"access_token\":\"" TOKEN "\"}\n"));   /* sent */
+    assert(strstr(logged, "ha: > {\"id\":1,\"type\":\"get_config\"}\n"));          /* what's sent is logged */
+    assert(!strstr(logged, TOKEN));                                               /* but not the auth */
+    receive("{\"type\":\"auth_invalid\",\"message\":\"Invalid access token\"}");
+    assert(ha_status() == HA_AUTH_FAILED && strstr(logged, "token rejected") && !strstr(logged, TOKEN));
+    ha_stop();
+    return 0;
+}
+"""
+
+
 def build(tmp, name, sources, includes, defines=(), extra=()):
     main = Path(tmp) / f"{name}.c"
     main.write_text(sources[0])
@@ -858,6 +958,36 @@ class HomeBuildRules(unittest.TestCase):
         build = re.search(r"^static void home_build\(void\)\n\{\n(.*?)^\}$", ui, re.M | re.S)
         self.assertIsNotNone(build)
         self.assertIn("lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);", build.group(1))
+
+
+class TokenStaysOutOfLogs(unittest.TestCase):
+    """Home Assistant's token never reaches the log: muse_ble.c leaves a
+    secret command's value out of its log line, and src/ha.c logs what it
+    sends but not the auth message."""
+
+    def test_command_log_leaves_the_token_out(self):
+        ble = (MUSE / "muse_ble.c").read_text()
+        run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S)
+        self.assertIsNotNone(run)
+        guard = re.search(r"^ *bool secret = [^;]*;$", run.group(1), re.M)
+        log = re.search(r'^ *ESP_LOGI\(TAG, "cmd [^;]*;$', run.group(1), re.M)
+        self.assertIsNotNone(guard)
+        self.assertIsNotNone(log)
+        source = BLE_LOG_TESTS.replace("@GUARD@", guard.group(0)).replace("@LOG@", log.group(0))
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([str(build(tmp, "ble_log", [source], []))], check=True)
+
+    def test_home_assistant_never_logs_its_auth_message(self):
+        if not (JSON / "cJSON.c").exists():
+            raise unittest.SkipTest("cJSON sources not available (configuring a build fetches them)")
+        with tempfile.TemporaryDirectory() as tmp:
+            cjson = Path(tmp) / "cjson.o"
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-w", "-DCJSON_NESTING_LIMIT=16",
+                            "-c", str(JSON / "cJSON.c"), "-o", str(cjson)], check=True, capture_output=True)
+            # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning.
+            binary = build(tmp, "ha_log", [HA_LOG_TESTS, HOME / "src/ha.c", cjson], [HOME / "src", JSON],
+                           extra=["-Wno-unused-parameter"])
+            subprocess.run([str(binary)], check=True)
 
 
 if __name__ == "__main__":
