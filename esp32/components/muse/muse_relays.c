@@ -148,7 +148,7 @@ static void banner_create(void)
     lv_obj_set_style_pad_column(s_banner, 16, 0);
     lv_obj_set_flex_flow(s_banner, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_banner, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(s_banner, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_banner, false);
 
     s_banner_text = lv_label_create(s_banner);
     lv_obj_set_style_text_font(s_banner_text, &lv_font_montserrat_20, 0);

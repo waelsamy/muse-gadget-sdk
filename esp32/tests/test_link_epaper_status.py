@@ -162,9 +162,9 @@ class LinkEpaperStatusTest(unittest.TestCase):
         # paired, the on-screen mic carries its touch-to-talk.
         ui = (ROOT / "components/muse/muse_ui.c").read_text()
         self.assertIn("bool mic = paired && (muse_board->audio_init || muse_board->mic_init);", ui)
-        self.assertIn("lv_obj_set_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN, !mic);", ui)
+        self.assertIn("lv_obj_set_hidden(s_mic_icon, !mic);", ui)
         # The speaker button stays a codec board's.
-        self.assertIn("lv_obj_set_flag(s_speaker, LV_OBJ_FLAG_HIDDEN, !paired || !muse_board->audio_init);", ui)
+        self.assertIn("lv_obj_set_hidden(s_speaker, !paired || !muse_board->audio_init);", ui)
 
     def test_sticky_reports_four_grays_to_muse(self):
         ui = (ROOT / "components/muse/muse_ui.c").read_text()

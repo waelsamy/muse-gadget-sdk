@@ -356,8 +356,8 @@ static void show(view_t view)
     s_view = view;
     s_shown_sel = -1;
     s_batt_shown_us = 0;
-    lv_obj_set_flag(s_list, LV_OBJ_FLAG_HIDDEN, view != VIEW_LIST);
-    lv_obj_set_flag(s_page, LV_OBJ_FLAG_HIDDEN, view == VIEW_LIST);
+    lv_obj_set_hidden(s_list, view != VIEW_LIST);
+    lv_obj_set_hidden(s_page, view == VIEW_LIST);
     bool danger = view == VIEW_POWER || view == VIEW_RESET;
     lv_obj_set_style_text_color(s_hint_select, lv_color_hex(danger ? COLOR_DANGER : COLOR_TEXT), 0);
 
@@ -397,7 +397,7 @@ static void open_menu(void)
     ESP_LOGI(TAG, "open");
     s_sel = s_first = 0;
     lv_obj_move_foreground(s_root);
-    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_root, false);
     show(VIEW_LIST);
     s_open = true;
 }
@@ -556,8 +556,9 @@ void muse_menu_build(lv_obj_t *parent, int w, int h)
     lv_obj_set_size(s_root, w, h);
     lv_obj_set_style_bg_color(s_root, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scrollable(s_root, false);
+    lv_obj_set_clickable(s_root, false);
+    lv_obj_set_hidden(s_root, true);
 
     s_title = label(s_root, fine, COLOR_DIM, "MENU");
     lv_obj_set_style_text_letter_space(s_title, 1, 0);
@@ -570,7 +571,7 @@ void muse_menu_build(lv_obj_t *parent, int w, int h)
     lv_obj_set_style_pad_hor(s_list, pad, 0);
     lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_remove_flag(s_list, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_list, false);
     for (int i = 0; i < ITEM_COUNT; i++) {
         lv_obj_t *r = lv_obj_create(s_list);
         lv_obj_remove_style_all(r);
@@ -578,7 +579,8 @@ void muse_menu_build(lv_obj_t *parent, int w, int h)
         lv_obj_set_style_pad_hor(r, small ? 3 : 10, 0);
         lv_obj_set_style_radius(r, small ? 3 : 8, 0);
         lv_obj_set_style_bg_color(r, lv_color_hex(COLOR_SELECTED), 0);
-        lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_scrollable(r, false);
+        lv_obj_set_clickable(r, false);
         uint32_t color = i == ITEM_POWER ? COLOR_DANGER : COLOR_TEXT;
         lv_obj_align(label(r, font, color, ITEM_NAMES[i]), LV_ALIGN_LEFT_MID, 0, 0);
         s_values[i] = label(r, font, COLOR_ACCENT, "");
@@ -591,7 +593,7 @@ void muse_menu_build(lv_obj_t *parent, int w, int h)
     lv_obj_set_style_text_line_space(s_page, small ? 3 : 8, 0);
     lv_label_set_long_mode(s_page, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_pos(s_page, 2 * pad, title_h + pad);
-    lv_obj_add_flag(s_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_page, true);
 
     /* Hints sit next to their buttons, where the face shows their icons. */
     lv_obj_t *rule = lv_obj_create(s_root);
@@ -648,5 +650,5 @@ void muse_menu_close(void)
     }
     s_view = VIEW_CLOSED;
     s_open = false;
-    lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_root, true);
 }

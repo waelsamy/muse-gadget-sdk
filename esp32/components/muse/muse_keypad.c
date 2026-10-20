@@ -277,7 +277,7 @@ lv_obj_t *muse_keypad_create(lv_obj_t *parent, lv_obj_t *ta, bool round)
     lv_obj_set_style_bg_color(s_kp, lv_color_hex(COLOR_ACCENT), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_radius(s_kp, 12, LV_PART_ITEMS);
     /* A swipe across the keys is sloppy typing, not "back": it would lose the text. */
-    lv_obj_remove_flag(s_kp, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_gesture_bubble(s_kp, false);
 
     update_map();
     lv_obj_add_event_cb(s_kp, on_key, LV_EVENT_PRESSED, NULL);

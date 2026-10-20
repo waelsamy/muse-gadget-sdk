@@ -234,12 +234,8 @@ static void lv_obj_add_event_cb(lv_obj_t *o, lv_event_cb_t cb, int code, void *u
     assert(code == LV_EVENT_CLICKED);
     o->clicked = cb;
 }
-/* LVGL 9.5's flags: the banner mustn't scroll. */
-#define LV_OBJ_FLAG_SCROLLABLE 0x10
-static void lv_obj_remove_flag(lv_obj_t *o, int flag) {
-    assert(flag == LV_OBJ_FLAG_SCROLLABLE);
-    o->scrollable = false;
-}
+/* The banner mustn't scroll. */
+static void lv_obj_set_scrollable(lv_obj_t *o, bool en) { o->scrollable = en; }
 static lv_obj_t *cancel_button(void) {
     for (int i = 0; i < obj_count; i++) {
         if (objs[i].clicked && on_screen(&objs[i])) return &objs[i];
@@ -663,9 +659,8 @@ class P4_86Driver(unittest.TestCase):
         talk = re.search(r"if \(muse_board->touch_talk\) \{(.*?)\n    \}\n", ui, flags=re.S).group(1)
         big, small = re.search(r"if \(s_w >= 600\) \{(.*?)\} else \{(.*?)\}", talk, flags=re.S).groups()
         self.assertIn("lv_obj_set_ext_click_area(s_mic_icon, s_w / 24);", big)
-        flags = re.search(r"lv_obj_remove_flag\(s_mic_icon,\s*(.*?)\);", big, flags=re.S).group(1)
-        self.assertEqual(set(re.split(r"\s*\|\s*", flags.strip())),
-                         {"LV_OBJ_FLAG_SCROLLABLE", "LV_OBJ_FLAG_SCROLL_CHAIN", "LV_OBJ_FLAG_GESTURE_BUBBLE"})
+        for setter in ("scrollable", "scroll_chain", "gesture_bubble"):
+            self.assertIn(f"lv_obj_set_{setter}(s_mic_icon, false);", big)
         self.assertIn("lv_obj_set_ext_click_area(s_mic_icon, 12);", small)
 
 

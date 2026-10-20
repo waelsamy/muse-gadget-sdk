@@ -157,7 +157,6 @@ int main(int argc, char **argv) {
 }
 '''
         ui = common + r'''
-#define LV_OBJ_FLAG_HIDDEN 1
 #define LV_SYMBOL_VOLUME_MID "\xef\x80\xa7"
 #define LV_SYMBOL_MUTE "\xef\x80\xa6"
 #define LV_SYMBOL_POWER "\xef\x80\x91"
@@ -170,7 +169,7 @@ static uint32_t mic_color;
 static int lv_calls;
 static void color_mic(void *icon, uint32_t color) { assert(icon == s_ptt_hint); mic_color = color; ++lv_calls; }
 static void *lv_tileview_get_tile_active(void *tv) { (void)tv; return settings ? s_settings : 0; }
-static void lv_obj_set_flag(void *obj, int flag, bool value) { (void)flag; ((typeof(hints[0]) *)obj)->hidden = value; ++lv_calls; }
+static void lv_obj_set_hidden(void *obj, bool value) { ((typeof(hints[0]) *)obj)->hidden = value; ++lv_calls; }
 static const char *lv_label_get_text(void *obj) { return ((typeof(hints[0]) *)obj)->text; }
 static void lv_label_set_text(void *obj, const char *text) { strcpy(((typeof(hints[0]) *)obj)->text, text); }
 static void lv_obj_set_style_text_color(void *obj, int color, int part) { (void)obj; (void)color; (void)part; }
