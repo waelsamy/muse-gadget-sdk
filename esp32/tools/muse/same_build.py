@@ -26,13 +26,19 @@ and the SHA-256 appended to it. The sdkconfig files must set the same values
 (their CONFIG_ lines: a new option that's off adds only a comment). Prints
 each difference and exits 1 if there is one, 0 if they're the same; a
 component in only one build (project_description.json) is noted, since an
-empty one changes nothing.
+empty one changes nothing. A secret's value (a token, an auth key, a
+password) is never printed: a difference names the setting only.
 """
 
 import json
+import re
 import struct
 import sys
 from pathlib import Path
+
+# Settings whose string values are secrets: the SDK token, Home Assistant's,
+# the Tailscale auth key seeds, Wi-Fi passwords.
+SECRET_KEY = re.compile(r"TOKEN|AUTH_?KEY|PASSW(OR)?D|SECRET|PSK|PRIVATE")
 
 APP_DESC_MAGIC = struct.pack("<I", 0xABCD5432)
 # esp_app_desc_t: magic, secure_version, reserv1[2], version[32], project_name[32],
@@ -80,6 +86,14 @@ def compare_images(a: bytes, b: bytes) -> list[str]:
     return []
 
 
+def shown(line: str) -> str:
+    """A CONFIG_ line as it may be printed: a secret's string value, unless empty, is redacted."""
+    key, _, value = line.partition("=")
+    if SECRET_KEY.search(key) and value.startswith('"') and value != '""':
+        return f"{key}=<redacted>"
+    return line
+
+
 def compare_config(a: Path, b: Path, what: str) -> list[str]:
     if not a.is_file() or not b.is_file():
         return [f"{what}: missing in {a.parent if not a.is_file() else b.parent}"]
@@ -89,8 +103,8 @@ def compare_config(a: Path, b: Path, what: str) -> list[str]:
     only_a = sorted(set(la) - set(lb))
     only_b = sorted(set(lb) - set(la))
     lines = [f"{what} differs:"]
-    lines += [f"  - {line}" for line in only_a[:20]]
-    lines += [f"  + {line}" for line in only_b[:20]]
+    lines += [f"  - {shown(line)}" for line in only_a[:20]]
+    lines += [f"  + {shown(line)}" for line in only_b[:20]]
     return lines
 
 

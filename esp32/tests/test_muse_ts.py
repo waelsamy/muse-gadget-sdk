@@ -125,7 +125,7 @@ class SetupCommands(unittest.TestCase):
     def test_name_up_down_status_and_unknown_commands(self):
         self.run_case(2)
 
-    def test_forget_erases_the_namespace(self):
+    def test_forget_erases_the_namespace_and_keeps_the_seed_key_out(self):
         self.run_case(3)
 
     def test_stored_settings_win_over_seeds(self):
@@ -145,6 +145,9 @@ class SetupCommands(unittest.TestCase):
 
     def test_home_assistant_opens_a_plain_tailnet_address_only_through_the_tunnel(self):
         self.run_case(9)
+
+    def test_an_auth_key_under_any_command_is_a_secret(self):
+        self.run_case(10)
 
     def test_nvs_keys_fit_and_live_in_ts(self):
         header = (TS / "ts_config.h").read_text()
@@ -544,12 +547,24 @@ class BuildRules(unittest.TestCase):
                 rest = without_comments(outside_tailscale_blocks(source))
                 self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|tailnet_kick|ts_res|\"ts\.|ts\.authkey")
 
-    def test_the_auth_key_is_never_echoed(self):
+    def test_the_auth_key_is_never_echoed_and_its_buffers_are_wiped(self):
+        # Which commands are secret is ts_secret()'s (SetupCommands); here, that the console uses it before
+        # it logs or answers, hides a command that is itself a key, and wipes both command buffers.
         ble = (MUSE / "muse_ble.c").read_text()
-        self.assertIn('#if CONFIG_MUSE_HOME_TAILSCALE\n    secret = secret || !strncmp(cmd, "ts.authkey", 10);\n#endif\n',
-                      ble)
-        start = ble.index('secret = secret || !strncmp(cmd, "ts.authkey", 10);')
-        self.assertLess(start, ble.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
+        run = function_body(ble, "static void run_command(char *cmd)\n")
+        block = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    secret = secret \|\| muse_ts_secret\(cmd, v\);[^\n]*\n"
+                          r"    if \(muse_ts_holds_key\(cmd\)\) \{\n(.*?)    \}\n#endif\n", run, re.S)
+        self.assertIsNotNone(block)
+        self.assertIn("cmd[0] = '?';", block.group(1))
+        self.assertIn("cmd[1] = '\\0';", block.group(1))
+        self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index('snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);'))
+        self.assertLess(run.index("muse_ts_holds_key(cmd)"), run.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
+        access = function_body(ble, "static int on_access(")
+        self.assertRegex(access, r"run_command\(cmd\);\n        \}\n#if CONFIG_MUSE_HOME_TAILSCALE\n"
+                                 r"        muse_ts_wipe\(cmd, CMD_MAX \+ 1\);[^\n]*\n#endif\n        free\(cmd\);")
+        serial = (MUSE / "muse_input.c").read_text()
+        self.assertRegex(serial, r"muse_ble_command\(line\);\n            \}\n#if CONFIG_MUSE_HOME_TAILSCALE\n"
+                                 r"            muse_ts_wipe\(line, SERIAL_LINE\);[^\n]*\n#endif\n            free\(line\);")
 
     def test_lwip_gets_the_tailnet_hooks_with_the_switch_alone(self):
         cmake = (TS / "CMakeLists.txt").read_text()
@@ -603,6 +618,7 @@ class BuildRules(unittest.TestCase):
             "CONFIG_MUSE_HOME_TAILSCALE": "y", "CONFIG_MUSE_HOME_HA": "y", "CONFIG_SPIRAM": "y",
             "CONFIG_LWIP_TCPIP_CORE_LOCKING": "y", "CONFIG_ESP_NETIF_BRIDGE_EN": "y",
             "CONFIG_MBEDTLS_CHACHA20_C": "y", "CONFIG_MBEDTLS_CHACHAPOLY_C": "y", "CONFIG_LWIP_MAX_SOCKETS": "16",
+            "CONFIG_LWIP_TCPIP_TASK_STACK_SIZE": "4096",
         }
         fragment = "sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-tailscale"
         cases = [
@@ -618,6 +634,9 @@ class BuildRules(unittest.TestCase):
             ({"CONFIG_ESP_NETIF_BRIDGE_EN": "", "CONFIG_LWIP_PPP_SUPPORT": "y"}, True),
             ({"CONFIG_MBEDTLS_CHACHAPOLY_C": ""}, False),
             ({"CONFIG_LWIP_MAX_SOCKETS": "10"}, False),
+            # The stock stack, as turning the switch on in a build directory's own sdkconfig leaves it.
+            ({"CONFIG_LWIP_TCPIP_TASK_STACK_SIZE": "3072"}, False),
+            ({"CONFIG_LWIP_TCPIP_TASK_STACK_SIZE": "6144"}, True),
             ({"CONFIG_ML_ENABLE_CONFIG_HTTPD": "y"}, False),
             ({"CONFIG_ML_ENABLE_CELLULAR": "y"}, False),
             ({"CONFIG_ML_ZERO_COPY_WG": "y"}, False),

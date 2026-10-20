@@ -349,6 +349,25 @@ bool ts_url_allowed(const char *url, const char *tunnel_url)
     return tunnel_url && *tunnel_url && url_host_ip(tunnel_url, &tunnel, &tunnel_v6) && !tunnel_v6 && tunnel == ip;
 }
 
+bool ts_holds_key(const char *text)
+{
+    for (const char *p = text; p && *p; p++) {
+        if (starts_with(p, "tskey-")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ts_secret(const char *cmd, const char *value)
+{
+    const char *c = cmd ? cmd : "";
+    while (is_space(*c)) {
+        c++;
+    }
+    return starts_with(c, "ts.auth") || ts_holds_key(cmd) || ts_holds_key(value);
+}
+
 /* ---- settings ---- */
 
 static void load_str(const ts_store_t *st, const char *key, const char *seed, char *out, size_t len)
@@ -497,11 +516,16 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
         }
         return true;
     } else if (!strcmp(c, "forget")) {
+        uint8_t en = 1;
+        bool down = st->get_u8(st->ctx, TS_KEY_EN, &en) == 0 && en == 0;
         if (st->erase_all(st->ctx) != 0) {
             out = "error: not erased";
         } else {
+            /* Left means left: a key seed would join again at once as a new machine (a stored empty key wins
+             * over it), and a panel that was down stays down. */
+            bool kept = st->set_str(st->ctx, TS_KEY_AUTHKEY, "") == 0 && (!down || st->set_u8(st->ctx, TS_KEY_EN, 0) == 0);
             apply(hooks, TS_APPLY_FORGET);
-            out = "ok: leaving the tailnet";
+            out = kept ? "ok: leaving the tailnet" : "error: leaving, but a key seed may join again";
         }
     } else {
         out = "error: unknown ts command";

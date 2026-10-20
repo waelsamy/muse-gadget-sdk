@@ -156,7 +156,7 @@ static void apply(void *ctx, unsigned what)
 static int status(void *ctx, char *out, size_t len)
 {
     CHECK(ctx == (void *)&applied);
-    return snprintf(out, len, "connected 100.64.1.2 dxb 3 peers");
+    return snprintf(out, len, "connected 100.64.1.2 dbi 3 peers");
 }
 
 static const ts_hooks_t hooks = { apply, status, (void *)&applied };
@@ -389,7 +389,7 @@ static void other_commands(void)
 
     int before = writes;
     CHECK(run("ts.status", ""));
-    CHECK_STR(res, "connected 100.64.1.2 dxb 3 peers");
+    CHECK_STR(res, "connected 100.64.1.2 dbi 3 peers");
     CHECK(writes == before && applies == 0);
 
     CHECK(run("ts.reboot", ""));
@@ -399,7 +399,8 @@ static void other_commands(void)
     CHECK(!run("wifi.pass", "secret"));
 }
 
-/* 3: ts.forget erases the namespace and tells the task. */
+/* 3: ts.forget erases the namespace and tells the task; an empty key stays, so a key seed can't join
+ * again as a new machine, and so does ts.down; Home Assistant's address and the name go back to seeds. */
 static void forget(void)
 {
     reset();
@@ -407,11 +408,35 @@ static void forget(void)
     run("ts.ha", "100.101.102.103");
     run("ts.name", "panel");
     set_u8((void *)&slot, TS_KEY_JOINED, 1);
+    set_u8((void *)&slot, TS_KEY_EN, 1);
     CHECK(run("ts.forget", ""));
     CHECK_STR(res, "ok: leaving the tailnet");
     CHECK(applied == TS_APPLY_FORGET);
-    CHECK(stored(TS_KEY_AUTHKEY) == NULL && stored(TS_KEY_HA) == NULL && stored(TS_KEY_NAME) == NULL);
-    CHECK(stored_u8(TS_KEY_JOINED) == -1);
+    CHECK_STR(stored(TS_KEY_AUTHKEY), "");
+    CHECK(stored(TS_KEY_HA) == NULL && stored(TS_KEY_NAME) == NULL);
+    CHECK(stored_u8(TS_KEY_JOINED) == -1 && stored_u8(TS_KEY_EN) == -1);
+    ts_settings_t s;
+    ts_settings_load(&store, KEY, "100.64.0.9", "seeded", &s);
+    CHECK_STR(s.authkey, "");                  /* the seed key doesn't come back */
+    CHECK_STR(s.ha.host, "100.64.0.9");
+    CHECK_STR(s.name, "seeded");
+    CHECK(s.enabled && !s.joined && !ts_can_start(s.authkey[0] != '\0', s.joined));
+
+    /* Down, then forgotten: still down. */
+    run("ts.authkey", KEY);
+    run("ts.down", "");
+    CHECK(run("ts.forget", ""));
+    CHECK_STR(res, "ok: leaving the tailnet");
+    CHECK(stored_u8(TS_KEY_EN) == 0);
+    ts_settings_load(&store, KEY, "", "", &s);
+    CHECK(!s.enabled && s.authkey[0] == '\0');
+
+    /* Erased (erase_all never fails here), but the empty key not kept: said so, and the task still told. */
+    fail_writes = 1;
+    CHECK(run("ts.forget", ""));
+    CHECK_STR(res, "error: leaving, but a key seed may join again");
+    CHECK(applied == TS_APPLY_FORGET);
+    fail_writes = 0;
 }
 
 /* 4: what's stored wins, even empty; seeds fill the rest; a bad seed counts as none. */
@@ -459,7 +484,7 @@ static void status_text(void)
         .ip = 0x64400102u,
         .name = "muse-p4-86-a1b2c3.tail\"1234\\.ts.net",
         .derp = 24,
-        .derp_code = "dxb",
+        .derp_code = "dbi",
         .peers = 3,
         .ha = "100.101.102.103:8123",
         .ha_ip = 0x64656667u,
@@ -476,14 +501,14 @@ static void status_text(void)
     CHECK(n > 0 && n < (int)sizeof(out));
     CHECK_STR(out,
               "{\"state\":\"connected\",\"enabled\":true,\"key\":true,\"joined\":true,\"ip\":\"100.64.1.2\","
-              "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dxb\"},"
+              "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dbi\"},"
               "\"peers\":3,\"ha\":{\"addr\":\"100.101.102.103:8123\",\"ip\":\"100.101.102.103\",\"peer\":\"direct\","
               "\"url\":\"http://100.101.102.103:8123\"},\"time\":{\"synced\":true,\"server\":\"pool.ntp.org\"},"
               "\"key_expiry\":1793000000,\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
     CHECK(!strstr(out, "tskey"));
     char line[56];
     ts_status_line(&st, line, sizeof(line));
-    CHECK_STR(line, "connected 100.64.1.2 dxb 3 peers");
+    CHECK_STR(line, "connected 100.64.1.2 dbi 3 peers");
 
     ts_status_t off = { .state = "no auth key" };
     ts_status_json(&off, out, sizeof(out));
@@ -624,6 +649,40 @@ static void home_assistant_urls(void)
     CHECK(ts_url_allowed(NULL, TUNNEL));
 }
 
+/* 10: what a setup command never logs or echoes: ts.authkey however it's typed, and a tailnet key under any
+ * command, or none at all (then the command itself is hidden: ts_holds_key). */
+static void secrets(void)
+{
+    static const struct {
+        const char *cmd, *value;
+        bool secret, key_in_cmd;
+    } cases[] = {
+        { "ts.authkey", KEY, true, false },
+        { "ts.authkey", "", true, false },
+        { "TS.AUTHKEY", "x", true, false },
+        { "ts.authKey", "x", true, false },
+        { "ts.auth", "kAbCdEf1CNTRL-0123456789", true, false },
+        { " ts.authkey", "x", true, false },
+        { "ts.ha", "tskey-auth-kAbCdEf1CNTRL-0123456789", true, false },   /* under the wrong command */
+        { "ha.url", "TSKEY-AUTH-X", true, false },
+        { "tskey-auth-kAbCdEf1CNTRL-0123456789", "", true, true },         /* without its command */
+        { "tskey-auth-kAbCdEf1CNTRL-0123456789 ", "", true, true },
+        { "x tskey-api-k", "", true, true },
+        { "ts.ha", "100.101.102.103", false, false },
+        { "ts.status", "", false, false },
+        { "ts.name", "kitchen", false, false },
+        { "wifi.ssid", "home", false, false },
+        { "tskey", "", false, false },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (ts_secret(cases[i].cmd, cases[i].value) != cases[i].secret || ts_holds_key(cases[i].cmd) != cases[i].key_in_cmd) {
+            fprintf(stderr, "case %zu (%s): wrong\n", i, cases[i].cmd);
+            exit(1);
+        }
+    }
+    CHECK(!ts_secret(NULL, NULL) && !ts_holds_key(NULL) && !ts_holds_key(""));
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -640,6 +699,7 @@ int main(int argc, char **argv)
     case 7: forwarding_hook(); break;
     case 8: time_floor(); break;
     case 9: home_assistant_urls(); break;
+    case 10: secrets(); break;
     default: return 2;
     }
     return 0;

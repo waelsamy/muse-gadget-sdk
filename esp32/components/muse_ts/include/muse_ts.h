@@ -66,6 +66,17 @@ bool muse_ts_ha_url(char *out, size_t len);
  */
 bool muse_ts_url_allowed(const char *url);
 
+/* A setup command whose value mustn't be logged or echoed: ts.authkey in any case, or a tailnet key
+ * ("tskey-", any case) in the command or its value, sent by mistake under another command. */
+bool muse_ts_secret(const char *cmd, const char *value);
+
+/* text holds a tailnet key ("tskey-", any case): a key sent without its command. */
+bool muse_ts_holds_key(const char *text);
+
+/* Zeroes buf (NULL: nothing) in a way the compiler keeps: a command buffer that may have held a key,
+ * before it's freed. */
+void muse_ts_wipe(void *buf, size_t len);
+
 /* Goes up each time muse_ts_ha_url()'s answer changes. */
 uint32_t muse_ts_ha_epoch(void);
 

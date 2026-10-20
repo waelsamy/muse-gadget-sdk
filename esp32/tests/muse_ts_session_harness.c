@@ -306,6 +306,12 @@ static int64_t stored_u32(const char *key)
     return i >= 0 && nvs[i].type == T_U32 ? (int64_t)nvs[i].num : -1;
 }
 
+static const char *stored_str(const char *key)
+{
+    int i = nvs_find(TS_NVS_NS, key);
+    return i >= 0 && nvs[i].type == T_STR ? nvs[i].str : NULL;
+}
+
 /* ---- MicroLink ---- */
 
 static struct {
@@ -917,6 +923,19 @@ static void forget_waits(void)
     run(60);
     CHECK(ml.starts == 1);                     /* no key left */
     CHECK_STR(state(), "no auth key");
+    CHECK(stored_str(TS_KEY_AUTHKEY) && !strcmp(stored_str(TS_KEY_AUTHKEY), ""));   /* a key seed stays out */
+    /* Down, then forgotten: it stays down. */
+    CHECK_STR(command("ts.authkey", KEY2), "ok: saved");
+    step();
+    CHECK(ml.starts == 2);
+    CHECK_STR(command("ts.down", ""), "ok");
+    step();
+    CHECK(!s_ml);
+    CHECK_STR(command("ts.forget", ""), "ok: leaving the tailnet");
+    run(5);
+    CHECK(ml.factory_resets == 2 && ml.starts == 2);
+    CHECK_STR(state(), "off");
+    CHECK(stored_u8(TS_KEY_EN) == 0);
 }
 
 /* 8: a node key MicroLink couldn't save: no registration (each start would be a new machine). */

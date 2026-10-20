@@ -89,6 +89,33 @@ class SameBuild(unittest.TestCase):
             self.assertIn("  - CONFIG_N=16", ran.stdout)
             self.assertIn("  + CONFIG_N=10", ran.stdout)
 
+    def test_a_secret_that_differs_is_named_never_shown(self):
+        secrets = {
+            "CONFIG_MUSE_HOME_TS_AUTHKEY": "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghij",
+            "CONFIG_ML_TAILSCALE_AUTH_KEY": "tskey-auth-kZyXwVu2CNTRL-9876543210zyxwvutsrq",
+            "CONFIG_MUSE_HOME_HA_TOKEN": "made-up-ha-token-0123456789",
+            "CONFIG_GADGET_SDK_TOKEN": "sdk-made-up-0123456789",
+            "CONFIG_HOMEHUB_WIFI_PASSWORD": "hunter2-made-up",
+        }
+        plain = 'CONFIG_A=y\nCONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=7\nCONFIG_MUSE_TIME_TZ="<+04>-4"\n'
+        seeded = "".join(f'{key}="{value}"\n' for key, value in secrets.items())
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self.build(Path(tmp), "a", app_image(b"\x01" * 200),
+                           plain + "".join(f'{key}=""\n' for key in secrets), [])
+            b = self.build(Path(tmp), "b", app_image(b"\x01" * 200),
+                           plain.replace("=7", "=8").replace("<+04>-4", "") + seeded, [])
+            ran = self.run_tool(a, b)
+            self.assertEqual(ran.returncode, 1)
+            for key, value in secrets.items():
+                with self.subTest(setting=key):
+                    self.assertIn(f'  - {key}=""', ran.stdout)          # an empty one says nothing
+                    self.assertIn(f"  + {key}=<redacted>", ran.stdout)
+                    self.assertNotIn(value, ran.stdout)
+                    self.assertNotIn(value[:8], ran.stdout)
+            # Values that aren't secrets are still shown, a number under a "TOKEN" name included.
+            self.assertIn("  + CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=8", ran.stdout)
+            self.assertIn('  - CONFIG_MUSE_TIME_TZ="<+04>-4"', ran.stdout)
+
     def test_not_an_app_image(self):
         sys.path.insert(0, str(TOOL.parent))
         try:

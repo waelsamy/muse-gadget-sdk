@@ -480,19 +480,24 @@ static unsigned stack_left(const char *task)
     return t ? (unsigned)uxTaskGetStackHighWaterMark(t) : 0;
 }
 
+/* lwIP's task (TCPIP_THREAD_NAME, "tcpip") and Home Assistant's two encrypt tunnelled packets as they send
+ * them (core locking: tcp_output runs WireGuard's ChaCha20-Poly1305 on the sender's stack), so their stacks
+ * are logged with MicroLink's; muse_ha_ws exists only while Home Assistant is connected (0: none). */
 static void log_memory(const char *why)
 {
     nvs_stats_t nvs = { 0 };
     nvs_get_stats(NULL, &nvs);   /* MicroLink rewrites its peer cache as peers come: keep an eye on room */
     ESP_LOGI(TAG, "mem (%s): internal %u free, %u min, %u largest; PSRAM %u free, %u min; stack left: muse_ts %u, "
-             "ml_net_io %u, ml_derp_tx %u, ml_coord %u, ml_wg_mgr %u, tiT %u; NVS %u of %u entries free",
+             "ml_net_io %u, ml_derp_tx %u, ml_coord %u, ml_wg_mgr %u, %s %u, muse_ha %u, muse_ha_ws %u; "
+             "NVS %u of %u entries free; %u tailnet packets dropped without the tunnel",
              why, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
              stack_left("ml_net_io"), stack_left("ml_derp_tx"), stack_left("ml_coord"), stack_left("ml_wg_mgr"),
-             stack_left("tiT"), (unsigned)nvs.available_entries, (unsigned)nvs.total_entries);
+             TCPIP_THREAD_NAME, stack_left(TCPIP_THREAD_NAME), stack_left("muse_ha"), stack_left("muse_ha_ws"),
+             (unsigned)nvs.available_entries, (unsigned)nvs.total_entries, (unsigned)muse_ts_lwip_dropped());
 }
 
 /* A node key that expires takes the panel off the tailnet that day: say so in good time. */
@@ -999,6 +1004,23 @@ bool muse_ts_url_allowed(const char *url)
     char tunnel[TS_URL_MAX] = "";
     muse_ts_ha_url(tunnel, sizeof(tunnel));
     return ts_url_allowed(url, tunnel);
+}
+
+bool muse_ts_secret(const char *cmd, const char *value)
+{
+    return ts_secret(cmd, value);
+}
+
+bool muse_ts_holds_key(const char *text)
+{
+    return ts_holds_key(text);
+}
+
+void muse_ts_wipe(void *buf, size_t len)
+{
+    if (buf) {
+        wipe(buf, len);
+    }
 }
 
 uint32_t muse_ts_ha_epoch(void)

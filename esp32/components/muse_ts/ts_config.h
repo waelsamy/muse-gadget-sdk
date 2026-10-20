@@ -22,7 +22,7 @@
  *
  * NVS namespace "ts" (MicroLink keeps its own keys in "microlink" and its peer cache in "ml_peers", as
  * upstream does; ts.forget wipes all three):
- *   authkey  string  the auth key (tskey-auth-...); never logged or echoed
+ *   authkey  string  the auth key (tskey-auth-...); never logged or echoed; empty after ts.forget
  *   ha       string  Home Assistant's tailnet address, normalised to "host:port"
  *   name     string  the panel's name on the tailnet
  *   en       u8      0 after ts.down; absent means on
@@ -108,6 +108,13 @@ int ts_url(uint32_t ip, uint16_t port, char *out, size_t len);
  */
 bool ts_url_allowed(const char *url, const char *tunnel_url);
 
+/* text holds a tailnet key: "tskey-", any case. */
+bool ts_holds_key(const char *text);
+
+/* A command whose value is never logged or echoed: ts.auth... in any case, or a tailnet key in the command
+ * or its value (a key sent under the wrong command). */
+bool ts_secret(const char *cmd, const char *value);
+
 /* Where the settings are kept: NVS on the device, a table in the tests. */
 typedef struct {
     int (*get_str)(void *ctx, const char *key, char *out, size_t len);   /* 0 found, 1 not there, -1 error */
@@ -183,7 +190,9 @@ typedef struct {
  *   ts.name=N     the panel's tailnet name (empty: the default)
  *   ts.up/down    on or off (kept)
  *   ts.status     the one-line state
- *   ts.forget     erases the ts namespace; the task leaves the tailnet and wipes MicroLink's keys
+ *   ts.forget     erases the ts namespace, then keeps an empty auth key there (a key seed would join
+ *                 again at once, as a new machine) and ts.down if it was down; the task leaves the
+ *                 tailnet and wipes MicroLink's keys. ts.ha and ts.name go back to their seeds
  */
 bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, const char *value, char *res,
                 size_t len);
