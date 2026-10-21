@@ -108,11 +108,13 @@ menu "Muse home panel"
         default "time.cloudflare.com"
         help
             Asked when MUSE_HOME_SNTP_SERVER doesn't answer, on a network whose
-            DHCP offers no NTP server (one that does takes this slot). Use a
-            name other than MUSE_HOME_SNTP_SERVER's: a pool.ntp.org server
-            that doesn't answer then costs SNTP's 15 s timeout before this one
-            is asked, rather than 30 to 75 s of retries to the same server.
-            Empty, or the same name: none.
+            DHCP offers no NTP server (one that does goes first, with
+            MUSE_HOME_SNTP_SERVER beside it): it takes MUSE_HOME_SNTP_SERVER's
+            place 20 s after SNTP starts without an answer, and they swap
+            every 150 s until one answers. A pool.ntp.org server that doesn't
+            answer then costs a timeout and a retry, about 30 s, rather than
+            retry after retry to it. Empty, or the same name (case and a
+            trailing dot aside): none.
 
     config MUSE_HOME_TZ
         string "Time zone (POSIX TZ string)"

@@ -189,18 +189,28 @@ boot. SNTP (esp_netif's) is set up as soon as Link has made the station's
 netif, so lwIP takes the NTP server the network's DHCP offers
 (`CONFIG_LWIP_DHCP_GET_NTP_SRV` and two SNTP servers, in the P4 overlays),
 and starts once the station has an address. Until a DHCP lease offers a
-server, the two slots hold `CONFIG_MUSE_HOME_SNTP_SERVER` (`pool.ntp.org`)
-and `CONFIG_MUSE_HOME_SNTP_SERVER_2` (`time.cloudflare.com`), so a
-`pool.ntp.org` server that doesn't answer costs SNTP's 15 s timeout before
-the second is asked, rather than 30 to 75 s of retries to it (one first
-sync on the 86 panel took 76 s with only `pool.ntp.org`). A lease that
-offers a server puts it in the first slot by address and clears the second,
-at every lease, renewals included, and the clock puts
-`CONFIG_MUSE_HOME_SNTP_SERVER` in the second slot within a minute. It never
-names one server in both slots: after a failed lookup, lwIP's SNTP would ask
-DNS for that name again while the failed request was being torn down, get
-no answer, and stop asking (`tests/test_muse_home.py` runs this on IDF's own
-lwIP). lwIP asks again every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`). The
+server, the first slot holds one name of ours at a time:
+`CONFIG_MUSE_HOME_SNTP_SERVER` (`pool.ntp.org`), then
+`CONFIG_MUSE_HOME_SNTP_SERVER_2` (`time.cloudflare.com`) once 20 s have
+passed without an answer (the first request's 15 s timeout, after up to 5 s
+of SNTP's startup delay), and each in turn every 150 s while neither
+answers. SNTP asks the new name at its next try, so a `pool.ntp.org` server
+that doesn't answer costs a timeout and one retry, about 30 to 35 s, rather
+than retry after retry to it (one first sync on the 86 panel took 76 s with
+only `pool.ntp.org`). One name at a time because with both in the slots, a
+lookup that fails has lwIP ask the other at once: a resolver that answers
+SERVFAIL straight away (the router up, the internet down) then got a DNS
+query per round trip, some 200,000 in ten minutes in the host test, where
+one name gets SNTP's own pace (7). A lease that offers a server puts it in
+the first slot by address and clears the second, at every lease, renewals
+included, and the clock puts its current name in the second slot within a
+minute; DHCP's server paces that pair with its own timeout. It never names
+one server in both slots: after a failed lookup, lwIP's SNTP would ask DNS
+for that name again while the failed request was being torn down, get no
+answer, and stop asking (`tests/test_muse_home.py` runs both on IDF's own
+lwIP). lwIP asks again every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`); a name
+that has gone that long and 150 s more without answering hands over to the
+other. The
 first sync steps the clock (SNTP's immediate mode), so a clock a software
 restart kept is right at once, however far out it was; later syncs slew
 small corrections (smooth mode). The first sync logs one line, naming the server
@@ -435,6 +445,9 @@ Not verified yet:
 - The assistant on the home pages: the orb's hold to talk, the voice sheet,
   and the orb's frame times and memory on the P4 have run only in the
   simulators and host tests.
-- Anything after 84c7d23: the setup commands' allowlisted log (5382a9e) and
-  the clock's second server, first step and named server (d5073a0) have run
-  only in host tests.
+- Anything after 84c7d23: the setup commands' allowlisted log (5382a9e), the
+  clock's second server, first step and named server (d5073a0), and since
+  then the serial console's lines ending at a CR, the log's redaction
+  (`muse_home_redact.c`), `ha.url`'s refusals and the clock's one name at a
+  time have run only in host tests; the orb's barge-in only in the
+  simulators.
