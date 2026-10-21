@@ -18,6 +18,26 @@
  * Home Assistant WebSocket protocol (ha.h, HA_SPEC 3). One connection, one context. Each sync step's JSON tree is
  * freed before the next request; the device map and the candidate list live only between their steps. The context
  * keeps its own copy of the catalogue (the mirror) to apply compressed diffs and to answer ha_call().
+ *
+ * Endpoints (HA_SPEC 3.7), in order: local, the tailnet (only while the host says its tunnel is up), the remote. An
+ * attempt stays on local (then on the tailnet) until the last FAILOVER_STRIKES attempts there all ended before HA asked
+ * for the token; then it moves on to the next usable endpoint. A remote attempt that fails or drops sends the next one
+ * to local (the strikes stay, so one more failure on each is enough to come back); HA asking for the token on local or
+ * the tailnet clears that endpoint's strikes, and ha_start / ha_kick / ha_reconnect clear all of them. The backoff
+ * runs across the endpoints as before. The tailnet is never opened or probed while its tunnel is down: 100.64/10 is
+ * carrier-grade NAT space, so the packets (and a plain ws:// token) would leave by the default route. The tunnel going
+ * down acts at once (a switch to local that was waiting for quiet becomes the next attempt). Its coming up always puts
+ * the tailnet back in the order; it also acts (a try now, or the next probe round soon) at most once per
+ * TUNNEL_DAMP_MS, and not that long after it cut a connection, and never resets the strikes, the backoff or the probe
+ * interval: a flapping tunnel costs about what the backoff allows.
+ *
+ * Fail-back: online on the remote or the tailnet, the transport probes the better endpoints (no token; from the remote
+ * local, then the tailnet; from the tailnet local) PROBE_FIRST_MS after going online, then at twice the interval up to
+ * PROBE_MAX_MS. When one answers, the connection is closed once quiet (no call in flight or queued, none sent, answered
+ * or timed out for QUIET_MS), and that endpoint is tried with the backoff started over; the switch, successful or not,
+ * counts toward the probe interval (the next round waits twice as long). A failure there before HA answers gets no
+ * second try (the order goes on). The interval starts over after 60 s online on local, or a start, kick or reconnect;
+ * the tunnel coming up brings the next round forward, never the interval.
  */
 #include "ha.h"
 
@@ -48,6 +68,15 @@
 #define BACKOFF_RESET 60000    /* online this long: the next failure starts the backoff over */
 #define TOO_LARGE_MS  300000
 #define LOG_BODY_MAX  160
+#define FAILOVER_STRIKES 2     /* attempts in a row on local (or the tailnet) that end before HA answers: the next one
+                                  goes to the next endpoint */
+#define PROBE_FIRST_MS 60000   /* online on the remote or the tailnet this long: the first probe round; then 2, 4, 5 min
+                                  (+-20 %) */
+#define PROBE_MAX_MS  300000
+#define PROBE_MS      20000    /* a probe without an answer by then: that endpoint does not answer */
+#define QUIET_MS      3000     /* a fail-back switch waits until no call was sent, answered or timed out this long */
+#define TUNNEL_DAMP_MS 300000  /* the tunnel coming up acts at most once this long, and not this long after it cut a
+                                  connection: a flapping tunnel must not undo the backoff and the probe interval */
 
 typedef enum {
     PH_IDLE, PH_CONNECTING, PH_AUTH_REQ, PH_AUTH_OK, PH_CONFIG, PH_STARTING, PH_FLOORS, PH_AREAS, PH_DEVICES,
@@ -100,13 +129,31 @@ typedef struct {
     ha_transport_t t;
     ha_sink_t s;
     char url[HA_URL_MAX];
+    char url_remote[HA_URL_MAX];
+    char url_tailnet[HA_URL_MAX];
     char token[HA_TOKEN_MAX];
     char home[HA_ID_MAX];
     bool started;
     bool conn;              /* a socket is open (or opening) */
+    bool remote;            /* url_remote is usable (wss://, or plain with cfg.remote_insecure) */
+    bool tailnet;           /* url_tailnet is usable */
+    bool tailnet_up;        /* ha_set_tailnet_up(): its tunnel is up, with its route */
+    uint8_t ep;             /* ha_endpoint_t of the connection; not connected: of the next attempt */
+    int strikes[2];         /* local / tailnet attempts in a row that ended before HA asked for the token */
+    bool trial;             /* this attempt is a fail-back's: a failure before HA answers goes on with the order */
+    bool kick_due;          /* the tailnet came up (for this attempt): if it fails, the next one goes at once */
+    uint32_t tunnel_at;     /* an up-edge last acted or the tunnel last cut a connection (0: never): TUNNEL_DAMP_MS */
+    int probes;             /* probe rounds and fail-backs since local last stayed online: the probe interval */
+    uint32_t probe_at;      /* online on the remote or the tailnet: the next probe round (0: none) */
+    uint32_t probe_end;     /* a probe in flight: when it counts as unanswered (0: none in flight) */
+    uint8_t probe_ep;       /* the endpoint that probe checks */
+    uint32_t back_by;       /* a probe was answered: switch before this, once quiet (0: no switch) */
+    uint8_t back_ep;        /* the endpoint that answered */
+    uint32_t call_at;       /* a call last sent, answered or timed out (0: none): a switch waits for quiet */
     phase_t ph;
     ha_status_t st;
     int st_detail;
+    uint8_t st_ep;          /* the endpoint the last status was reported with */
     uint32_t next_id;
     uint32_t step_id;       /* the pending sync request */
     uint32_t deadline;      /* the current phase's */
@@ -280,11 +327,18 @@ const char * ha_status_name(ha_status_t st)
     return (unsigned)st < sizeof(names) / sizeof(names[0]) ? names[st] : "?";
 }
 
+const char * ha_endpoint_name(ha_endpoint_t ep)
+{
+    return ep == HA_EP_REMOTE ? "remote" : ep == HA_EP_TAILNET ? "tailnet" : "local";
+}
+
+/* Reported when the status, its detail or the endpoint changes (the sink reads ha_endpoint()). */
 static void set_status(ha_status_t st, int detail)
 {
-    if(st == H->st && detail == H->st_detail) return;
+    if(st == H->st && detail == H->st_detail && H->ep == H->st_ep) return;
     H->st = st;
     H->st_detail = detail;
+    H->st_ep = H->ep;
     if(H->s.status) H->s.status(H->s.ctx, st, detail);
 }
 
@@ -460,6 +514,13 @@ static void result(uint32_t tag, bool ok)
     if(H->s.result) H->s.result(H->s.ctx, tag, ok);
 }
 
+/* A call went out, was answered or timed out: the panel is in use (a fail-back switch waits for QUIET_MS). */
+static void call_mark(void)
+{
+    H->call_at = now();
+    if(!H->call_at) H->call_at = 1;
+}
+
 /* ---- service calls ---- */
 
 static void temp_text(int32_t x10, bool fahrenheit, char * out, size_t len)
@@ -586,6 +647,7 @@ static bool call_send(int idx, const ha_call_t * c, uint32_t tag)
     }
     H->next_id++;
     if(!send_raw(msg)) return false;
+    call_mark();
     if(!pend_add(id, P_CALL, tag, e->id, CALL_MS)) {
         LOGW("ha: pending table full");
         return false;
@@ -669,6 +731,7 @@ static void conn_drop(void)
     H->step_id = 0;
     H->ph = PH_IDLE;
     H->rx_len = 0;
+    H->probe_at = H->probe_end = H->back_by = 0;   /* a late probe answer is ignored */
     scratch_free();
     fail_calls();
 }
@@ -682,22 +745,115 @@ static uint32_t backoff_ms(void)
     return ms * (80u + rnd() % 41u) / 100u;   /* +-20 % */
 }
 
-/* Lost or failed: drop it and retry after the backoff. */
+/* ---- endpoints (HA_SPEC 3.7): local -> tailnet (only while its tunnel is up) -> remote ---- */
+
+static int ep_rank(int ep)
+{
+    return ep == HA_EP_TAILNET ? 1 : ep == HA_EP_REMOTE ? 2 : 0;
+}
+
+/* Whether a connection or a probe may go to ep now. The tailnet only while the host says its tunnel is up: 100.64/10
+ * is carrier-grade NAT space, so without the tunnel the packets would leave by the default route. */
+static bool ep_usable(int ep)
+{
+    if(ep == HA_EP_TAILNET) return H->tailnet && H->tailnet_up;
+    if(ep == HA_EP_REMOTE) return H->remote;
+    return true;
+}
+
+/* The first usable endpoint after ep in the order; past the end, local. */
+static uint8_t ep_after(int ep)
+{
+    static const uint8_t order[] = { HA_EP_LOCAL, HA_EP_TAILNET, HA_EP_REMOTE };
+    for(int i = ep_rank(ep) + 1; i < 3; i++) {
+        if(ep_usable(order[i])) return order[i];
+    }
+    return HA_EP_LOCAL;
+}
+
+static const char * ep_url(int ep)
+{
+    return ep == HA_EP_REMOTE ? H->url_remote : ep == HA_EP_TAILNET ? H->url_tailnet : H->url;
+}
+
+/* Logs name the endpoint once there is more than one. */
+static bool fallbacks(void)
+{
+    return H->remote || H->tailnet;
+}
+
+/* A start, a kick, a reconnect (network change, user retry, settings): local first, no strikes, probes start over. */
+static void endpoint_reset(void)
+{
+    H->ep = HA_EP_LOCAL;
+    H->strikes[0] = H->strikes[1] = 0;
+    H->probes = 0;
+    H->trial = false;
+    H->kick_due = false;
+}
+
+/* After a connection failed or dropped: the next attempt's endpoint. spoke: HA asked for the token on it. */
+static void endpoint_next(bool spoke)
+{
+    bool trial = H->trial;
+    H->trial = false;
+    if(H->ep == HA_EP_REMOTE) {   /* local first again; each endpoint struck out before costs one try */
+        H->ep = HA_EP_LOCAL;
+        return;
+    }
+    if(!ep_usable(H->ep)) {       /* the tailnet went down meanwhile: the order goes on without it */
+        H->ep = ep_after(H->ep);
+        return;
+    }
+    int * s = &H->strikes[H->ep == HA_EP_TAILNET];
+    if(!spoke && *s < 1000) (*s)++;
+    if(trial && !spoke && *s < FAILOVER_STRIKES) *s = FAILOVER_STRIKES;   /* a fail-back that failed: back at once */
+    uint8_t next = *s >= FAILOVER_STRIKES ? ep_after(H->ep) : H->ep;
+    if(next == H->ep) return;
+    if(trial) LOGI("ha: %s failed again before HA answered: next try %s", ha_endpoint_name((ha_endpoint_t)H->ep),
+                   ha_endpoint_name((ha_endpoint_t)next));
+    else LOGI("ha: %s failed %d times in a row before HA answered: next try %s", ha_endpoint_name((ha_endpoint_t)H->ep),
+              *s, ha_endpoint_name((ha_endpoint_t)next));
+    H->ep = next;
+}
+
+/* After a drop: the next attempt after the backoff, or on the next tick when the tailnet came up for this attempt (the
+ * order has it now; the strikes stay, so a local that has just failed twice moves on to it). That skips one wait but
+ * keeps the backoff where it was: the next failure waits as long as it would have. */
+static void retry_later(const char * why, ha_endpoint_t from, bool was_online)
+{
+    uint32_t ms = 0;
+    if(H->kick_due) {
+        LOGI("ha: the tailnet is up: next try now");
+        H->kick_due = false;
+    }
+    else ms = backoff_ms();
+    H->retry_at = now() + ms;
+    if(H->retry_at == 0) H->retry_at = 1;
+    if(fallbacks())
+        LOGI("ha: %s (%s)%s, retry in %u ms (%s)", why, ha_endpoint_name(from), was_online ? " (was online)" : "",
+             (unsigned)ms, ha_endpoint_name((ha_endpoint_t)H->ep));
+    else LOGI("ha: %s%s, retry in %u ms", why, was_online ? " (was online)" : "", (unsigned)ms);
+    set_status(HA_OFFLINE, (int)((ms + 999) / 1000));
+}
+
+/* Lost or failed: drop it and retry after the backoff (HA_SPEC 3.7: maybe on another endpoint). */
 static void conn_fail(const char * why)
 {
     bool was_online = H->st == HA_ONLINE;
+    bool spoke = H->ph > PH_AUTH_REQ;
+    ha_endpoint_t from = (ha_endpoint_t)H->ep;
     conn_drop();
-    uint32_t ms = backoff_ms();
-    H->retry_at = now() + ms;
-    if(H->retry_at == 0) H->retry_at = 1;
-    LOGI("ha: %s%s, retry in %u ms", why, was_online ? " (was online)" : "", (unsigned)ms);
-    set_status(HA_OFFLINE, (int)((ms + 999) / 1000));
+    endpoint_next(spoke);
+    retry_later(why, from, was_online);
 }
 
 static void too_large(void)
 {
     LOGE("ha: a message over %u bytes: Home too large for the panel", (unsigned)HA_MSG_MAX);
     conn_drop();
+    H->trial = H->kick_due = false;
+    H->ep = HA_EP_LOCAL;   /* the 5 min retry starts with local (the strikes stay) */
     H->retry_at = now() + TOO_LARGE_MS;
     set_status(HA_TOO_LARGE, 0);
 }
@@ -706,7 +862,8 @@ static void connect_now(void)
 {
     char ws[HA_URL_MAX + 32];
     H->retry_at = 0;
-    if(!H->url[0] || !H->token[0] || !ha_ws_url(H->url, ws, sizeof(ws))) {
+    if(!ep_usable(H->ep)) H->ep = ep_after(H->ep);   /* never the tailnet while its tunnel is down */
+    if(!H->url[0] || !H->token[0] || !ha_ws_url(ep_url(H->ep), ws, sizeof(ws))) {
         set_status(HA_OFF, 0);
         return;
     }
@@ -715,11 +872,128 @@ static void connect_now(void)
     H->conn = true;
     H->deadline = now() + CONNECT_MS;
     set_status(HA_CONNECTING, 0);
-    LOGD("ha: connecting to %s", ws);
+    if(H->ep == HA_EP_LOCAL) LOGD("ha: connecting to %s", ws);
+    else LOGD("ha: connecting to the %s", ha_endpoint_name((ha_endpoint_t)H->ep));   /* its URL stays out of the log */
     if(!H->t.open || H->t.open(H->t.ctx, ws) < 0) {
         H->conn = false;
         conn_fail("cannot open the socket");
     }
+}
+
+/* ---- fail-back: online on the remote or the tailnet, probe the better endpoints, switch to one that answers ---- */
+
+static void probe_schedule(void)
+{
+    uint32_t ms = PROBE_FIRST_MS;
+    for(int i = 0; i < H->probes && ms < PROBE_MAX_MS; i++) ms *= 2;
+    if(ms > PROBE_MAX_MS) ms = PROBE_MAX_MS;
+    ms = ms * (80u + rnd() % 41u) / 100u;   /* +-20 % */
+    H->probe_at = now() + ms;
+    if(!H->probe_at) H->probe_at = 1;
+}
+
+/* The tunnel came up while on the remote: the next round in PROBE_FIRST_MS (+-20 %), unless one is due sooner. The
+ * interval stays (probes is not lowered), so the rounds after it keep their pace. True when the round moved. */
+static bool probe_soon(void)
+{
+    uint32_t at = now() + PROBE_FIRST_MS * (80u + rnd() % 41u) / 100u;
+    if(!at) at = 1;
+    if(H->probe_at && (int32_t)(H->probe_at - at) <= 0) return false;   /* one due sooner stays */
+    H->probe_at = at;
+    return true;
+}
+
+/* Probes ep (the Upgrade and HA's auth_required, no token). False when it cannot: no probe op, ep not usable. */
+static bool probe_send(uint8_t ep)
+{
+    char ws[HA_URL_MAX + 32];
+    if(!H->t.probe || !ep_usable(ep) || !ha_ws_url(ep_url(ep), ws, sizeof(ws))) return false;
+    H->probe_ep = ep;
+    H->probe_end = now() + PROBE_MS;
+    if(!H->probe_end) H->probe_end = 1;
+    LOGD("ha: probing %s", ha_endpoint_name((ha_endpoint_t)ep));
+    if(H->t.probe(H->t.ctx, ws) >= 0) return true;
+    H->probe_end = 0;
+    return false;
+}
+
+/* The round's next probe after the endpoint that said no (-1: the round starts): from the remote local, then the
+ * tailnet; from the tailnet local. None left: the round ends and the next one waits twice as long. */
+static void probe_next(int after)
+{
+    static const uint8_t order[] = { HA_EP_LOCAL, HA_EP_TAILNET };
+    H->probe_at = 0;
+    for(int i = after < 0 ? 0 : ep_rank(after) + 1; i < ep_rank(H->ep); i++) {
+        if(probe_send(order[i])) return;
+    }
+    if(H->probes < 100) H->probes++;
+    probe_schedule();
+    LOGD("ha: no better endpoint answers: next probe in %u s", (unsigned)((H->probe_at - now()) / 1000));
+}
+
+static void probe_answer(bool answered)
+{
+    uint8_t ep = H->probe_ep;
+    H->probe_end = 0;
+    if(answered && ep_usable(ep)) {
+        if(ep == HA_EP_LOCAL) LOGI("ha: local answers again: back to local");
+        else LOGI("ha: the tailnet answers: switching to it");
+        H->back_ep = ep;
+        H->back_by = now() + PROBE_MS;
+        if(!H->back_by) H->back_by = 1;
+        return;
+    }
+    LOGD("ha: %s does not answer", ha_endpoint_name((ha_endpoint_t)ep));
+    probe_next(ep);
+}
+
+static bool calls_busy(void)
+{
+    if(calls_in_flight()) return true;
+    for(int i = 0; H->cat && i < H->cat->ents_n; i++) {
+        if(H->slots[i].queued) return true;
+    }
+    return false;
+}
+
+/* No call sent, answered or timed out for QUIET_MS: nobody is using the panel right now. */
+static bool quiet(void)
+{
+    return !H->call_at || now() - H->call_at >= QUIET_MS;
+}
+
+/* Like ha_reconnect(), to the endpoint that answered, but the strikes stay and the attempt is a trial: a failure before
+ * HA answers gets no second try there (the order goes on) and the next probe waits twice as long (the probes start
+ * over after 60 s online on local). The backoff starts over: the switch is no failure. */
+static void failback(void)
+{
+    conn_drop();
+    if(H->probes < 100) H->probes++;
+    H->attempt = 0;
+    H->ep = H->back_ep;
+    H->trial = true;
+    connect_now();
+}
+
+/* Online on the remote or the tailnet (ha_tick): the probes' timers, then the switch once quiet: no call in flight or
+ * queued (one cut off would report a failure for a request HA may have carried out) and none sent, answered or timed
+ * out for QUIET_MS (the panel is not in use). True when it switched. */
+static bool failback_tick(void)
+{
+    if(H->probe_end && due(H->probe_end)) {
+        LOGD("ha: no answer from the probe");
+        probe_answer(false);
+    }
+    else if(H->probe_at && !H->probe_end && !H->back_by && due(H->probe_at)) probe_next(-1);
+    if(!H->back_by) return false;
+    if(due(H->back_by) || !ep_usable(H->back_ep)) {   /* busy that long: the answer is stale, probe again later */
+        H->back_by = 0;
+        probe_schedule();
+        return false;
+    }
+    if(H->ph != PH_ONLINE || calls_busy() || !quiet()) return false;
+    failback();
+    return true;
 }
 
 /* ---- sync steps ---- */
@@ -735,7 +1009,8 @@ static void step(phase_t ph, const char * type, uint32_t ms)
 static void on_auth_ok(const cJSON * m)
 {
     copy_str(H->version, sizeof(H->version), jstr(m, "ha_version"));
-    LOGI("ha: auth ok (HA %s)", H->version);
+    if(fallbacks()) LOGI("ha: auth ok (HA %s) via %s", H->version, ha_endpoint_name((ha_endpoint_t)H->ep));
+    else LOGI("ha: auth ok (HA %s)", H->version);
     set_status(HA_SYNCING, 0);
     step(PH_CONFIG, "get_config", CONFIG_MS);
 }
@@ -1263,7 +1538,14 @@ static void build_catalog(const cJSON * added)
     H->ph = PH_ONLINE;
     H->ready = true;
     H->resync = false;
-    if(H->st != HA_ONLINE) H->online_since = now();
+    if(H->st != HA_ONLINE) {
+        H->online_since = now();
+        if(H->ep != HA_EP_LOCAL && H->t.probe) {
+            probe_schedule();
+            if(H->kick_due) probe_soon();   /* the tailnet came up while this attempt ran: no kick, a round soon */
+        }
+        H->kick_due = false;
+    }
     set_status(HA_ONLINE, c->ents_n);
     if(!H->reg_subscribed) {
         static const char * const events[3] = { "area_registry_updated", "device_registry_updated",
@@ -1364,6 +1646,7 @@ static void on_result(const cJSON * m, uint32_t id)
             LOGW("ha: call %s failed: %s", p->ent, jstr(err, "message") ? jstr(err, "message") : "?");
         }
         else LOGD("ha: call %s ok", p->ent);
+        call_mark();
         result(p->tag, ok);
         call_next(p->ent);
     }
@@ -1377,7 +1660,13 @@ static void handle(const cJSON * m)
     jnum(m, "id", &idv);
     uint32_t id = (uint32_t)idv;
     if(strcmp(type, "auth_required") == 0) {
-        if(H->ph != PH_AUTH_REQ) return;
+        if(H->ph != PH_AUTH_REQ) return;   /* only once the transport reported the socket (and its TLS) open */
+        if(!ep_usable(H->ep)) {   /* the tailnet without its tunnel (ha_set_tailnet_up closes it first): no token */
+            conn_fail("the tailnet is down");
+            return;
+        }
+        if(H->ep != HA_EP_REMOTE) H->strikes[H->ep == HA_EP_TAILNET] = 0;   /* HA answers there */
+        H->trial = false;
         char tok[HA_TOKEN_MAX + 16];
         json_escape(H->token, tok, sizeof(tok));
         char msg[HA_TOKEN_MAX + 64];
@@ -1391,9 +1680,12 @@ static void handle(const cJSON * m)
     else if(strcmp(type, "auth_ok") == 0) {
         if(H->ph == PH_AUTH_OK) on_auth_ok(m);
     }
-    else if(strcmp(type, "auth_invalid") == 0) {
-        LOGE("ha: token rejected (no retry until the settings change)");
+    else if(strcmp(type, "auth_invalid") == 0) {   /* the same token on every endpoint: no switch, no retry */
+        if(fallbacks())
+            LOGE("ha: token rejected (%s; no retry until the settings change)", ha_endpoint_name((ha_endpoint_t)H->ep));
+        else LOGE("ha: token rejected (no retry until the settings change)");
         conn_drop();
+        H->trial = H->kick_due = false;
         set_status(HA_AUTH_FAILED, 0);
     }
     else if(strcmp(type, "result") == 0) on_result(m, id);
@@ -1495,6 +1787,12 @@ void ha_on_close(void)
     conn_fail(H->ph == PH_CONNECTING ? "cannot connect" : "connection closed");
 }
 
+void ha_on_probe(bool answered)
+{
+    if(!H || !H->probe_end) return;   /* none in flight: the connection changed since, or it timed out */
+    probe_answer(answered);
+}
+
 /* ---- lifecycle ---- */
 
 void ha_init(const ha_config_t * cfg, const ha_transport_t * t, const ha_sink_t * s)
@@ -1523,6 +1821,8 @@ void ha_init(const ha_config_t * cfg, const ha_transport_t * t, const ha_sink_t 
     copy_str(H->token, sizeof(H->token), cfg->token);
     copy_str(H->home, sizeof(H->home), cfg->home_area);
     H->cfg.url = H->url;
+    H->cfg.url_remote = H->url_remote;
+    H->cfg.url_tailnet = H->url_tailnet;
     H->cfg.token = NULL;
     H->cfg.home_area = H->home;
     H->rng = cfg->seed ? cfg->seed : 0x5eed;
@@ -1531,6 +1831,29 @@ void ha_init(const ha_config_t * cfg, const ha_transport_t * t, const ha_sink_t 
         cJSON_Hooks hooks = { cfg->alloc, cfg->free };
         cJSON_InitHooks(&hooks);
     }
+    if(cfg->url_remote && *cfg->url_remote) {   /* the fallback: TLS only, unless a test rig says otherwise */
+        char ws[HA_URL_MAX + 32];
+        if(strlen(cfg->url_remote) >= sizeof(H->url_remote) || !ha_ws_url(cfg->url_remote, ws, sizeof(ws)))
+            LOGW("ha: the remote URL is not usable: no remote");
+        else if(strncmp(ws, "wss://", 6) != 0 && !cfg->remote_insecure)
+            LOGW("ha: the remote URL is not https:// or wss://: no remote");
+        else {
+            copy_str(H->url_remote, sizeof(H->url_remote), cfg->url_remote);
+            H->remote = true;
+        }
+    }
+    if(cfg->url_tailnet && *cfg->url_tailnet) {   /* plain ws:// is fine there: WireGuard encrypts the tailnet */
+        char ws[HA_URL_MAX + 32];
+        if(strlen(cfg->url_tailnet) >= sizeof(H->url_tailnet) || !ha_ws_url(cfg->url_tailnet, ws, sizeof(ws)))
+            LOGW("ha: the tailnet URL is not usable: no tailnet");
+        else {
+            copy_str(H->url_tailnet, sizeof(H->url_tailnet), cfg->url_tailnet);
+            H->tailnet = true;
+        }
+    }
+    if(fallbacks() && !t->probe)
+        LOGW("ha: the transport has no probe op: no fail-back (on the %s until that connection drops)",
+             H->remote && H->tailnet ? "remote or the tailnet" : H->remote ? "remote" : "tailnet");
 }
 
 void ha_start(void)
@@ -1538,6 +1861,7 @@ void ha_start(void)
     if(!H) return;   /* no context: stays HA_OFF */
     H->started = true;
     H->attempt = 0;
+    endpoint_reset();
     connect_now();
 }
 
@@ -1546,6 +1870,7 @@ void ha_stop(void)
     if(!H) return;
     H->started = false;
     conn_drop();
+    H->trial = H->kick_due = false;
     H->retry_at = 0;
     set_status(HA_OFF, 0);
 }
@@ -1554,6 +1879,7 @@ void ha_kick(void)
 {
     if(!H || !H->started || H->conn) return;
     H->attempt = 0;
+    endpoint_reset();
     connect_now();
 }
 
@@ -1562,12 +1888,98 @@ void ha_reconnect(void)
     if(!H || !H->started) return;
     conn_drop();
     H->attempt = 0;
+    endpoint_reset();
     connect_now();
 }
 
 ha_status_t ha_status(void)
 {
     return H ? H->st : HA_OFF;
+}
+
+ha_endpoint_t ha_endpoint(void)
+{
+    return H ? (ha_endpoint_t)H->ep : HA_EP_LOCAL;
+}
+
+bool ha_has_remote(void)
+{
+    return H && H->remote;
+}
+
+bool ha_has_tailnet(void)
+{
+    return H && H->tailnet;
+}
+
+static void tunnel_mark(void)
+{
+    H->tunnel_at = now();
+    if(!H->tunnel_at) H->tunnel_at = 1;
+}
+
+/* The tunnel came up: a way more to try (HA_SPEC 3.7). Offline: a try now, local first, and if it fails the next one
+ * at once (a local that has failed twice in a row costs one try, then the tailnet); the strikes and the backoff stay.
+ * An attempt under way: if it fails, the next one at once. Online on the remote: the next probe round soon. True when
+ * it acted. */
+static bool tailnet_came(void)
+{
+    if(!H->conn) {
+        if(H->st != HA_OFFLINE) return false;   /* never from AUTH_FAILED (HA counts rejected logins) or TOO_LARGE */
+        H->ep = HA_EP_LOCAL;
+        H->kick_due = true;
+        connect_now();
+        return true;
+    }
+    if(!H->ready) {
+        H->kick_due = true;
+        return true;
+    }
+    return H->ep == HA_EP_REMOTE && H->t.probe && !H->probe_end && !H->back_by && probe_soon();
+}
+
+/* The tunnel went down: from now on the tailnet's packets would leave by the default route. A switch to local that was
+ * waiting for quiet (local answered within the probe window) is not lost with the connection: it becomes the next
+ * attempt, a fail-back's (one try, the strikes kept, counted toward the probe interval), then the order goes on. */
+static void tailnet_went(void)
+{
+    H->kick_due = false;
+    if(H->back_by && H->back_ep == HA_EP_TAILNET) {   /* a switch to it was waiting for quiet */
+        H->back_by = 0;
+        probe_schedule();
+    }
+    if(H->probe_end && H->probe_ep == HA_EP_TAILNET) probe_answer(false);   /* its answer would be stale */
+    if(H->conn && H->ep == HA_EP_TAILNET) {   /* close at once, before anything more is sent */
+        bool was_online = H->st == HA_ONLINE;
+        bool back = H->back_by && H->back_ep == HA_EP_LOCAL && !due(H->back_by);
+        conn_drop();
+        H->trial = back;
+        H->ep = back ? HA_EP_LOCAL : ep_after(HA_EP_TAILNET);
+        if(back) {   /* as in failback(), the backoff starts over: local in 1 s (+-20 %) */
+            if(H->probes < 100) H->probes++;
+            H->attempt = 0;
+        }
+        tunnel_mark();   /* it cut a connection: its next up-edges within TUNNEL_DAMP_MS are damped */
+        retry_later("the tailnet went down", HA_EP_TAILNET, was_online);
+    }
+    else if(!H->conn && H->ep == HA_EP_TAILNET && H->st == HA_OFFLINE) {   /* it was next: the order goes on */
+        H->ep = ep_after(HA_EP_TAILNET);
+        set_status(H->st, H->st_detail);   /* reports the endpoint */
+    }
+}
+
+void ha_set_tailnet_up(bool up)
+{
+    if(!H || H->tailnet_up == up) return;
+    H->tailnet_up = up;
+    if(!H->tailnet) return;
+    LOGI("ha: the tailnet is %s", up ? "up" : "down");
+    if(!H->started) return;
+    if(!up) tailnet_went();   /* always at once: the safety rule */
+    else if(H->tunnel_at && now() - H->tunnel_at < TUNNEL_DAMP_MS)
+        LOGD("ha: the tailnet flaps (up again within %u s): in the order again, nothing more",
+             (unsigned)(TUNNEL_DAMP_MS / 1000));
+    else if(tailnet_came()) tunnel_mark();
 }
 
 const ha_catalog_t * ha_catalog(void)
@@ -1614,12 +2026,17 @@ void ha_tick(void)
         p->kind = P_FREE;
         if(kind == P_CALL) {
             LOGW("ha: call %s timed out", p->ent);
+            call_mark();
             result(p->tag, false);
             call_next(p->ent);
         }
     }
     if(!H->ready) return;
-    if(H->st == HA_ONLINE && H->attempt && now() - H->online_since >= BACKOFF_RESET) H->attempt = 0;
+    if(H->st == HA_ONLINE && now() - H->online_since >= BACKOFF_RESET) {   /* stable: the next failure starts over */
+        H->attempt = 0;
+        if(H->ep == HA_EP_LOCAL) H->probes = 0;
+    }
+    if(H->ep != HA_EP_LOCAL && failback_tick()) return;
     if(H->ping_id) {
         if((int32_t)(H->last_rx - H->ping_at) >= 0) {   /* anything received since the ping: alive */
             H->ping_id = 0;

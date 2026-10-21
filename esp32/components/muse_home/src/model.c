@@ -54,6 +54,7 @@ lv_subject_t * model_room;
 lv_subject_t * model_rev;
 lv_subject_t * model_link;
 lv_subject_t * model_link_count;
+lv_subject_t * model_link_via;
 
 #ifdef MODEL_EXTRA_ENTITIES
 static const entity_t extra[MODEL_EXTRA_ENTITY_COUNT] = { MODEL_EXTRA_ENTITIES };
@@ -583,6 +584,11 @@ void model_set_link(model_link_t link, int32_t count)
     set_int(model_link, link);
 }
 
+void model_set_link_via(model_via_t via)
+{
+    set_int(model_link_via, via);
+}
+
 void model_set_local_state(entity_t * e, int32_t on, int32_t level)
 {
     if(level >= 0) set_int(e->level, level);
@@ -733,6 +739,7 @@ void model_init(void)
     model_rev = int_subject();
     model_link = int_subject();
     model_link_count = int_subject();
+    model_link_via = int_subject();
     lv_subject_set_int(model_room, MODEL_ROOM_PANEL);
     lv_subject_set_int(model_climate, -1);
     lv_subject_set_int(model_hvac, -1);

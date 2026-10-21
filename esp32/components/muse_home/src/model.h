@@ -56,6 +56,14 @@ typedef enum {
     MODEL_LINK_TOO_LARGE,
 } model_link_t;
 
+/* Which Home Assistant endpoint the link uses (HA_SPEC 3.7). */
+typedef enum {
+    MODEL_VIA_NONE,         /* one endpoint configured (or the backend does not say): nothing to show */
+    MODEL_VIA_LOCAL,        /* the LAN address, with a fallback (remote or tailnet) configured */
+    MODEL_VIA_REMOTE,       /* the last resort: Home Assistant Cloud */
+    MODEL_VIA_TAILNET,      /* Home Assistant's tailnet address, through Tailscale */
+} model_via_t;
+
 /* Entity flags: HA_F_* (ha.h). */
 typedef struct {
     const char * id;      /* Home Assistant entity id: "light.ceiling", "switch.coffee" */
@@ -117,6 +125,7 @@ extern lv_subject_t * model_room;         /* the area shown (MODEL_ROOM_PANEL wi
 extern lv_subject_t * model_rev;          /* bumps on every catalogue change */
 extern lv_subject_t * model_link;         /* model_link_t */
 extern lv_subject_t * model_link_count;   /* ONLINE: entities; OFFLINE: seconds to the next attempt */
+extern lv_subject_t * model_link_via;     /* model_via_t (set before model_link when both change) */
 
 typedef struct {
     int32_t on, level, ct, sp_x10, hvac;  /* -1: unchanged */
@@ -185,5 +194,6 @@ void model_apply_catalog(const ha_catalog_t * cat);   /* the house changed: slot
 void model_apply_state(const ha_state_t * st);
 void model_apply_result(uint32_t tag, bool ok);
 void model_set_link(model_link_t link, int32_t count);
+void model_set_link_via(model_via_t via);   /* MODEL_VIA_NONE until a backend sets it */
 void model_set_default_room_id(const char * area_id); /* the setting, before or after the catalogue */
 void model_set_local_state(entity_t * e, int32_t on, int32_t level);   /* a local's backend: its confirmed state */

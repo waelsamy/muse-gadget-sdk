@@ -21,8 +21,9 @@
  * and a 40 px (portrait 44) Lottie (recoloured to the app's green) that plays once per live and is idle otherwise (R10).
  * Every change while parked is reported to nav (nav_mark_dirty), which keeps the page snapshot in step.
  *
- * Group 1 (HA_SPEC 7.4): Wi-Fi; Home Assistant (the link's state and a coloured dot; a tap retries while offline or
- * after a rejected token); Room (the panel's own room: a tap opens the room picker in "set default" mode).
+ * Group 1 (HA_SPEC 7.4): Wi-Fi; Home Assistant (the link's state, its endpoint when a fallback, the tailnet or the
+ * remote, is configured, and a coloured dot; a tap retries while offline or after a rejected token); Room (the panel's
+ * own room: a tap opens the room picker in "set default" mode).
  */
 #include "ui.h"
 #include "src/widgets/lottie/lv_lottie_private.h"
@@ -171,22 +172,30 @@ static void status_dot_create(lv_obj_t * row)
     lv_obj_center(ha_dot);
 }
 
-/* The Home Assistant row: the link's state, a dot in grey (not set up), amber (on its way, offline), green or red. */
+/* The Home Assistant row: the link's state, a dot in grey (not set up), amber (on its way, offline), green or red.
+ * With a fallback configured it also names the endpoint: "local", Tailscale or Home Assistant Cloud while on it. */
 static void link_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
     int32_t link = lv_subject_get_int(model_link);
     int32_t n = lv_subject_get_int(model_link_count);
-    char buf[64];
+    int32_t via = lv_subject_get_int(model_link_via);
+    const char * cloud = via == MODEL_VIA_REMOTE ? " via Home Assistant Cloud" :
+                         via == MODEL_VIA_TAILNET ? " via Tailscale" : "";
+    char buf[80];
     lv_color_t c = lv_color_hex(0xf5a524);
     switch(link) {
         case MODEL_LINK_NONE:
             lv_snprintf(buf, sizeof(buf), "Not set up \xc2\xb7 use the Muse app or USB");
             c = lv_color_hex(0x8a93a0);
             break;
-        case MODEL_LINK_CONNECTING: lv_snprintf(buf, sizeof(buf), "Connecting\xe2\x80\xa6"); break;
-        case MODEL_LINK_SYNCING: lv_snprintf(buf, sizeof(buf), "Syncing\xe2\x80\xa6"); break;
+        case MODEL_LINK_CONNECTING: lv_snprintf(buf, sizeof(buf), "Connecting%s\xe2\x80\xa6", cloud); break;
+        case MODEL_LINK_SYNCING: lv_snprintf(buf, sizeof(buf), "Syncing%s\xe2\x80\xa6", cloud); break;
         case MODEL_LINK_ONLINE:
-            lv_snprintf(buf, sizeof(buf), "Connected \xc2\xb7 %d devices", (int)n);
+            if(via == MODEL_VIA_REMOTE) lv_snprintf(buf, sizeof(buf), "Connected via Home Assistant Cloud");
+            else if(via == MODEL_VIA_TAILNET)
+                lv_snprintf(buf, sizeof(buf), "Connected via Tailscale \xc2\xb7 %d devices", (int)n);
+            else lv_snprintf(buf, sizeof(buf), "Connected \xc2\xb7 %s%d devices",
+                             via == MODEL_VIA_LOCAL ? "local \xc2\xb7 " : "", (int)n);
             c = C_GREEN;
             break;
         case MODEL_LINK_STARTING: lv_snprintf(buf, sizeof(buf), "Home Assistant is starting"); break;
@@ -396,6 +405,7 @@ static void group_network_create(lv_obj_t * screen)
     lv_obj_add_event_cb(ha, ha_tap_cb, LV_EVENT_CLICKED, NULL);
     lv_subject_add_observer_obj(model_link, link_observer_cb, lbl_ha, NULL);
     lv_subject_add_observer_obj(model_link_count, link_observer_cb, lbl_ha, NULL);
+    lv_subject_add_observer_obj(model_link_via, link_observer_cb, lbl_ha, NULL);
 
     lv_obj_t * room = row_create(g, &B_ROOM, "Room", &lbl_room);
     lv_obj_set_clickable(room, true);
