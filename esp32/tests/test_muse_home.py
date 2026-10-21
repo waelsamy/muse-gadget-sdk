@@ -1545,6 +1545,43 @@ static void each_probe_answers_for_itself(void) {
     assert(probes_deleted == 2 && seen("local answers again: back to local") && ha_endpoint() == HA_EP_LOCAL);
 }
 
+/* ha.url takes an http(s) or ws(s) URL only, never Home Assistant Cloud's (that's ha.remote's); the @ha line shows the
+ * URL as the setup commands' log does; and a Cloud host seeded as the local URL quiets the host logs as a remote
+ * does. */
+static void local_url_command(void) {
+    static const char *const refused[] = {
+        "192.0.2.10:8123", "DUMMYwifiPW99", "u:Passw0rd@192.0.2.10:8123", "ftp://192.0.2.10", "http://", "wss://",
+        "HTTP://192.0.2.10:8123",
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        assert(!strcmp(command("ha.url", refused[i]), "error: not an http(s) or ws(s) URL"));
+        assert(!nvs_value("ha_url"));
+    }
+    static const char *const cloud[] = {
+        REMOTE, "http://example.ui.nabu.casa:8123", "wss://u:p@example.ui.NABU.CASA./api/websocket",
+        "https://example.ui.nabu.casa?x=1",
+    };
+    for (size_t i = 0; i < sizeof(cloud) / sizeof(cloud[0]); i++) {
+        assert(!strcmp(command("ha.url", cloud[i]), "error: Home Assistant Cloud: use ha.remote"));
+        assert(!nvs_value("ha_url"));
+    }
+    assert(!strcmp(command("ha.url", "https://nabu.casa.example.org"), "ok: ha.connect applies it"));
+    assert(!strcmp(command("ha.url", LOCAL), "ok: ha.connect applies it") && !strcmp(nvs_value("ha_url"), LOCAL));
+    assert(!strcmp(command("ha.url", ""), "ok: ha.connect applies it") && !strcmp(nvs_value("ha_url"), ""));
+    local_url = "http://u:Passw0rd@100.64.0.1:8123";
+    start(NULL);
+    assert(strstr(status(), "\"url\":\"http://100.x.y.z:8123\"") && !strstr(status(), "Passw0rd"));
+    nvs_put("ha_url_remote", "");
+    nvs_put("ha_url", REMOTE);
+    ha_stop();
+    apply_settings();
+    assert(!ha_has_remote() && hosts_quiet());
+    nvs_put("ha_url", LOCAL);
+    ha_stop();
+    apply_settings();
+    assert(!hosts_quiet());
+}
+
 /* The console's @ha line at its longest. */
 static void longest_status(void) {
     s_info.st = HA_AUTH_FAILED;
@@ -1569,6 +1606,7 @@ int main(int argc, char **argv) {
     case 4: longest_status(); break;
     case 5: failover_tls_local(); break;
     case 6: each_probe_answers_for_itself(); break;
+    case 7: local_url_command(); break;
     default: return 2;
     }
     assert(!leaks);   /* neither the token nor the remote's host in any log line */
@@ -1842,7 +1880,8 @@ int ble_gatts_notify_custom(uint16_t conn_handle, uint16_t att_handle, struct os
 /* ---- the checks ---- */
 /* Any piece of a secret a line held. */
 static const char *const LEFT[] = {
-    "fake-token", "token-0123", "example", "nabu", "DUMMYSECRET", "Sunset", "beach", "abcd1234", "hunter2", "Passw0rd",
+    "fake-token", "token-0123", "example", "DUMMYSECRET", "Sunset", "beach", "abcd1234", "hunter2", "Passw0rd",
+    "DUMMYwifiPW", "pa/ss", "tskey",
 };
 static void nothing_left(const char *what) {
     char status[512];
@@ -1897,7 +1936,8 @@ static void by_name(const char *text, const char *name) {
     static const char *const answers[] = {
         "ok", "ok: ha.connect applies it", UNKNOWN, UNKNOWN_HA, "error: token too long", "error: URL too long",
         "error: not an https or wss URL", "error: not an http(s) or ws(s) URL", "error: not a POSIX TZ (e.g. <+04>-4)",
-        "error: too long",
+        "error: too long", "error: SSID too long", "error: host too long", "error: VM too long",
+        "error: Home Assistant Cloud: use ha.remote", "error: not a host name", "error: not a room",
     };
     const char *got = run(text);
     size_t n = strlen(name);
@@ -1926,7 +1966,13 @@ static void unknown_lines(void) {
     expect("ha.tokn:" TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
     expect("ha.remte " REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
     expect("ha.remte=" REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
-    expect("ha..token=" TOKEN, "cmd ha..token -> " UNKNOWN_HA, "ha..token: " UNKNOWN_HA);
+    expect("ha..token=" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.tokn_DUMMY12", "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
+    expect("wifi.pw-DUMMY123", "cmd wifi.pw -> " UNKNOWN, "wifi.pw: " UNKNOWN);
+    expect("home.DUMMYpw123", "cmd home. -> " UNKNOWN, "home.: " UNKNOWN);
+    expect("test.DUMMY12345", "cmd test. -> " UNKNOWN, "test.: " UNKNOWN);
+    expect("hatch.tok+DUMMY1", "cmd hatch.tok -> " UNKNOWN, "hatch.tok: " UNKNOWN);
+    expect("ts.authk3y.DUMMY", "cmd ts.authk -> " UNKNOWN, "ts.authk: " UNKNOWN);
     expect(" > ha.tokn\t" TOKEN, "cmd ha.tokn -> " UNKNOWN, "ha.tokn: " UNKNOWN);
     expect("wifi.pas " PASS, "cmd wifi.pas -> " UNKNOWN, "wifi.pas: " UNKNOWN);
     expect("hatch.tokn=" SDK, "cmd hatch.tokn -> " UNKNOWN, "hatch.tokn: " UNKNOWN);
@@ -2030,6 +2076,49 @@ static void value_lines(void) {
     expect("wifi.connect=" PASS, "cmd wifi.connect -> ok", "wifi.connect: ok");
     expect("hatch.test=" SDK, "cmd hatch.test -> ok", "hatch.test: ok");
     expect("ha.forget=" TOKEN, "cmd ha.forget -> ok", "ha.forget: ok");
+    /* Taken, but not logged: a second command on the line, whatever joins it. */
+    static const char *const joined[] = {
+        "wifi.ssid=Home wifi.pass=" PASS, "wifi.ssid=Home;wifi.pass=" PASS, "wifi.ssid=Home\twifi.pass " PASS,
+        "wifi.ssid=Home WIFI.PASS " PASS, "wifi.ssid=Home>sdk_token " PASS,
+    };
+    for (size_t i = 0; i < sizeof(joined) / sizeof(joined[0]); i++) {
+        expect(joined[i], "cmd wifi.ssid -> ok", "wifi.ssid: ok");
+    }
+    expect("hatch.host=hatch.local hatch.token=" SDK, "cmd hatch.host -> error: not a host name",
+           "hatch.host: error: not a host name");
+    expect("hatch.host=hatch.local;" PASS, "cmd hatch.host -> error: not a host name",
+           "hatch.host: error: not a host name");
+    expect("ha.room=reception ha.token=" TOKEN, "cmd ha.room -> error: not a room", "ha.room: error: not a room");
+    expect("ha.room=reception ha.token " TOKEN, "cmd ha.room -> ok", "ha.room: ok");
+    expect("ha.url=http://192.0.2.10:8123 ha.remote=" REMOTE, "cmd ha.url -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("wifi.forget=Home;ha.token+" TOKEN, "cmd wifi.forget -> ok", "wifi.forget: ok");
+    /* Refused, so neither kept nor logged: more than the setting holds, or a URL ha.url doesn't take. */
+    char longer[160], pending[sizeof(s_pending_ssid)];
+    snprintf(pending, sizeof(pending), "%s", s_pending_ssid);
+    snprintf(longer, sizeof(longer), "wifi.ssid=%s%s%s", TOKEN, SDK, PASS);   /* past MUSE_SSID_MAX */
+    expect(longer, "cmd wifi.ssid -> error: SSID too long", "wifi.ssid: error: SSID too long");
+    assert(!strcmp(s_pending_ssid, pending));
+    snprintf(longer, sizeof(longer), "wifi.forget=%s%s%s", TOKEN, SDK, PASS);
+    expect(longer, "cmd wifi.forget -> error: SSID too long", "wifi.forget: error: SSID too long");
+    snprintf(longer, sizeof(longer), "hatch.host=%s%s%s%s", SDK, PASS, SDK, PASS);   /* past MUSE_HOST_MAX */
+    expect(longer, "cmd hatch.host -> error: host too long", "hatch.host: error: host too long");
+    snprintf(longer, sizeof(longer), "hatch.vm=%s%s%s%s", SDK, PASS, SDK, PASS);
+    expect(longer, "cmd hatch.vm -> error: VM too long", "hatch.vm: error: VM too long");
+    char exact[64];
+    snprintf(exact, sizeof(exact), "wifi.ssid=%.*s", MUSE_SSID_MAX, "Network-name-that-is-32-bytes-ok!");
+    char want[96];
+    snprintf(want, sizeof(want), "cmd %s -> ok", exact);
+    expect(exact, want, "wifi.ssid: ok");
+    static const char *const not_urls[] = {
+        "ha.url=DUMMYwifiPW99", "ha.url=u:DUMMYpass@192.0.2.10:8123", "ha.url=192.0.2.10:8123",
+    };
+    for (size_t i = 0; i < sizeof(not_urls) / sizeof(not_urls[0]); i++) {
+        expect(not_urls[i], "cmd ha.url -> error: not an http(s) or ws(s) URL",
+               "ha.url: error: not an http(s) or ws(s) URL");
+    }
+    expect("ha.url=" REMOTE, "cmd ha.url -> error: Home Assistant Cloud: use ha.remote",
+           "ha.url: error: Home Assistant Cloud: use ha.remote");
 }
 
 /* In a logged value a URL's user:password@ goes, and a tailnet address (100.64.0.0/10) shows as 100.x.y.z. */
@@ -2038,9 +2127,11 @@ static void redacted_values(void) {
            "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it", "ha.url: ok: ha.connect applies it");
     expect("ha.url=http://100.64.0.1:8123", "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
-    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x?y=100.101.102.103",
-           "cmd ha.url=https://100.x.y.z:8123/x?y=100.x.y.z -> ok: ha.connect applies it",
+    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x/100.101.102.103",
+           "cmd ha.url=https://100.x.y.z:8123/x/100.x.y.z -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
+    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x?y=100.101.102.103", "cmd ha.url -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");   /* an '=': taken, not logged */
     expect("hatch.host=100.101.102.103", "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
     assert(!strcmp(host_set, "100.101.102.103"));
     char line[96];
@@ -2048,15 +2139,43 @@ static void redacted_values(void) {
         snprintf(line, sizeof(line), "hatch.host=100.%d.%d.%d:8000", b, 255 - b, b - 64);
         expect(line, "cmd hatch.host=100.x.y.z:8000 -> ok", "hatch.host: ok");
     }
-    static const char *const outside[] = {
-        "100.63.255.255", "100.128.0.1", "2100.65.0.1", "100.64.0", "100.64.0.1000",
-    };
+    static const char *const outside[] = { "100.63.255.255", "100.128.0.1", "192.0.2.10", "0.0.0.0" };
     char want[96];
     for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++) {
         snprintf(line, sizeof(line), "hatch.host=%s", outside[i]);
         snprintf(want, sizeof(want), "cmd hatch.host=%s -> ok", outside[i]);
         expect(line, want, "hatch.host: ok");
     }
+    /* Numeric hosts that aren't plain dotted quads, which lwIP may read as a tailnet address, all masked. */
+    static const char *const numeric[] = {
+        "100.64.1", "1681915905", "0x64.0x40.0.1", "100.0100.0.1", "0144.0100.0.1", "2100.65.0.1", "100.64.0.1000",
+    };
+    for (size_t i = 0; i < sizeof(numeric) / sizeof(numeric[0]); i++) {
+        snprintf(line, sizeof(line), "hatch.host=%s:8000", numeric[i]);
+        expect(line, "cmd hatch.host=x.x.x.x:8000 -> ok", "hatch.host: ok");
+        snprintf(line, sizeof(line), "ha.url=http://%s:8123", numeric[i]);
+        expect(line, "cmd ha.url=http://x.x.x.x:8123 -> ok: ha.connect applies it",
+               "ha.url: ok: ha.connect applies it");
+    }
+    expect("hatch.host=1.2.3", "cmd hatch.host=x -> ok", "hatch.host: ok");
+    /* Elsewhere a number is a number. */
+    expect("wifi.ssid=1681915905", "cmd wifi.ssid=1681915905 -> ok", "wifi.ssid: ok");
+    /* Tailscale's IPv6 range, MagicDNS names and Home Assistant Cloud hosts, in any value. */
+    expect("ha.url=http://[fd7a:115c:a1e0:beef:cafe::1]:8123", "cmd ha.url=http://[fd7a:115c:a1e0:x]:8123 -> ok: "
+           "ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    expect("hatch.host=FD7A:115C:A1E0::beef", "cmd hatch.host=FD7A:115C:A1E0:x -> ok", "hatch.host: ok");
+    expect("hatch.host=panel.tailnet-abc.ts.net:8000", "cmd hatch.host=x.ts.net:8000 -> ok", "hatch.host: ok");
+    expect("ha.url=https://panel.tailnet-abc.TS.NET.:8123", "cmd ha.url=https://x.TS.NET.:8123 -> ok: ha.connect "
+           "applies it", "ha.url: ok: ha.connect applies it");
+    expect("wifi.ssid=example.ui.nabu.casa", "cmd wifi.ssid=x.nabu.casa -> ok", "wifi.ssid: ok");
+    expect("ha.room=a.b.ts.net", "cmd ha.room=x.ts.net -> ok", "ha.room: ok");
+    /* A URL's user:password@ up to its last '@', a '/' in it too; without a scheme only a user:password@. */
+    expect("ha.url=http://u:pa/ss@192.0.2.10:8123", "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("ha.url=http://u:Pass@w0rd@192.0.2.10:8123", "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect "
+           "applies it", "ha.url: ok: ha.connect applies it");
+    expect("hatch.host=u:DUMMYpass@hatch.local", "cmd hatch.host=hatch.local -> ok", "hatch.host: ok");
+    expect("hatch.host=hatch@home.local", "cmd hatch.host=hatch@home.local -> ok", "hatch.host: ok");
 }
 
 /* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */
@@ -2087,7 +2206,7 @@ static void ble_writes(void) {
     assert(write_cmd(big, CMD_MAX + 1) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN && !logs[0] && !notified[0]);
     memset(big, 'a', CMD_MAX);
     memcpy(big, "wifi.ssid=", 10);
-    assert(write_cmd(big, CMD_MAX) == 0 && !strncmp(logged(), "cmd wifi.ssid=aaaa", 18));
+    assert(write_cmd(big, CMD_MAX) == 0 && !strcmp(logged(), "cmd wifi.ssid -> error: SSID too long"));
     static const char *const ones[][2] = {
         { "ha.token=x\r\n", "ha.token=x" }, { "wifi.ssid=Home\n\r\n", "wifi.ssid=Home" }, { "home.tz=", "home.tz=" },
         { "\r\n", "" }, { "", "" },
@@ -2113,6 +2232,50 @@ static void ble_writes(void) {
     assert(strstr(status, "\"last\":\"wifi.pass: " UNKNOWN "\""));
 }
 
+/* ---- the serial console: muse_input.c's read_line() on a fake UART ---- */
+static const char *uart;
+bool muse_console_getc(uint8_t *c) {
+    if (!*uart) return false;
+    *c = (uint8_t)*uart++;
+    return true;
+}
+@READ_LINE@
+/* serial_task()'s path for '>' lines, any other byte ignored as there: each line read, then run (and wiped). */
+static void serial(const char *input) {
+    static char line[1024];   /* SERIAL_LINE */
+    uart = input;
+    clear();
+    uint8_t c;
+    while (muse_console_getc(&c)) {
+        if (c == '>') {
+            read_line(line, sizeof(line));
+            muse_ble_command(line);
+        }
+    }
+}
+/* A line per CR, LF or CR LF: a terminal sending CR alone runs each command as typed, and none rides on another's
+ * logged value. */
+static void serial_lines(void) {
+    static const char *const ends[] = { "\r", "\n", "\r\n" };
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        char input[160];
+        snprintf(input, sizeof(input), ">wifi.ssid=Home%s>wifi.pass=DUMMYwifiPW99%s>wifi.connect%s", ends[i], ends[i],
+                 ends[i]);
+        serial(input);
+        assert(strstr(logs, "muse_ble: cmd wifi.ssid=Home -> ok\n") && strstr(logs, "muse_ble: cmd wifi.pass -> ok\n"));
+        assert(strstr(logs, "muse_ble: cmd wifi.connect -> ok\n") && !strcmp(ssid_set, "Home"));
+        assert(!strcmp(s_pending_pass, "DUMMYwifiPW99"));
+        nothing_left("serial lines");
+    }
+    serial(">ha.url=http://192.0.2.10:8123\r>ts.authkey=tskey-auth-DUMMY0123\r>hatch.host=hatch.local\r"
+           ">hatch.token=" SDK "\r");
+    assert(strstr(logs, "muse_ble: cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it\n"));
+    assert(strstr(logs, "muse_ble: cmd ts.authkey -> " UNKNOWN "\n"));
+    assert(strstr(logs, "muse_ble: cmd hatch.host=hatch.local -> ok\n") && !strcmp(host_set, "hatch.local"));
+    assert(strstr(logs, "muse_ble: cmd hatch.token -> ok\n"));
+    nothing_left("serial lines");
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("TZ");
@@ -2124,6 +2287,7 @@ int main(int argc, char **argv) {
     case 3: value_lines(); break;
     case 4: redacted_values(); break;
     case 5: ble_writes(); break;
+    case 6: serial_lines(); break;
     default: return 2;
     }
     return 0;
@@ -3725,9 +3889,13 @@ class SetupCommandLog(unittest.TestCase):
             compile_c("http_parser", parser / "http_parser.c", [parser], ["-std=gnu11", "-w"]),
             compile_c("clock", CLOCK_COMMAND_ONLY, [headers("clock", CLOCK_FAKE_HEADERS), HOME / "include", HOME],
                       flags),
+            compile_c("redact", HOME / "muse_home_redact.c", [HOME / "include"], flags),
         ]
         sdk = re.search(r'^#define COMMAND ("[^"]*")$', (ROOT / "main/sdk_token_console.c").read_text(), re.M)
+        read_line = re.search(r"^static bool read_line\(char \*buf, size_t cap\)\n\{\n.*?^\}\n",
+                              (MUSE / "muse_input.c").read_text(), re.M | re.S)
         source = BLE_COMMAND_TESTS.replace("@SDK_TOKEN_COMMAND@", sdk.group(1))
+        source = source.replace("@READ_LINE@", read_line.group(0))
         cls.binary = build(tmp, "ble_commands", [source, *objects],
                            [headers("ble", BLE_FAKE_HEADERS), MUSE, HOME / "include"])
 
@@ -3755,6 +3923,11 @@ class SetupCommandLog(unittest.TestCase):
 
     def test_a_ble_write_runs_as_one_line_and_its_buffer_is_wiped_whatever_happens(self):
         self.run_case(5)
+
+    def test_a_serial_line_ends_at_a_cr_or_an_lf_whatever_the_terminal_sends(self):
+        # muse_input.c's read_line() as it is: a terminal whose Enter sends CR alone (screen, minicom, PuTTY) mustn't
+        # join the next command, a secret's among them, to the logged value of this one.
+        self.run_case(6)
 
     def test_every_command_the_dispatchers_take_is_in_the_lists(self):
         # A command added without its name in COMMANDS or NAMES would log as "?", and VALUE_LOGGED takes only commands
@@ -3841,8 +4014,8 @@ class HomeAssistantFailover(unittest.TestCase):
                             "-o", str(objects[-1])], check=True, capture_output=True)
         # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning.
         cls.includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", parser, JSON]
-        cls.binary = build(tmp, "ha_port_test", [HA_PORT_TESTS, HOME / "src/ha.c", *objects], cls.includes,
-                           extra=["-Wno-unused-parameter"])
+        cls.binary = build(tmp, "ha_port_test", [HA_PORT_TESTS, HOME / "src/ha.c", HOME / "muse_home_redact.c",
+                                                 *objects], cls.includes, extra=["-Wno-unused-parameter"])
 
     @classmethod
     def tearDownClass(cls):
@@ -3865,6 +4038,9 @@ class HomeAssistantFailover(unittest.TestCase):
 
     def test_an_https_lan_address_gets_its_own_client_and_a_tls_probe(self):
         self.run_case(5)
+
+    def test_url_command_takes_lan_urls_only_and_the_status_redacts_it(self):
+        self.run_case(7)
 
     def test_a_later_probe_never_reports_the_last_ones_answer(self):
         # ws_probe() resets s_probe.done: without that, the HA task would delete the next probe's task while it

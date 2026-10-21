@@ -263,9 +263,12 @@ else the Kconfig seed):
 | `ha_cat` | | the catalogue cache: rooms and names show at boot, states "unknown" until the sync |
 
 The commands work over USB serial and the BLE CMD characteristic.
-`>ha.connect` applies a new URL, token or remote URL, `>ha.forget` erases
-the four settings, `>ha.status` prints `@ha {...}` (never the token or the
-remote URL). The token and the remote URL are never echoed or logged.
+`ha.url` takes only an `http://`, `https://`, `ws://` or `wss://` URL, and
+refuses a Home Assistant Cloud one (`error: Home Assistant Cloud: use
+ha.remote`). `>ha.connect` applies a new URL, token or remote URL,
+`>ha.forget` erases the four settings, `>ha.status` prints `@ha {...}` with
+the URL redacted as the command log shows it (never the token or the remote
+URL). The token and the remote URL are never echoed or logged.
 Seeds belong only in a build directory's `sdkconfig`, never in `devices/`:
 a bin built with a token seed holds it, and the remote URL is private too.
 `CONFIG_MUSE_HOME_HA_DEBUG` adds `>ha.req=ID,on=1,level=30,ct=2700,sp=215`,

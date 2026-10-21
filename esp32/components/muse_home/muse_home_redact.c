@@ -1,0 +1,161 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "muse_home_redact.h"
+
+#include <ctype.h>
+#include <stddef.h>
+#include <string.h>
+#include <strings.h>
+
+#define TAILNET_MASK "100.x.y.z"
+#define TAILNET6 "fd7a:115c:a1e0:"
+#define NUMERIC_MASK "x.x.x.x"
+
+/* text[at, at + n) becomes mask, which is no longer than n. */
+static void put(char *text, size_t at, size_t n, const char *mask)
+{
+    size_t m = strlen(mask);
+    memmove(text + at + m, text + at + n, strlen(text + at + n) + 1);
+    memcpy(text + at, mask, m);
+}
+
+static bool digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static bool host_char(char c)
+{
+    return isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_';
+}
+
+/* Up to three digits from *p making lo..hi. */
+static bool octet(const char **p, int lo, int hi)
+{
+    int n = 0, k = 0;
+    while (k < 3 && digit(**p)) {
+        n = n * 10 + *(*p)++ - '0';
+        k++;
+    }
+    return k && n >= lo && n <= hi;
+}
+
+/* Four decimal parts of 0-255, none with a leading zero. */
+static bool dotted_quad(const char *s, size_t n)
+{
+    const char *end = s + n;
+    for (int part = 0; part < 4; part++) {
+        if (part && (s == end || *s++ != '.')) {
+            return false;
+        }
+        const char *start = s;
+        int v = 0;
+        while (s < end && digit(*s) && s - start < 3) {
+            v = v * 10 + *s++ - '0';
+        }
+        if (s == start || v > 255 || (*start == '0' && s - start > 1)) {
+            return false;
+        }
+    }
+    return s == end;
+}
+
+/* Up to the last '@' after the scheme; without one only a "user:password@", as an SSID or a host may hold an '@' of
+ * its own. */
+static void strip_userinfo(char *text)
+{
+    char *scheme = strstr(text, "://");
+    char *host = scheme ? scheme + 3 : text;
+    char *at = strrchr(host, '@');
+    if (at && (scheme || memchr(host, ':', (size_t)(at - host)))) {
+        memmove(host, at + 1, strlen(at + 1) + 1);
+    }
+}
+
+/* The host, after any scheme and up to a port or a path: digits, hex digits, 'x' and dots starting with a digit, and
+ * not a plain dotted quad. NUMERIC_MASK, or "x" where it wouldn't fit. */
+static void mask_numeric_host(char *text)
+{
+    char *scheme = strstr(text, "://");
+    char *host = scheme ? scheme + 3 : text;
+    size_t n = strcspn(host, ":/?#");
+    if (!n || !digit(*host) || strspn(host, "0123456789abcdefABCDEFxX.") < n || dotted_quad(host, n)) {
+        return;
+    }
+    put(text, (size_t)(host - text), n, n >= strlen(NUMERIC_MASK) ? NUMERIC_MASK : "x");
+}
+
+static void mask_tailnet(char *text)
+{
+    for (char *s = text; (s = strstr(s, "100.")) != NULL; s++) {
+        const char *p = s + 4;
+        if ((s == text || !digit(s[-1])) && octet(&p, 64, 127) && *p++ == '.' && octet(&p, 0, 255) && *p++ == '.' &&
+            octet(&p, 0, 255) && !digit(*p)) {
+            put(text, (size_t)(s - text), (size_t)(p - s), TAILNET_MASK);
+        }
+    }
+}
+
+/* What follows Tailscale's IPv6 prefix, in each address in it. */
+static void mask_tailnet6(char *text)
+{
+    size_t k = strlen(TAILNET6);
+    for (char *s = text; *s; s++) {
+        if (strncasecmp(s, TAILNET6, k) || (s > text && (isxdigit((unsigned char)s[-1]) || s[-1] == ':'))) {
+            continue;
+        }
+        char *e = s + k;
+        while (isxdigit((unsigned char)*e) || *e == ':' || *e == '.') {
+            e++;
+        }
+        if (e > s + k) {
+            put(text, (size_t)(s + k - text), (size_t)(e - s - k), "x");
+        }
+        s += k - 1;
+    }
+}
+
+/* Each host name ending in suffix (a trailing dot aside): what comes before the suffix as "x". */
+static void mask_suffix(char *text, const char *suffix)
+{
+    size_t k = strlen(suffix);
+    for (size_t i = 0; text[i]; i++) {
+        if (!host_char(text[i]) || (i && host_char(text[i - 1]))) {
+            continue;
+        }
+        size_t n = 0;
+        while (host_char(text[i + n])) {
+            n++;
+        }
+        size_t t = text[i + n - 1] == '.' ? n - 1 : n;
+        if (t > k && !strncasecmp(text + i + t - k, suffix, k)) {
+            put(text, i, t - k, "x");
+        }
+    }
+}
+
+void muse_home_redact(char *text, bool url)
+{
+    if (url) {
+        strip_userinfo(text);
+        mask_numeric_host(text);
+    }
+    mask_tailnet(text);
+    mask_tailnet6(text);
+    mask_suffix(text, ".ts.net");
+    mask_suffix(text, ".nabu.casa");
+}

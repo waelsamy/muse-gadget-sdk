@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -31,6 +32,7 @@
 #if CONFIG_MUSE_HOME_PANEL
 #include "muse_home.h"
 #endif
+#include "muse_home_redact.h"
 #include "muse_link.h"
 #include "muse_settings.h"
 #include "muse_state.h"
@@ -129,31 +131,33 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
-/* The only commands whose value is logged, once the command has taken it ("ok"), and through redact_value(): none of
- * them takes a secret. Every other line, a secret's, a misspelled or an unknown one, is logged by its name alone
- * (shown_name()), and s_last (the STATUS result) never holds a value. */
+/* The only commands whose value is logged, once the command has taken it ("ok"), unless it holds an '=' or a command's
+ * name (a second command on the line: loggable()), and through muse_home_redact(): none of them takes a secret, and
+ * none takes more than it keeps. Every other line, a secret's, a misspelled or an unknown one, is logged by its name
+ * alone (shown_name()), and s_last (the STATUS result) never holds a value. */
 static const char *const VALUE_LOGGED[] = {
     "wifi.ssid", "wifi.forget", "hatch.host", "hatch.vm", "volume", "speaker", "mic_gain", "brightness", "sleep",
     "home.tz", "ha.url", "ha.room", "ha.req", "ha.test",
 };
 
 /* Every command's name in a namespace, with the console's sdk_token (sdk_token_console.c) and the Tailscale build's
- * ts.authkey: a line starting with one shows that name, whatever follows it ("wifi.passhunter2" shows "wifi.pass"). */
+ * ts.authkey: a line starting with one shows that name, whatever follows it ("wifi.passhunter2" shows "wifi.pass").
+ * A value holding one isn't logged. */
 static const char *const COMMANDS[] = {
     "wifi.ssid", "wifi.pass", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.token", "hatch.token+",
     "hatch.test", "test.loopback", "home.tz", "ha.url", "ha.token", "ha.token+", "ha.room", "ha.remote", "ha.connect",
     "ha.forget", "ha.status", "ha.req", "ha.test", "ha.drop", "ts.authkey", "sdk_token",
 };
 
-/* Any other name shows only if it looks like a command, as a misspelled one does: in one of these namespaces, or one of
- * these names exactly. Else "?": a password or a token typed on its own looks like nothing here. */
+/* Any other name shows only if it looks like a command, as a misspelled one does: one of these namespaces and the
+ * lowercase letters after it ("ha.tokn_x" shows "ha.tokn", "home.Abc" "home."), or one of these names exactly. Else
+ * "?": a password or a token typed on its own looks like nothing here. */
 static const char *const NAMESPACES[] = { "wifi.", "hatch.", "ha.", "home.", "ts.", "test." };
 static const char *const NAMES[] = { "volume", "speaker", "mic_gain", "brightness", "sleep", "status", "power" };
 
 static const char UNKNOWN_COMMAND[] = "error: unknown command or bad value";
 #define COMMAND_NAME_CHARS "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"
 #define COMMAND_NAME_MAX 16   /* longer than any command's name: a token pasted on its own, say */
-#define TAILNET_MASK "100.x.y.z"
 
 static bool listed(const char *const *list, size_t count, const char *name)
 {
@@ -174,8 +178,9 @@ static const char *line_start(const char *line)
     return line;
 }
 
-/* What a line shows of itself, past line_start(): the longest command its name starts with, else the name if it looks
- * like a command and is no longer than any command's, else "?". Ends the name in the line. */
+/* What a line shows of itself, past line_start(): the longest command its name starts with, else, if the name is no
+ * longer than any command's, its namespace and the lowercase letters after it or one of NAMES, else "?". Ends what it
+ * shows in the line. */
 static const char *shown_name(char *line)
 {
     char *name = line + (line_start(line) - line);
@@ -195,45 +200,34 @@ static const char *shown_name(char *line)
         return "?";
     }
     for (size_t i = 0; i < sizeof(NAMESPACES) / sizeof(NAMESPACES[0]); i++) {
-        if (!strncmp(name, NAMESPACES[i], strlen(NAMESPACES[i]))) {
+        size_t k = strlen(NAMESPACES[i]);
+        if (!strncmp(name, NAMESPACES[i], k)) {
+            while (name[k] >= 'a' && name[k] <= 'z') {
+                k++;
+            }
+            name[k] = '\0';
             return name;
         }
     }
     return listed(NAMES, sizeof(NAMES) / sizeof(NAMES[0]), name) ? name : "?";
 }
 
-/* Up to three digits from *p making lo..hi. */
-static bool octet(const char **p, int lo, int hi)
+/* A value that may be logged: no '=' and no command's name, in any case, so no second command typed on the same line
+ * (after a space, a ';' or a line break the serial console took for part of it) shows its value. */
+static bool loggable(const char *v)
 {
-    int n = 0, k = 0;
-    while (k < 3 && **p >= '0' && **p <= '9') {
-        n = n * 10 + *(*p)++ - '0';
-        k++;
+    if (strchr(v, '=')) {
+        return false;
     }
-    return k && n >= lo && n <= hi;
-}
-
-/* A logged value: a URL without its user:password@, and every tailnet address (100.64.0.0/10) as TAILNET_MASK, which
- * is shorter than any of them. */
-static void redact_value(char *v)
-{
-    char *host = strstr(v, "://");
-    if (host) {
-        host += 3;
-        char *at = strchr(host, '@');
-        char *slash = strchr(host, '/');
-        if (at && (!slash || at < slash)) {
-            memmove(host, at + 1, strlen(at + 1) + 1);
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
+        size_t k = strlen(COMMANDS[i]);
+        for (const char *s = v; *s; s++) {
+            if (!strncasecmp(s, COMMANDS[i], k)) {
+                return false;
+            }
         }
     }
-    for (char *s = v; (s = strstr(s, "100.")) != NULL; s++) {
-        const char *p = s + 4;
-        if ((s == v || s[-1] < '0' || s[-1] > '9') && octet(&p, 64, 127) && *p++ == '.' && octet(&p, 0, 255) &&
-            *p++ == '.' && octet(&p, 0, 255) && (*p < '0' || *p > '9')) {
-            memmove(s + strlen(TAILNET_MASK), p, strlen(p) + 1);
-            memcpy(s, TAILNET_MASK, strlen(TAILNET_MASK));
-        }
-    }
+    return true;
 }
 
 static void run_command(char *cmd)
@@ -256,8 +250,12 @@ static void run_command(char *cmd)
 #endif
 
     if (!strcmp(cmd, "wifi.ssid")) {
-        strlcpy(s_pending_ssid, v, sizeof(s_pending_ssid));
-        s_pending_pass[0] = '\0';
+        if (strlen(v) > MUSE_SSID_MAX) {
+            res = "error: SSID too long";
+        } else {
+            strlcpy(s_pending_ssid, v, sizeof(s_pending_ssid));
+            s_pending_pass[0] = '\0';
+        }
     } else if (!strcmp(cmd, "wifi.pass")) {
         strlcpy(s_pending_pass, v, sizeof(s_pending_pass));
     } else if (!strcmp(cmd, "wifi.connect")) {
@@ -268,15 +266,27 @@ static void run_command(char *cmd)
             muse_settings_set_wifi(s_pending_ssid, s_pending_pass);
         }
     } else if (!strcmp(cmd, "wifi.forget")) {
-        if (v[0]) {
+        if (strlen(v) > MUSE_SSID_MAX) {
+            res = "error: SSID too long";
+        } else if (v[0]) {
             muse_wifi_forget(v);   /* just that one */
         } else {
             muse_settings_set_wifi("", "");   /* every saved network */
         }
     } else if (!strcmp(cmd, "hatch.host")) {
-        muse_settings_set_hatch_host(v);
+        if (strlen(v) > MUSE_HOST_MAX) {
+            res = "error: host too long";
+        } else if (strpbrk(v, " \t;=")) {
+            res = "error: not a host name";   /* a second command on the line, say: never kept for STATUS to show */
+        } else {
+            muse_settings_set_hatch_host(v);
+        }
     } else if (!strcmp(cmd, "hatch.vm")) {
-        muse_settings_set_hatch_vm(v);
+        if (strlen(v) > MUSE_VM_MAX) {
+            res = "error: VM too long";
+        } else {
+            muse_settings_set_hatch_vm(v);
+        }
     } else if (!strcmp(cmd, "hatch.token") || !strcmp(cmd, "hatch.token+")) {
         if (muse_settings_set_hatch_token(v, cmd[11] == '+') != ESP_OK) {
             res = "error: token too long";
@@ -309,11 +319,12 @@ static void run_command(char *cmd)
 
     /* A value only from VALUE_LOGGED, redacted; any other line by its name (shown_name()). Then the line goes. */
     bool value = has_value && !strncmp(res, "ok", 2) &&
-                 listed(VALUE_LOGGED, sizeof(VALUE_LOGGED) / sizeof(VALUE_LOGGED[0]), cmd);
+                 listed(VALUE_LOGGED, sizeof(VALUE_LOGGED) / sizeof(VALUE_LOGGED[0]), cmd) && loggable(v);
+    bool url = !strcmp(cmd, "ha.url") || !strcmp(cmd, "hatch.host");
     const char *name = shown_name(cmd);
     snprintf(s_last, sizeof(s_last), "%s: %s", name, res);
     if (value) {
-        redact_value(v);
+        muse_home_redact(v, url);
         ESP_LOGI(TAG, "cmd %s=%s -> %s", name, v, res);
     } else {
         ESP_LOGI(TAG, "cmd %s -> %s", name, res);

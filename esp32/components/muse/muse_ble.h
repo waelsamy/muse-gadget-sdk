@@ -73,13 +73,16 @@ void muse_ble_forget_all(void);
  * serial console uses it for USB setup. The log shows a value only for
  * wifi.ssid, wifi.forget, hatch.host, hatch.vm, volume, speaker, mic_gain,
  * brightness, sleep, home.tz, ha.url, ha.room, ha.req and ha.test, once the
- * command has taken it, without a URL's user:password@ and with any tailnet
- * address (100.64.0.0/10) as 100.x.y.z. Any other line, a secret's (wifi.pass,
- * hatch.token, ha.token, ha.remote, sdk_token...), a misspelled or an unknown
- * one, is logged by its name: the command it starts with, else a name that
- * looks like one (wifi., hatch., ha., home., ts., test. or a plain command
- * name, up to 16 characters), else "?". The STATUS result (and its notify)
- * holds only that name and the result. The line is wiped once run. */
+ * command has taken it (a value longer than the setting keeps is refused),
+ * only if it holds no '=' and no command's name, and through
+ * muse_home_redact(): no URL's user:password@, and tailnet addresses,
+ * MagicDNS names and Home Assistant Cloud hosts masked. Any other line, a
+ * secret's (wifi.pass, hatch.token, ha.token, ha.remote, sdk_token...), a
+ * misspelled or an unknown one, is logged by its name: the command it starts
+ * with, else, from a name of up to 16 characters, a namespace (wifi., hatch.,
+ * ha., home., ts., test.) and the lowercase letters after it, or a plain
+ * command name, else "?". The STATUS result (and its notify) holds only that
+ * name and the result. The line is wiped once run. */
 void muse_ble_command(char *cmd);
 /* The STATUS characteristic's JSON; returns its length, as snprintf does. */
 int muse_ble_status_json(char *out, size_t len);

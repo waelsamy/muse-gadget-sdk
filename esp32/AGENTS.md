@@ -358,11 +358,15 @@ CMD write, and a USB serial `>` line the console doesn't take itself (as it
 takes `status` or `sdk_token=`), goes through `run_command()` in
 `components/muse/muse_ble.c`. That logs a value only for the commands in its
 `VALUE_LOGGED` list (`ha.url` and `ha.room`, never `ha.token` or
-`ha.remote`), once the command has taken it, without a URL's
-`user:password@` and with any tailnet address as `100.x.y.z`. Any other
-line, secret, misspelled or unknown, is logged by a name that looks like a
-command, or `?`; the STATUS result holds only that name and the result, and
-every line is wiped. A new setup command's name goes in `COMMANDS` (or
+`ha.remote`), once the command has taken it, only if it holds no `=` or
+command name (a second command on the line), and through
+`muse_home_redact()` in `components/muse_home`: no URL's `user:password@`,
+any tailnet address as `100.x.y.z`, and Tailscale's IPv6 range, `*.ts.net`
+and `*.nabu.casa` hosts masked. Any other line, secret, misspelled or
+unknown, is logged by a name that looks like a command (a namespace and the
+lowercase letters after it), or `?`; the STATUS result holds only that name
+and the result, and every line is wiped. A serial line ends at a CR or an
+LF, so a terminal that sends CR alone never joins two. A new setup command's name goes in `COMMANDS` (or
 `NAMES`), and in `VALUE_LOGGED` only if its value is never a secret:
 `tests/test_muse_home.py` checks both against the dispatchers. Docs and
 tests use placeholders: `https://example.ui.nabu.casa`, and for tailnet

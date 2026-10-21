@@ -35,11 +35,13 @@
  */
 #include "muse_home.h"
 #include "muse_home_priv.h"
+#include "muse_home_redact.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -844,8 +846,32 @@ static void *psram_alloc(size_t n)
     return p ? p : malloc(n);
 }
 
+/* Whether the URL's host is Home Assistant Cloud's (*.nabu.casa): private, as the remote URL is (HA_SPEC 4.2). */
+static bool cloud_host(const char *url)
+{
+    static const char suffix[] = ".nabu.casa";
+    const char *host = strstr(url, "://");
+    host = host ? host + 3 : url;
+    size_t n = strcspn(host, "/?#");
+    for (size_t i = n; i > 0; i--) {
+        if (host[i - 1] == '@') {
+            host += i;
+            n -= i;
+            break;
+        }
+    }
+    size_t port = strcspn(host, ":");
+    n = port < n ? port : n;
+    if (n && host[n - 1] == '.') {
+        n--;
+    }
+    size_t k = sizeof(suffix) - 1;
+    return n > k && !strncasecmp(host + n - k, suffix, k);
+}
+
 /* esp-tls, the WebSocket transport and its client name the host they connect to in some error lines (esp-tls on a
- * DNS failure). The remote's host is private (HA_SPEC 4.2): while one is set, those three log nothing. */
+ * DNS failure). The remote's host is private (HA_SPEC 4.2), and so is a local URL's on Home Assistant Cloud (a seed:
+ * ha.url refuses one): while either is set, those three log nothing. */
 static void quiet_host_logs(bool quiet)
 {
     static const char *const tags[] = { "esp-tls", "transport_ws", "websocket_client" };
@@ -891,7 +917,7 @@ static void apply_settings(void)
     memset(token, 0, TOKEN_MAX);
     free(token);
     bool has_remote = ha_has_remote();
-    quiet_host_logs(has_remote);
+    quiet_host_logs(has_remote || cloud_host(url));
     portENTER_CRITICAL(&s_lock);
     s_info.remote = has_remote;
     portEXIT_CRITICAL(&s_lock);
@@ -1192,12 +1218,16 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
     const char *c = cmd + 3;
     const char *v = value ? value : "";
     const char *out = "ok";
-    if (!strcmp(c, "url")) {
+    if (!strcmp(c, "url")) {   /* "" clears it */
         char ws[URL_MAX + 32];
+        bool scheme = !strncmp(v, "http://", 7) || !strncmp(v, "https://", 8) || !strncmp(v, "ws://", 5) ||
+                      !strncmp(v, "wss://", 6);
         if (strlen(v) >= URL_MAX) {
             out = "error: URL too long";
-        } else if (*v && !ha_ws_url(v, ws, sizeof(ws))) {
+        } else if (*v && (!scheme || !ha_ws_url(v, ws, sizeof(ws)))) {
             out = "error: not an http(s) or ws(s) URL";
+        } else if (cloud_host(v)) {
+            out = "error: Home Assistant Cloud: use ha.remote";
         } else if (save_str("ha_url", v) != ESP_OK) {
             out = "error: not saved";
         } else {
@@ -1228,6 +1258,8 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
     } else if (!strcmp(c, "room")) {
         if (strlen(v) >= HA_ID_MAX) {
             out = "error: too long";
+        } else if (strchr(v, '=')) {
+            out = "error: not a room";   /* a second command on the line, say: never kept for the status to show */
         } else {
             muse_home_store_room(v);   /* resolved to an area id on the LVGL task, then saved */
         }
@@ -1278,18 +1310,6 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
     return true;
 }
 
-/* A URL without any user:password@ before its host. */
-static void strip_userinfo(char *url)
-{
-    char *host = strstr(url, "://");
-    host = host ? host + 3 : url;
-    char *at = strchr(host, '@');
-    char *slash = strchr(host, '/');
-    if (at && (!slash || at < slash)) {
-        memmove(host, at + 1, strlen(at + 1) + 1);
-    }
-}
-
 /* Only what's safe to show anywhere: quotes and backslashes in a URL become '?'. */
 static void json_safe(char *s)
 {
@@ -1313,7 +1333,7 @@ int muse_home_ha_status_json(char *out, size_t len, bool full)
     memcpy(room, s_info.room, sizeof(room));
     portEXIT_CRITICAL(&s_lock);
     json_safe(version);
-    strip_userinfo(url);
+    muse_home_redact(url, true);   /* as the setup commands' log shows it */
     json_safe(url);
     json_safe(room);
     if (!full) {

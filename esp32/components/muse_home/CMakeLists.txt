@@ -13,10 +13,15 @@
 # limitations under the License.
 
 # The room panel's pages beside Muse's face (CONFIG_MUSE_HOME_PANEL). Other
-# builds register an empty component; LVGL comes from idf_component.yml, whose
-# rule keeps it out of Link-only builds.
+# builds with Muse get only the log's redaction (muse_home_redact.h), which
+# its setup commands use on every board; Link-only builds register an empty
+# component. LVGL comes from idf_component.yml, whose rule keeps it out of
+# Link-only builds.
 set(srcs)
 set(priv_includes)
+if(CONFIG_MUSE_ENABLED)
+    list(APPEND srcs "muse_home_redact.c")
+endif()
 # Requirements don't follow the config: they're read before it's settled.
 set(priv_requires esp_timer nvs_flash esp_netif esp_event lwip mbedtls tcp_transport http_parser)
 if(CONFIG_MUSE_HOME_PANEL)

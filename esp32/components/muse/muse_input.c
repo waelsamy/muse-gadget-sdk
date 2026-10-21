@@ -608,16 +608,16 @@ static void input_task(void *arg)
     }
 }
 
-/* Reads the rest of a line into buf; false if it was too long (the rest is dropped). */
+/* Reads the rest of a line into buf, up to a CR or an LF, so a terminal whose
+ * Enter sends CR alone never joins the next line to this one; a CR LF's LF
+ * then reaches serial_task(), which ignores it. False if it was too long (the
+ * rest is dropped). */
 static bool read_line(char *buf, size_t cap)
 {
     size_t len = 0;
     bool whole = true;
     uint8_t c;
-    while (muse_console_getc(&c) && c != '\n') {
-        if (c == '\r') {
-            continue;
-        }
+    while (muse_console_getc(&c) && c != '\n' && c != '\r') {
         if (len < cap - 1) {
             buf[len++] = (char)c;
         } else {
