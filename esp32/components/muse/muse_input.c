@@ -26,6 +26,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/task.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
@@ -864,6 +865,9 @@ static void serial_task(void *arg)
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
             if (line && !console_command(line, whole)) {
                 muse_ble_command(line);
+            }
+            if (line) {
+                mbedtls_platform_zeroize(line, SERIAL_LINE);   /* a line the console took too: sdk_token=, chat= */
             }
             free(line);
         } else if (c == 'd' || c == 'u') {

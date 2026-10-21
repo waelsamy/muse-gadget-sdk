@@ -211,10 +211,11 @@ esp_err_t muse_home_add_listener(muse_home_listener_t fn, void *arg);
 
 /*
  * A setup command, "ha.url", "ha.token", "ha.token+", "ha.room", "ha.remote",
- * "ha.connect", "ha.forget" and, with CONFIG_MUSE_HOME_HA_DEBUG, "ha.req",
- * "ha.test" and "ha.drop" (HA_SPEC 9.2), from the serial console or the BLE
- * CMD characteristic: false when `cmd` isn't one. `res` gets "ok" or
- * "error: ...". Neither the token nor the remote URL is echoed or logged.
+ * "ha.connect", "ha.forget", "ha.status" and, with CONFIG_MUSE_HOME_HA_DEBUG,
+ * "ha.req", "ha.test" and "ha.drop" (HA_SPEC 9.2), from the serial console or
+ * the BLE CMD characteristic: false when `cmd` doesn't start with "ha.", and
+ * "error: unknown ha command" for any other name that does. `res` gets "ok"
+ * or "error: ...". Neither the token nor the remote URL is echoed or logged.
  */
 bool muse_home_command(const char *cmd, const char *value, char *res, size_t len);
 /* full: {"state":"online","version":...,"areas":15,"entities":93,

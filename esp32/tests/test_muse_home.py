@@ -711,152 +711,6 @@ int main(int argc, char **argv) {
 """
 
 
-# run_command()'s guard and log line from muse_ble.c, which take USB serial's
-# `>` lines and the BLE command characteristic alike.
-BLE_LOG_TESTS = r"""
-#include <assert.h>
-#include <ctype.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-#include <strings.h>
-
-static const char *TAG = "muse_ble";
-static char logged[256];
-static char s_last[64];
-#define ESP_LOGI(tag, ...) ((void)(tag), (void)snprintf(logged, sizeof(logged), __VA_ARGS__))
-
-@SECRETS@
-
-/* The commands this run_command() takes, by their exact name: any other line is one no command took. */
-static const char *const KNOWN[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token", "hatch.token+",
-                                     "ts.authkey", "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host",
-                                     "home.tz" };
-static bool known(const char *cmd) {
-    for (size_t i = 0; i < sizeof(KNOWN) / sizeof(KNOWN[0]); i++) {
-        if (!strcmp(cmd, KNOWN[i])) return true;
-    }
-    return false;
-}
-
-static void run_command(char *cmd) {
-@HEAD@
-    const char *res = known(cmd) ? "ok" : UNKNOWN_COMMAND;
-@TAIL@
-}
-
-@ONE_LINE@
-
-/* A line's secret, after the name and any separator, and the Home Assistant Cloud URL. */
-#define SECRET "s3cr3t-https://example.ui.nabu.casa"
-
-static void unseen(const char *was) {
-    if (strstr(logged, "s3cr3t") || strstr(logged, "nabu") || strstr(s_last, "s3cr3t") || strstr(s_last, "nabu")) {
-        printf("leaked: \"%s\" -> \"%s\" / \"%s\"\n", was, logged, s_last);
-        assert(0);
-    }
-}
-
-/* The line runs, nothing of the secret shows, `name` and `res` do, and the line is wiped. */
-static void hidden_line(const char *text, const char *name, const char *res) {
-    char line[200];
-    snprintf(line, sizeof(line), "%s", text);
-    size_t len = strlen(line);
-    run_command(line);
-    unseen(text);
-    char want[96];
-    snprintf(want, sizeof(want), "cmd %s -> %s", name, res);
-    if (strcmp(logged, want)) { printf("logged \"%s\", not \"%s\"\n", logged, want); assert(0); }
-    snprintf(want, sizeof(want), "%s: %s", name, res);
-    assert(!strcmp(s_last, want));
-    for (size_t i = 0; i < len; i++) assert(line[i] == '\0');   /* gone once run */
-}
-
-static void secret_line(const char *prefix, const char *name, const char *sep) {
-    char line[200];
-    snprintf(line, sizeof(line), "%s%s%s%s", prefix, name, sep, SECRET);
-    /* Only the exact name before '=' is the command itself. */
-    bool exact = !*prefix && !strcmp(sep, "=") && known(name);
-    hidden_line(line, name, exact ? "ok" : UNKNOWN_COMMAND);
-}
-
-int main(void) {
-    static const char *const secrets[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token",
-                                           "hatch.token+", "ts.authkey", "sdk_token" };
-    static const char *const seps[] = { "=", " ", ":", "\t", "", " = " };
-    static const char *const prefixes[] = { "", " ", ">", "> ", "\r\n", "\n", "\xc2\xa0", "\x01", "\x7f" };
-    for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
-        for (size_t j = 0; j < sizeof(seps) / sizeof(seps[0]); j++) {
-            for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
-                secret_line(prefixes[k], secrets[i], seps[j]);
-            }
-        }
-        char upper[16];
-        for (size_t c = 0; c <= strlen(secrets[i]); c++) upper[c] = (char)toupper((unsigned char)secrets[i][c]);
-        char line[160];
-        snprintf(line, sizeof(line), "%s=%s", upper, SECRET);
-        run_command(line);
-        assert(!strstr(logged, "s3cr3t") && !strstr(s_last, "s3cr3t") && strstr(logged, secrets[i]));
-    }
-
-    /* The console's own SDK token command takes only its exact form: every other spelling of it comes here. */
-    static const char *const sdk[] = { "sdk_token " SECRET, "sdk_token:" SECRET, "sdk_token\t" SECRET,
-                                       " sdk_token=" SECRET, "SDK_TOKEN=" SECRET, "Sdk_Token " SECRET,
-                                       ">sdk_token=" SECRET, "sdk_token = " SECRET };
-    for (size_t i = 0; i < sizeof(sdk) / sizeof(sdk[0]); i++) {
-        assert(strncmp(sdk[i], SDK_TOKEN_COMMAND, strlen(SDK_TOKEN_COMMAND)) != 0);   /* the console's hook refuses it */
-        hidden_line(sdk[i], "sdk_token", UNKNOWN_COMMAND);
-    }
-    hidden_line(SDK_TOKEN_COMMAND SECRET, "sdk_token", UNKNOWN_COMMAND);   /* over BLE, which has no hook */
-
-    /* A line no command took shows the name it starts with, never what follows, and a name longer than any command's
-     * not at all. */
-    static const char *const unknown[][2] = {
-        { "ha.tokn=" SECRET, "ha.tokn" }, { "wifi.pas " SECRET, "wifi.pas" }, { "hatch.tokn:" SECRET, "hatch.tokn" },
-        { "remote," SECRET, "remote" }, { " > ha.tokn\t" SECRET, "ha.tokn" }, { "volume=" SECRET, "volume" },
-        { "https://example.ui.nabu.casa", "https" }, { "=" SECRET, "" }, { "ha.forget.later=x", "ha.forget.later" },
-        { "abcdefghijklmnop=x", "abcdefghijklmnop" }, { "abcdefghijklmnopq=x", "?" },
-        { "s3cr3t_0123456789-abcdefghijklmnopqrstuvwxyzABCDEF", "?" }, { "s3cr3t.ey0123456789.abcdef-_", "?" },
-    };
-    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
-        hidden_line(unknown[i][0], unknown[i][1], UNKNOWN_COMMAND);
-    }
-
-    /* Any other command logs its value and keeps its line: only the name makes a secret. */
-    static const char *const others[] = { "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host", "home.tz" };
-    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
-        char line[64];
-        snprintf(line, sizeof(line), "%s=s3cr3t", others[i]);
-        run_command(line);
-        char want[64];
-        snprintf(want, sizeof(want), "cmd %s=s3cr3t -> ok", others[i]);
-        assert(!strcmp(logged, want) && line[0] == others[i][0]);
-    }
-    char line[64] = "wifi.ssid=ha.token";
-    run_command(line);
-    assert(!strcmp(logged, "cmd wifi.ssid=ha.token -> ok"));
-
-    /* A BLE write is one line: its trailing line breaks go, and one with another line break is refused. */
-    static const char *const ones[][2] = {
-        { "ha.token=x\r\n", "ha.token=x" }, { "wifi.ssid=Home\n\r\n", "wifi.ssid=Home" }, { "home.tz=", "home.tz=" },
-        { "\r\n", "" }, { "", "" },
-    };
-    for (size_t i = 0; i < sizeof(ones) / sizeof(ones[0]); i++) {
-        char buf[64];
-        strcpy(buf, ones[i][0]);
-        assert(one_line(buf) && !strcmp(buf, ones[i][1]));
-    }
-    static const char *const many[] = { "wifi.ssid=Home\nwifi.pass=" SECRET, "\r\nwifi.pass=" SECRET,
-                                        "\nha.token " SECRET, "ha.url=a\rha.token=b", "x\n\ny" };
-    for (size_t i = 0; i < sizeof(many) / sizeof(many[0]); i++) {
-        char buf[96];
-        strcpy(buf, many[i]);
-        assert(!one_line(buf));
-    }
-    return 0;
-}
-"""
-
 # src/ha.c through an authentication, with a transport and a log of its own.
 HA_LOG_TESTS = r"""
 #include <assert.h>
@@ -1132,8 +986,9 @@ esp_err_t esp_transport_destroy(esp_transport_handle_t t);
 
 # port/ha_port.c (included, for its statics) and src/ha.c against the fakes
 # above: a scripted LAN address and Home Assistant Cloud (placeholders), the
-# WebSocket client, the probe's transport, NVS and the log.
-HA_PORT_TESTS = r"""
+# WebSocket client, the probe's transport, NVS and the log, which
+# BLE_COMMAND_TESTS reads too.
+HA_PORT_FAKES = r"""
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1151,9 +1006,9 @@ HA_PORT_TESTS = r"""
 int64_t fake_us = 1000000;
 
 /* ---- the log: every line is checked for the token and the remote's host ---- */
-static char logs[1 << 20];
-static size_t logs_len;
-static int leaks;
+char logs[1 << 20];
+size_t logs_len;
+int leaks;
 void fake_log(const char *tag, const char *fmt, ...) {
     char line[512];
     va_list ap;
@@ -1535,7 +1390,10 @@ int esp_transport_ws_send_raw(esp_transport_handle_t t, ws_transport_opcodes_t o
 }
 int esp_transport_close(esp_transport_handle_t t) { (void)t; return 0; }
 esp_err_t esp_transport_destroy(esp_transport_handle_t t) { free(t); transports_freed++; return ESP_OK; }
+"""
 
+# HomeAssistantFailover's cases, on HA_PORT_FAKES.
+HA_PORT_CASES = r"""
 /* ---- the cases ---- */
 static const char *command(const char *cmd, const char *value) {
     static char res[48];   /* muse_ble.c's room for it */
@@ -1714,6 +1572,557 @@ int main(int argc, char **argv) {
     default: return 2;
     }
     assert(!leaks);   /* neither the token nor the remote's host in any log line */
+    return 0;
+}
+"""
+HA_PORT_TESTS = HA_PORT_FAKES + HA_PORT_CASES
+
+
+# muse_ble.c's world for BLE_COMMAND_TESTS: NimBLE's types and the calls it
+# makes, the app's description and Mbed TLS's wipe; the rest is
+# PORT_FAKE_HEADERS', so it logs through HA_PORT_FAKES' fake_log.
+BLE_FAKE_HEADERS = {
+    "lvgl.h": FAKE_HEADERS["lvgl.h"],
+    "esp_err.h": PORT_FAKE_HEADERS["esp_err.h"],
+    # sdkconfig.h through esp_log.h, as on the device.
+    "esp_log.h": PORT_FAKE_HEADERS["esp_log.h"].replace("#pragma once\n", '#pragma once\n#include "sdkconfig.h"\n', 1),
+    "esp_random.h": PORT_FAKE_HEADERS["esp_random.h"],
+    "freertos/FreeRTOS.h": PORT_FAKE_HEADERS["freertos/FreeRTOS.h"],
+    "freertos/queue.h": PORT_FAKE_HEADERS["freertos/queue.h"],
+    "sdkconfig.h": "#pragma once\n#define CONFIG_MUSE_HOME_PANEL 1\n#define CONFIG_MUSE_HOME_HA 1\n",
+    "esp_app_desc.h": "#pragma once\ntypedef struct { char version[32]; } esp_app_desc_t;\n"
+                      "const esp_app_desc_t *esp_app_get_description(void);\n",
+    "mbedtls/platform_util.h": "#pragma once\n#include <stddef.h>\n"
+                               "void mbedtls_platform_zeroize(void *buf, size_t len);\n",
+    "host/ble_store.h": "#pragma once\n",
+    "host/ble_hs.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+typedef struct { uint8_t type; } ble_uuid_t;
+typedef struct { ble_uuid_t u; uint8_t value[16]; } ble_uuid128_t;
+#define BLE_UUID_TYPE_128 128
+#define BLE_UUID128_INIT(...) { .u = { .type = BLE_UUID_TYPE_128 }, .value = { __VA_ARGS__ } }
+typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
+struct os_mbuf { uint16_t om_len; uint8_t om_data[1024]; };
+struct os_mbuf *ble_hs_mbuf_from_flat(const void *buf, uint16_t len);
+int ble_hs_mbuf_to_flat(const struct os_mbuf *om, void *flat, uint16_t max_len, uint16_t *out_copy_len);
+int os_mbuf_append(struct os_mbuf *om, const void *data, uint16_t len);
+int ble_gatts_notify_custom(uint16_t conn_handle, uint16_t att_handle, struct os_mbuf *om);
+#define BLE_HS_CONN_HANDLE_NONE 0xffff
+#define BLE_HS_EMSGSIZE 4
+#define BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN 0x0d
+#define BLE_ATT_ERR_UNLIKELY 0x0e
+#define BLE_ATT_ERR_INSUFFICIENT_RES 0x11
+#define BLE_ATT_ERR_VALUE_NOT_ALLOWED 0x13
+#define BLE_GATT_ACCESS_OP_READ_CHR 0
+#define BLE_GATT_ACCESS_OP_WRITE_CHR 1
+struct ble_gatt_access_ctxt { uint8_t op; struct os_mbuf *om; };
+typedef int ble_gatt_access_fn(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
+                               void *arg);
+#define BLE_GATT_CHR_F_READ 0x0002
+#define BLE_GATT_CHR_F_WRITE 0x0008
+#define BLE_GATT_CHR_F_NOTIFY 0x0010
+#define BLE_GATT_CHR_F_READ_ENC 0x0200
+#define BLE_GATT_CHR_F_READ_AUTHEN 0x0400
+#define BLE_GATT_CHR_F_WRITE_ENC 0x1000
+#define BLE_GATT_CHR_F_WRITE_AUTHEN 0x2000
+struct ble_gatt_chr_def {
+    const ble_uuid_t *uuid;
+    ble_gatt_access_fn *access_cb;
+    uint16_t flags;
+    uint16_t *val_handle;
+};
+#define BLE_GATT_SVC_TYPE_PRIMARY 1
+struct ble_gatt_svc_def { uint8_t type; const ble_uuid_t *uuid; const struct ble_gatt_chr_def *characteristics; };
+struct ble_store_status_event;
+int ble_store_util_status_rr(struct ble_store_status_event *event, void *arg);
+#define BLE_SM_IO_CAP_DISP_ONLY 0
+#define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
+struct ble_hs_cfg {
+    int (*store_status_cb)(struct ble_store_status_event *event, void *arg);
+    uint8_t sm_io_cap;
+    unsigned sm_bonding : 1, sm_mitm : 1, sm_sc : 1;
+    uint8_t sm_our_key_dist, sm_their_key_dist;
+};
+extern struct ble_hs_cfg ble_hs_cfg;
+#define BLE_SM_IOACT_DISP 2
+struct ble_sm_io { uint8_t action; uint32_t passkey; };
+int ble_sm_inject_io(uint16_t conn_handle, struct ble_sm_io *pkey);
+struct ble_gap_conn_desc { struct { unsigned encrypted : 1, authenticated : 1; } sec_state; ble_addr_t peer_id_addr; };
+int ble_gap_conn_find(uint16_t handle, struct ble_gap_conn_desc *out_desc);
+int ble_store_util_delete_peer(const ble_addr_t *peer_id_addr);
+int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason);
+int ble_store_clear(void);
+#define BLE_ERR_REM_USER_CONN_TERM 0x13
+#define BLE_GAP_REPEAT_PAIRING_RETRY 1
+enum { BLE_GAP_EVENT_CONNECT, BLE_GAP_EVENT_DISCONNECT, BLE_GAP_EVENT_PASSKEY_ACTION, BLE_GAP_EVENT_ENC_CHANGE,
+       BLE_GAP_EVENT_REPEAT_PAIRING };
+struct ble_gap_event {
+    uint8_t type;
+    union {
+        struct { int status; uint16_t conn_handle; } connect;
+        struct { struct { uint8_t action; } params; uint16_t conn_handle; } passkey;
+        struct { int status; uint16_t conn_handle; } enc_change;
+        struct { uint16_t conn_handle; } repeat_pairing;
+    };
+};
+""",
+}
+
+# muse_home_clock.c for BLE_COMMAND_TESTS: muse_home_clock_command() as it is,
+# and stubs for the SNTP side it never calls.
+CLOCK_COMMAND_ONLY = r"""
+#include <stdlib.h>
+#include "muse_home_clock.c"
+
+size_t esp_netif_get_nr_of_ifs(void) { abort(); }
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) { (void)key; abort(); }
+esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *ip) { (void)n; (void)ip; abort(); }
+esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config) { (void)config; abort(); }
+esp_err_t esp_netif_sntp_start(void) { abort(); }
+const char *esp_sntp_getservername(uint8_t idx) { (void)idx; abort(); }
+const ip_addr_t *esp_sntp_getserver(uint8_t idx) { (void)idx; abort(); }
+void esp_sntp_setservername(uint8_t idx, const char *server) { (void)idx; (void)server; abort(); }
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
+    (void)args; (void)out;
+    abort();
+}
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us) { (void)t; (void)period_us; abort(); }
+esp_err_t esp_timer_restart(esp_timer_handle_t t, uint64_t timeout_us) { (void)t; (void)timeout_us; abort(); }
+"""
+
+# muse_ble.c (included, for s_last, one_line() and on_access()) with the
+# dispatchers run_command() calls linked in as they are: port/ha_port.c's
+# muse_home_command() on HA_PORT_FAKES, and muse_home_clock.c's
+# muse_home_clock_command(). Only what neither touches is a stub here:
+# settings, Wi-Fi, Link, Muse's chat, the voice and NimBLE.
+BLE_COMMAND_TESTS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* on_access()'s buffer: junk when it's made, and checked for zeros when it's freed. */
+static void *fake_malloc(size_t n);
+static void fake_free(void *p);
+#define malloc(n) fake_malloc(n)
+#define free(p) fake_free(p)
+#include "muse_ble.c"
+#undef malloc
+#undef free
+#if !CONFIG_MUSE_HOME_HA || !CONFIG_MUSE_HOME_PANEL
+#error "run_command() has to call both dispatchers"
+#endif
+
+#define TOKEN "fake-token-0123"                 /* HA_PORT_FAKES' fake_log counts the lines holding it */
+#define REMOTE "https://example.ui.nabu.casa"   /* or this host */
+#define SDK "mgst_DUMMYSECRET0123456789"
+#define PASS "Sunset2024!beach"
+#define UNKNOWN "error: unknown command or bad value"
+#define UNKNOWN_HA "error: unknown ha command"
+#define SDK_TOKEN_COMMAND @SDK_TOKEN_COMMAND@   /* what the console's hook takes before run_command() */
+
+extern char logs[];
+extern size_t logs_len;
+extern int leaks;
+
+static void *alloc_at;
+static size_t alloc_len;
+static int wiped_frees;
+static void *fake_malloc(size_t n) {
+    assert(!alloc_at);
+    alloc_at = malloc(n);
+    alloc_len = n;
+    memset(alloc_at, 0xa5, n);
+    return alloc_at;
+}
+static void fake_free(void *p) {
+    assert(p && p == alloc_at);
+    for (size_t i = 0; i < alloc_len; i++) {
+        if (((unsigned char *)p)[i]) {
+            printf("byte %zu of %zu not wiped\n", i, alloc_len);
+            abort();
+        }
+    }
+    wiped_frees++;
+    alloc_at = NULL;
+    free(p);
+}
+
+/* ---- what the dispatchers never touch ---- */
+static char ssid_set[MUSE_SSID_MAX + 1] = "-", forgot[MUSE_SSID_MAX + 1], host_set[MUSE_HOST_MAX + 1];
+static int volume_set = -1;
+void muse_settings_set_wifi_on(bool on) { (void)on; }
+void muse_settings_set_wifi(const char *ssid, const char *pass) {
+    (void)pass;
+    snprintf(ssid_set, sizeof(ssid_set), "%s", ssid);
+}
+void muse_wifi_forget(const char *ssid) { snprintf(forgot, sizeof(forgot), "%s", ssid); }
+void muse_settings_set_hatch_host(const char *host) { snprintf(host_set, sizeof(host_set), "%s", host); }
+void muse_settings_set_hatch_vm(const char *vm) { (void)vm; }
+esp_err_t muse_settings_set_hatch_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
+void muse_hatch_test(void) {}
+void muse_voice_request_loopback(void) {}
+void muse_settings_set_volume(int pct) { volume_set = pct; }
+void muse_settings_set_speaker_on(bool on) { (void)on; }
+void muse_settings_set_mic_gain(int db) { (void)db; }
+void muse_settings_set_brightness(int pct) { (void)pct; }
+void muse_settings_set_sleep_s(int secs) { (void)secs; }
+void muse_state_poke(void) {}
+void muse_wifi_status(muse_wifi_status_t *out) { memset(out, 0, sizeof(*out)); }
+void muse_hatch_status(muse_hatch_status_t *out) { memset(out, 0, sizeof(*out)); }
+muse_power_t muse_state_power(void) { return (muse_power_t){ .battery_pct = -1 }; }
+void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { snprintf(out, MUSE_HOST_MAX + 1, "%s", host_set); }
+void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+bool muse_settings_wifi_on(void) { return true; }
+size_t muse_settings_hatch_token_len(void) { return 0; }
+const char *muse_hatch_state_name(muse_hatch_state_t state) { (void)state; return "not_set"; }
+bool muse_link_hatch_linked(void) { return true; }
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+const char *muse_link_state_name(muse_link_state_t state) { (void)state; return "online"; }
+int muse_settings_volume(void) { return 50; }
+bool muse_settings_speaker_on(void) { return true; }
+int muse_settings_mic_gain(void) { return 24; }
+int muse_settings_brightness(void) { return 80; }
+int muse_settings_sleep_s(void) { return 0; }
+bool muse_settings_ble_on(void) { return true; }
+bool muse_link_ble_started(void) { return true; }
+void muse_link_ble_apply(void) {}
+const esp_app_desc_t *esp_app_get_description(void) {
+    static const esp_app_desc_t desc = { .version = "test" };
+    return &desc;
+}
+void mbedtls_platform_zeroize(void *buf, size_t len) { memset(buf, 0, len); }
+
+/* ---- NimBLE: a write's mbuf, the STATUS read and the notifications ---- */
+struct ble_hs_cfg ble_hs_cfg;
+void ble_store_config_init(void) {}
+int ble_store_util_status_rr(struct ble_store_status_event *event, void *arg) { (void)event; (void)arg; return 0; }
+int ble_sm_inject_io(uint16_t conn_handle, struct ble_sm_io *pkey) { (void)conn_handle; (void)pkey; return 0; }
+int ble_gap_conn_find(uint16_t handle, struct ble_gap_conn_desc *out_desc) { (void)handle; (void)out_desc; return 1; }
+int ble_store_util_delete_peer(const ble_addr_t *peer_id_addr) { (void)peer_id_addr; return 0; }
+int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason) { (void)conn_handle; (void)hci_reason; return 0; }
+int ble_store_clear(void) { return 0; }
+struct os_mbuf *ble_hs_mbuf_from_flat(const void *buf, uint16_t len) {
+    struct os_mbuf *om = calloc(1, sizeof(*om));
+    assert(om && len <= sizeof(om->om_data));
+    memcpy(om->om_data, buf, len);
+    om->om_len = len;
+    return om;
+}
+/* As NimBLE's: what fits is copied, and anything longer is an error. */
+int ble_hs_mbuf_to_flat(const struct os_mbuf *om, void *flat, uint16_t max_len, uint16_t *out_copy_len) {
+    uint16_t n = om->om_len <= max_len ? om->om_len : max_len;
+    memcpy(flat, om->om_data, n);
+    if (out_copy_len) *out_copy_len = n;
+    return om->om_len > max_len ? BLE_HS_EMSGSIZE : 0;
+}
+int os_mbuf_append(struct os_mbuf *om, const void *data, uint16_t len) {
+    if (om->om_len + len > (int)sizeof(om->om_data)) return -1;
+    memcpy(om->om_data + om->om_len, data, len);
+    om->om_len = (uint16_t)(om->om_len + len);
+    return 0;
+}
+static char notified[128];
+static int notifies;
+int ble_gatts_notify_custom(uint16_t conn_handle, uint16_t att_handle, struct os_mbuf *om) {
+    (void)conn_handle; (void)att_handle;
+    snprintf(notified, sizeof(notified), "%.*s", (int)om->om_len, (const char *)om->om_data);
+    notifies++;
+    free(om);
+    return 0;
+}
+
+/* ---- the checks ---- */
+/* Any piece of a secret a line held. */
+static const char *const LEFT[] = {
+    "fake-token", "token-0123", "example", "nabu", "DUMMYSECRET", "Sunset", "beach", "abcd1234", "hunter2", "Passw0rd",
+};
+static void nothing_left(const char *what) {
+    char status[512];
+    muse_ble_status_json(status, sizeof(status));
+    for (size_t i = 0; i < sizeof(LEFT) / sizeof(LEFT[0]); i++) {
+        if (strstr(logs, LEFT[i]) || strstr(s_last, LEFT[i]) || strstr(notified, LEFT[i]) || strstr(status, LEFT[i])) {
+            printf("%s left \"%s\": log \"%s\", kept \"%s\", notified \"%s\"\n", what, LEFT[i], logs, s_last, notified);
+            abort();
+        }
+    }
+    assert(!leaks);
+}
+static void clear(void) {
+    logs_len = 0;
+    logs[0] = '\0';
+    notified[0] = '\0';
+}
+/* muse_ble's last log line, without its tag. */
+static const char *logged(void) {
+    static char line[512];
+    const char *at = "";
+    for (const char *p = logs; (p = strstr(p, "muse_ble: ")) != NULL; p++) {
+        if (p == logs || p[-1] == '\n') at = p + strlen("muse_ble: ");
+    }
+    snprintf(line, sizeof(line), "%.*s", (int)strcspn(at, "\n"), at);
+    return line;
+}
+
+/* A line through muse_ble_command(), as the serial console runs one: wiped once run, notified as kept (s_last), and
+ * nothing of a secret in the log, s_last, the notification or the STATUS JSON. Returns muse_ble's log line. */
+static const char *run(const char *text) {
+    static char line[CMD_MAX + 1];
+    snprintf(line, sizeof(line), "%s", text);
+    size_t len = strlen(line);
+    clear();
+    int before = notifies;
+    muse_ble_command(line);
+    for (size_t i = 0; i < len; i++) assert(line[i] == '\0');
+    assert(notifies == before + 1 && !strcmp(notified, s_last));
+    nothing_left("a line");
+    return logged();
+}
+static void expect(const char *text, const char *log_line, const char *kept) {
+    const char *got = run(text);
+    if (strcmp(got, log_line) || strcmp(s_last, kept)) {
+        printf("\"%s\": logged \"%s\" and kept \"%s\", not \"%s\" and \"%s\"\n", text, got, s_last, log_line, kept);
+        abort();
+    }
+}
+/* The line shows `name` and one of the dispatchers' own answers, nothing else. */
+static void by_name(const char *text, const char *name) {
+    static const char *const answers[] = {
+        "ok", "ok: ha.connect applies it", UNKNOWN, UNKNOWN_HA, "error: token too long", "error: URL too long",
+        "error: not an https or wss URL", "error: not an http(s) or ws(s) URL", "error: not a POSIX TZ (e.g. <+04>-4)",
+        "error: too long",
+    };
+    const char *got = run(text);
+    size_t n = strlen(name);
+    bool known = false;
+    for (size_t i = 0; i < sizeof(answers) / sizeof(answers[0]); i++) {
+        known |= !strncmp(s_last, name, n) && !strncmp(s_last + n, ": ", 2) && !strcmp(s_last + n + 2, answers[i]);
+    }
+    char want[128];
+    snprintf(want, sizeof(want), "cmd %s -> %s", name, known ? s_last + n + 2 : "?");
+    if (!known || strcmp(got, want)) {
+        printf("\"%s\": logged \"%s\" and kept \"%s\", not by %s\n", text, got, s_last, name);
+        abort();
+    }
+}
+static void connect(void) {
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_CONNECT };
+    ev.connect.status = 0;
+    ev.connect.conn_handle = 1;
+    muse_ble_gap_event(&ev);
+}
+
+/* Misspelled and unknown lines, by a name that looks like a command; "?" for a password or a token on its own. */
+static void unknown_lines(void) {
+    expect("ha.tokn=" TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
+    expect("ha.tokn " TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
+    expect("ha.tokn:" TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
+    expect("ha.remte " REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
+    expect("ha.remte=" REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
+    expect("ha..token=" TOKEN, "cmd ha..token -> " UNKNOWN_HA, "ha..token: " UNKNOWN_HA);
+    expect(" > ha.tokn\t" TOKEN, "cmd ha.tokn -> " UNKNOWN, "ha.tokn: " UNKNOWN);
+    expect("wifi.pas " PASS, "cmd wifi.pas -> " UNKNOWN, "wifi.pas: " UNKNOWN);
+    expect("hatch.tokn=" SDK, "cmd hatch.tokn -> " UNKNOWN, "hatch.tokn: " UNKNOWN);
+    expect("home.tx=" PASS, "cmd home.tx -> " UNKNOWN, "home.tx: " UNKNOWN);
+    expect("home.tzz=" PASS, "cmd home.tz -> " UNKNOWN, "home.tz: " UNKNOWN);   /* it may be home.tz with its value */
+    expect("test.loopbak " PASS, "cmd test.loopbak -> " UNKNOWN, "test.loopbak: " UNKNOWN);
+    expect("ts.authkye=" SDK, "cmd ts.authkye -> " UNKNOWN, "ts.authkye: " UNKNOWN);
+    expect("volume=" PASS, "cmd volume -> " UNKNOWN, "volume: " UNKNOWN);
+    expect("status " PASS, "cmd status -> " UNKNOWN, "status: " UNKNOWN);
+    expect("ha.abcdefghijklm=" TOKEN, "cmd ha.abcdefghijklm -> " UNKNOWN_HA, "ha.abcdefghijklm: " UNKNOWN_HA);
+    expect("ha.abcdefghijklmn=" TOKEN, "cmd ? -> " UNKNOWN_HA, "?: " UNKNOWN_HA);
+    static const char *const bare[] = {
+        "abcd1234", "hunter2hunter", "hunter2hunter2xy", PASS, "Sunset2024 beach", "Passw0rd!", "Passw0rd=hunter2",
+        TOKEN, SDK, REMOTE, "=" PASS, "SDK_TOKEN=" SDK, "Sdk_Token " SDK, "WIFI.PASS=" PASS, "Ha.token=" TOKEN,
+        "sleepy" PASS, "volume5" PASS,
+    };
+    for (size_t i = 0; i < sizeof(bare) / sizeof(bare[0]); i++) {
+        expect(bare[i], "cmd ? -> " UNKNOWN, "?: " UNKNOWN);
+    }
+}
+
+/* Each spelling of the SDK token's command that the console's hook refuses comes here; over BLE so does its own. */
+static void sdk_token_lines(void) {
+    static const char *const spellings[] = {
+        "sdk_token " SDK, "sdk_token:" SDK, "sdk_token\t" SDK, " sdk_token=" SDK, ">sdk_token=" SDK, "sdk_token = " SDK,
+        "> sdk_token " SDK, "sdk_token" SDK, "\r\nsdk_token=" SDK,
+    };
+    for (size_t i = 0; i < sizeof(spellings) / sizeof(spellings[0]); i++) {
+        assert(strncmp(spellings[i], SDK_TOKEN_COMMAND, strlen(SDK_TOKEN_COMMAND)));
+        expect(spellings[i], "cmd sdk_token -> " UNKNOWN, "sdk_token: " UNKNOWN);
+    }
+    expect(SDK_TOKEN_COMMAND SDK, "cmd sdk_token -> " UNKNOWN, "sdk_token: " UNKNOWN);
+}
+
+/* A secret command, whatever comes before its name or after it, by the name alone; the right one is taken. */
+static void secret_lines(void) {
+    static const char *const names[] = {
+        "wifi.pass", "hatch.token", "hatch.token+", "ha.token", "ha.token+", "ha.remote", "ts.authkey", "sdk_token",
+    };
+    static const char *const seps[] = { "=", " ", ":", "\t", "", " = " };
+    static const char *const prefixes[] = { "", " ", ">", "> ", "\r\n", "\n", "\xc2\xa0", "\x01", "\x7f" };
+    static const char *const values[] = { TOKEN, REMOTE, SDK, PASS };
+    char line[160];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        for (size_t j = 0; j < sizeof(seps) / sizeof(seps[0]); j++) {
+            for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+                for (size_t m = 0; m < sizeof(values) / sizeof(values[0]); m++) {
+                    snprintf(line, sizeof(line), "%s%s%s%s", prefixes[k], names[i], seps[j], values[m]);
+                    by_name(line, names[i]);
+                }
+            }
+        }
+    }
+    expect("wifi.pass=" PASS, "cmd wifi.pass -> ok", "wifi.pass: ok");
+    assert(!strcmp(s_pending_pass, PASS));
+    expect("ha.token=" TOKEN, "cmd ha.token -> ok: ha.connect applies it", "ha.token: ok: ha.connect applies it");
+    expect("ha.token+=" TOKEN, "cmd ha.token+ -> ok: ha.connect applies it", "ha.token+: ok: ha.connect applies it");
+    expect("ha.remote=" REMOTE, "cmd ha.remote -> ok: ha.connect applies it", "ha.remote: ok: ha.connect applies it");
+    expect("hatch.token=" SDK, "cmd hatch.token -> ok", "hatch.token: ok");
+    expect("hatch.token+=" SDK, "cmd hatch.token+ -> ok", "hatch.token+: ok");
+    expect("wifi.passhunter2hunter", "cmd wifi.pass -> " UNKNOWN, "wifi.pass: " UNKNOWN);
+}
+
+/* The allowlisted commands still log their value once they've taken it; a refused value, or one to a command that
+ * takes none, doesn't show. */
+static void value_lines(void) {
+    expect("wifi.ssid=Home Net", "cmd wifi.ssid=Home Net -> ok", "wifi.ssid: ok");
+    expect("wifi.connect", "cmd wifi.connect -> ok", "wifi.connect: ok");
+    assert(!strcmp(ssid_set, "Home Net"));
+    expect("wifi.ssid=Cafe@Home", "cmd wifi.ssid=Cafe@Home -> ok", "wifi.ssid: ok");
+    expect("wifi.forget=Home Net", "cmd wifi.forget=Home Net -> ok", "wifi.forget: ok");
+    assert(!strcmp(forgot, "Home Net"));
+    expect("wifi.forget", "cmd wifi.forget -> ok", "wifi.forget: ok");
+    expect("hatch.host=hatch.local:8000", "cmd hatch.host=hatch.local:8000 -> ok", "hatch.host: ok");
+    expect("hatch.vm=vm-1", "cmd hatch.vm=vm-1 -> ok", "hatch.vm: ok");
+    expect("volume=40", "cmd volume=40 -> ok", "volume: ok");
+    assert(volume_set == 40);
+    expect("speaker=0", "cmd speaker=0 -> ok", "speaker: ok");
+    expect("mic_gain=24", "cmd mic_gain=24 -> ok", "mic_gain: ok");
+    expect("brightness=80", "cmd brightness=80 -> ok", "brightness: ok");
+    expect("sleep=60", "cmd sleep=60 -> ok", "sleep: ok");
+    expect("home.tz=<+04>-4", "cmd home.tz=<+04>-4 -> ok", "home.tz: ok");
+    assert(!strcmp(getenv("TZ"), "<+04>-4"));
+    expect("home.tz=", "cmd home.tz= -> ok", "home.tz: ok");
+    expect("ha.url=http://192.0.2.10:8123", "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("ha.room=reception", "cmd ha.room=reception -> ok", "ha.room: ok");
+    expect("ha.connect", "cmd ha.connect -> ok", "ha.connect: ok");
+    expect("ha.status", "cmd ha.status -> ok", "ha.status: ok");
+    expect("hatch.test", "cmd hatch.test -> ok", "hatch.test: ok");
+    expect("test.loopback", "cmd test.loopback -> ok", "test.loopback: ok");
+    expect("volume=101", "cmd volume -> " UNKNOWN, "volume: " UNKNOWN);
+    expect("ha.url=http://", "cmd ha.url -> error: not an http(s) or ws(s) URL",
+           "ha.url: error: not an http(s) or ws(s) URL");
+    char line[160] = "ha.url=https://";
+    while (strlen(line) < 7 + 128) strcat(line, PASS);
+    expect(line, "cmd ha.url -> error: URL too long", "ha.url: error: URL too long");
+    expect("home.tz=" PASS, "cmd home.tz -> error: not a POSIX TZ (e.g. <+04>-4)",
+           "home.tz: error: not a POSIX TZ (e.g. <+04>-4)");
+    expect("ha.connect=" TOKEN, "cmd ha.connect -> ok", "ha.connect: ok");
+    expect("wifi.connect=" PASS, "cmd wifi.connect -> ok", "wifi.connect: ok");
+    expect("hatch.test=" SDK, "cmd hatch.test -> ok", "hatch.test: ok");
+    expect("ha.forget=" TOKEN, "cmd ha.forget -> ok", "ha.forget: ok");
+}
+
+/* In a logged value a URL's user:password@ goes, and a tailnet address (100.64.0.0/10) shows as 100.x.y.z. */
+static void redacted_values(void) {
+    expect("ha.url=http://user:Passw0rd@192.0.2.10:8123",
+           "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    expect("ha.url=http://100.64.0.1:8123", "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x?y=100.101.102.103",
+           "cmd ha.url=https://100.x.y.z:8123/x?y=100.x.y.z -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("hatch.host=100.101.102.103", "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
+    assert(!strcmp(host_set, "100.101.102.103"));
+    char line[96];
+    for (int b = 64; b <= 127; b++) {   /* the range's every second octet, written only here */
+        snprintf(line, sizeof(line), "hatch.host=100.%d.%d.%d:8000", b, 255 - b, b - 64);
+        expect(line, "cmd hatch.host=100.x.y.z:8000 -> ok", "hatch.host: ok");
+    }
+    static const char *const outside[] = {
+        "100.63.255.255", "100.128.0.1", "2100.65.0.1", "100.64.0", "100.64.0.1000",
+    };
+    char want[96];
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++) {
+        snprintf(line, sizeof(line), "hatch.host=%s", outside[i]);
+        snprintf(want, sizeof(want), "cmd hatch.host=%s -> ok", outside[i]);
+        expect(line, want, "hatch.host: ok");
+    }
+}
+
+/* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */
+static int write_cmd(const char *data, size_t len) {
+    static struct os_mbuf om;
+    assert(len <= sizeof(om.om_data));
+    memcpy(om.om_data, data, len);
+    om.om_len = (uint16_t)len;
+    struct ble_gatt_access_ctxt ctxt = { .op = BLE_GATT_ACCESS_OP_WRITE_CHR, .om = &om };
+    int frees = wiped_frees;
+    clear();
+    int rc = on_access(1, 2, &ctxt, NULL);
+    assert(wiped_frees == frees + 1 && !alloc_at);
+    nothing_left("a write");
+    return rc;
+}
+static void ble_writes(void) {
+    const char *one = "wifi.pass=" PASS "\r\n";
+    assert(write_cmd(one, strlen(one)) == 0 && !strcmp(logged(), "cmd wifi.pass -> ok"));
+    assert(!strcmp(notified, "wifi.pass: ok"));
+    const char *two = "wifi.ssid=Home\nwifi.pass=" PASS;
+    assert(write_cmd(two, strlen(two)) == BLE_ATT_ERR_VALUE_NOT_ALLOWED);
+    assert(!strcmp(logged(), "cmd refused: more than one line") && !notified[0]);
+    char big[CMD_MAX + 1];
+    size_t n = (size_t)snprintf(big, sizeof(big), "wifi.pass=");
+    for (; n + strlen(PASS) <= CMD_MAX; n += strlen(PASS)) memcpy(big + n, PASS, strlen(PASS));
+    memset(big + n, 'x', CMD_MAX + 1 - n);
+    assert(write_cmd(big, CMD_MAX + 1) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN && !logs[0] && !notified[0]);
+    memset(big, 'a', CMD_MAX);
+    memcpy(big, "wifi.ssid=", 10);
+    assert(write_cmd(big, CMD_MAX) == 0 && !strncmp(logged(), "cmd wifi.ssid=aaaa", 18));
+    static const char *const ones[][2] = {
+        { "ha.token=x\r\n", "ha.token=x" }, { "wifi.ssid=Home\n\r\n", "wifi.ssid=Home" }, { "home.tz=", "home.tz=" },
+        { "\r\n", "" }, { "", "" },
+    };
+    for (size_t i = 0; i < sizeof(ones) / sizeof(ones[0]); i++) {
+        char buf[64];
+        strcpy(buf, ones[i][0]);
+        assert(one_line(buf) && !strcmp(buf, ones[i][1]));
+    }
+    static const char *const many[] = { "wifi.ssid=Home\nwifi.pass=x", "\r\nwifi.pass=x", "\nha.token x",
+                                        "ha.url=a\rha.token=b", "x\n\ny" };
+    for (size_t i = 0; i < sizeof(many) / sizeof(many[0]); i++) {
+        char buf[64];
+        strcpy(buf, many[i]);
+        assert(!one_line(buf));
+    }
+    run("wifi.pass " PASS);
+    struct os_mbuf om = { 0 };
+    struct ble_gatt_access_ctxt ctxt = { .op = BLE_GATT_ACCESS_OP_READ_CHR, .om = &om };
+    assert(on_access(1, 2, &ctxt, NULL) == 0);
+    char status[sizeof(om.om_data) + 1];
+    snprintf(status, sizeof(status), "%.*s", (int)om.om_len, (const char *)om.om_data);
+    assert(strstr(status, "\"last\":\"wifi.pass: " UNKNOWN "\""));
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    unsetenv("TZ");
+    connect();
+    switch (atoi(argv[1])) {
+    case 0: unknown_lines(); break;
+    case 1: sdk_token_lines(); break;
+    case 2: secret_lines(); break;
+    case 3: value_lines(); break;
+    case 4: redacted_values(); break;
+    case 5: ble_writes(); break;
+    default: return 2;
+    }
     return 0;
 }
 """
@@ -2765,44 +3174,127 @@ class HomeBuildRules(unittest.TestCase):
         self.assertIn("lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);", build.group(1))
 
 
-class TokenStaysOutOfLogs(unittest.TestCase):
-    """Home Assistant's token never reaches the log: muse_ble.c names a
-    secret command (ha.remote's URL and the SDK token too) and nothing after
-    the name, in its log line and its STATUS result, whatever separator or
-    leading bytes the line has; a line no command took shows only its name;
-    a BLE write is one line; and src/ha.c logs what it sends but not the
-    auth message."""
+class SetupCommandLog(unittest.TestCase):
+    """muse_ble.c's run_command() with the dispatchers it calls as they are
+    (port/ha_port.c's muse_home_command(), muse_home_clock.c's
+    muse_home_clock_command()): the log shows a value only for the
+    allowlisted commands, once taken and redacted; any other line, secret,
+    misspelled or unknown, shows a name that looks like a command, or "?";
+    s_last and its notification hold only that name and the result; and the
+    line is wiped, a refused BLE write's too."""
 
-    def test_a_secret_command_is_logged_and_kept_by_name_whatever_follows(self):
-        # muse_ble.c's own list, matchers, the start and end of run_command() and one_line(): everything a line goes
-        # through but the commands themselves; and the console's SDK token command, whose other spellings come here.
-        ble = (MUSE / "muse_ble.c").read_text()
-        secrets = re.search(r"^/\* Commands whose value is a secret.*?^static const char \*secret_command\(const char "
-                            r"\*line\)\n\{\n.*?^\}$", ble, re.M | re.S)
-        run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S)
-        one_line = re.search(r"^static bool one_line\(char \*cmd\)\n\{\n.*?^\}$", ble, re.M | re.S)
+    @classmethod
+    def setUpClass(cls):
+        parser = Path(os.environ.get("IDF_PATH", "/nonexistent")) / "components/http_parser"
+        if not (JSON / "cJSON.c").exists() or not (parser / "http_parser.c").exists():
+            raise unittest.SkipTest("needs cJSON's sources (configuring a build fetches them) and IDF_PATH's "
+                                    "http_parser")
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                 "-include", str(HERE / "host_compat.h")]
+
+        def headers(name, files):
+            for header, text in files.items():
+                (tmp / name / header).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / name / header).write_text(text)
+            return tmp / name
+
+        def compile_c(name, source, includes, extra=()):
+            if isinstance(source, str):
+                (tmp / f"{name}.c").write_text(source)
+                source = tmp / f"{name}.c"
+            subprocess.run([*cc, *extra, *(f"-I{d}" for d in includes), "-c", str(source), "-o",
+                            str(tmp / f"{name}.o")], check=True, capture_output=True)
+            return tmp / f"{name}.o"
+
+        port = [headers("port", PORT_FAKE_HEADERS), HOME / "include", HOME, HOME / "src", HOME / "port", parser, JSON]
+        # HA_PORT_FAKES without HA_PORT_CASES leaves helpers and settings only those use; src/ha.c is the
+        # simulator's, which builds without -Wextra's unused-parameter warning.
+        unused = ["-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-parameter"]
+        objects = [
+            compile_c("ha_port_fakes", HA_PORT_FAKES, port, [*flags, *unused]),
+            compile_c("ha", HOME / "src/ha.c", port, [*flags, "-Wno-unused-parameter"]),
+            compile_c("cjson", JSON / "cJSON.c", [], ["-std=gnu11", "-w", "-DCJSON_NESTING_LIMIT=16"]),
+            compile_c("http_parser", parser / "http_parser.c", [parser], ["-std=gnu11", "-w"]),
+            compile_c("clock", CLOCK_COMMAND_ONLY, [headers("clock", CLOCK_FAKE_HEADERS), HOME / "include", HOME],
+                      flags),
+        ]
         sdk = re.search(r'^#define COMMAND ("[^"]*")$', (ROOT / "main/sdk_token_console.c").read_text(), re.M)
-        for found in (secrets, run, one_line, sdk):
-            self.assertIsNotNone(found)
-        head = run.group(1)[:run.group(1).index("    int n;\n")]
-        tail = run.group(1)[run.group(1).index("    /* Never echo"):run.group(1).index("    muse_state_poke();")]
-        source = (BLE_LOG_TESTS.replace("@SECRETS@", f"#define SDK_TOKEN_COMMAND {sdk.group(1)}\n{secrets.group(0)}")
-                  .replace("@HEAD@", head).replace("@TAIL@", tail).replace("@ONE_LINE@", one_line.group(0)))
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run([str(build(tmp, "ble_log", [source], []))], check=True)
+        source = BLE_COMMAND_TESTS.replace("@SDK_TOKEN_COMMAND@", sdk.group(1))
+        cls.binary = build(tmp, "ble_commands", [source, *objects],
+                           [headers("ble", BLE_FAKE_HEADERS), MUSE, HOME / "include"])
 
-    def test_a_ble_write_runs_only_as_one_line(self):
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case):
+        subprocess.run([str(self.binary), str(case)], check=True, stdout=subprocess.PIPE)
+
+    def test_a_misspelled_or_unknown_line_shows_a_command_like_name_or_a_question_mark(self):
+        self.run_case(0)
+
+    def test_every_spelling_of_the_sdk_token_command_shows_its_name_alone(self):
+        self.run_case(1)
+
+    def test_a_secret_command_shows_its_name_alone_whatever_surrounds_it(self):
+        self.run_case(2)
+
+    def test_the_allowlisted_commands_log_a_value_they_took_and_nothing_else_does(self):
+        self.run_case(3)
+
+    def test_a_logged_value_loses_a_urls_password_and_any_tailnet_address(self):
+        self.run_case(4)
+
+    def test_a_ble_write_runs_as_one_line_and_its_buffer_is_wiped_whatever_happens(self):
+        self.run_case(5)
+
+    def test_every_command_the_dispatchers_take_is_in_the_lists(self):
+        # A command added without its name in COMMANDS or NAMES would log as "?", and VALUE_LOGGED takes only commands
+        # that exist and hold no secret.
         ble = (MUSE / "muse_ble.c").read_text()
-        access = re.search(r"^static int on_access\(.*?^\}$", ble, re.M | re.S)
-        self.assertIsNotNone(access)
-        self.assertRegex(access.group(0), r"one = one_line\(cmd\);\n\s*if \(one\) \{\n\s*run_command\(cmd\);\n"
-                                          r"\s*\} else \{\n[^}]*memset\(cmd, 0, len\);")
-        self.assertIn("one ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED", access.group(0))
+
+        def array(name):
+            found = re.search(rf"^static const char \*const {name}\[\] = \{{(.*?)\}};", ble, re.M | re.S)
+            self.assertIsNotNone(found, name)
+            return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+        def function(text, head):
+            found = re.search(rf"^{head}.*?^\}}$", text, re.M | re.S)
+            self.assertIsNotNone(found, head)
+            return found.group(0)
+
+        run = function(ble, r"static void run_command\(char \*cmd\)")
+        port = function((HOME / "port/ha_port.c").read_text(), r"bool muse_home_command\(")
+        clock = function((HOME / "muse_home_clock.c").read_text(), r"bool muse_home_clock_command\(")
+        sdk = re.search(r'^#define COMMAND "([a-z_]+)="$', (ROOT / "main/sdk_token_console.c").read_text(), re.M)
+        taken = (set(re.findall(r'!strcmp\(cmd, "([^"]+)"\)', run))
+                 | {f"ha.{name}" for name in re.findall(r'!strcmp\(c, "([^"]+)"\)', port)}
+                 | set(re.findall(r'strcmp\(cmd, "([^"]+)"\)', clock)) | {sdk.group(1)})
+        self.assertLessEqual({"wifi.pass", "hatch.token+", "ha.token+", "ha.remote", "ha.drop", "home.tz", "sdk_token"},
+                             taken)
+        commands, names, logged = array("COMMANDS"), array("NAMES"), array("VALUE_LOGGED")
+        self.assertLessEqual(taken, commands | names)
+        self.assertLessEqual(logged, taken)
+        self.assertFalse(logged & {"wifi.pass", "hatch.token", "hatch.token+", "ha.token", "ha.token+", "ha.remote",
+                                   "ts.authkey", "sdk_token"})
+        self.assertLessEqual({name[:name.index(".") + 1] for name in commands if "." in name}, array("NAMESPACES"))
+
+
+class TokenStaysOutOfLogs(unittest.TestCase):
+    """The serial console's setup lines take muse_ble_command() and are wiped
+    whatever took them, and src/ha.c logs what it sends but not the auth
+    message."""
 
     def test_serial_setup_lines_take_the_same_path(self):
-        # The console's setup lines run through muse_ble_command(), so the same rule keeps their secrets.
+        # The console's setup lines run through muse_ble_command(), so the same rule keeps their secrets, and a line
+        # the console took itself (sdk_token=, chat=) is wiped as well.
         console = (MUSE / "muse_input.c").read_text()
-        self.assertRegex(console, r"if \(line && !console_command\(line, whole\)\) \{\n\s*muse_ble_command\(line\);")
+        self.assertRegex(console, r"if \(line && !console_command\(line, whole\)\) \{\n\s*muse_ble_command\(line\);\n"
+                                  r"\s*\}\n\s*if \(line\) \{\n\s*mbedtls_platform_zeroize\(line, SERIAL_LINE\);[^\n]*\n"
+                                  r"\s*\}\n\s*free\(line\);")
 
     def test_home_assistant_never_logs_its_auth_message(self):
         if not (JSON / "cJSON.c").exists():

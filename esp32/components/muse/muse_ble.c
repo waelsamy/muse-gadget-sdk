@@ -19,13 +19,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "host/ble_hs.h"
 #include "host/ble_store.h"
+#include "mbedtls/platform_util.h"
 
 #include "muse_chat.h"
 #if CONFIG_MUSE_HOME_PANEL
@@ -129,16 +129,41 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
-/* Commands whose value is a secret, or private (the Home Assistant Cloud URL), by the name their line starts with,
- * whatever follows it: '=', a space or nothing. Longer names first. ts.authkey is the Tailscale build's; sdk_token is
- * the console's (sdk_token_console.c), which takes only "sdk_token=" and leaves any other spelling to run_command(). */
-static const char *const SECRET_COMMANDS[] = {
-    "wifi.pass", "hatch.token+", "hatch.token", "ha.token+", "ha.token", "ha.remote", "ts.authkey", "sdk_token",
+/* The only commands whose value is logged, once the command has taken it ("ok"), and through redact_value(): none of
+ * them takes a secret. Every other line, a secret's, a misspelled or an unknown one, is logged by its name alone
+ * (shown_name()), and s_last (the STATUS result) never holds a value. */
+static const char *const VALUE_LOGGED[] = {
+    "wifi.ssid", "wifi.forget", "hatch.host", "hatch.vm", "volume", "speaker", "mic_gain", "brightness", "sleep",
+    "home.tz", "ha.url", "ha.room", "ha.req", "ha.test",
 };
+
+/* Every command's name in a namespace, with the console's sdk_token (sdk_token_console.c) and the Tailscale build's
+ * ts.authkey: a line starting with one shows that name, whatever follows it ("wifi.passhunter2" shows "wifi.pass"). */
+static const char *const COMMANDS[] = {
+    "wifi.ssid", "wifi.pass", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.token", "hatch.token+",
+    "hatch.test", "test.loopback", "home.tz", "ha.url", "ha.token", "ha.token+", "ha.room", "ha.remote", "ha.connect",
+    "ha.forget", "ha.status", "ha.req", "ha.test", "ha.drop", "ts.authkey", "sdk_token",
+};
+
+/* Any other name shows only if it looks like a command, as a misspelled one does: in one of these namespaces, or one of
+ * these names exactly. Else "?": a password or a token typed on its own looks like nothing here. */
+static const char *const NAMESPACES[] = { "wifi.", "hatch.", "ha.", "home.", "ts.", "test." };
+static const char *const NAMES[] = { "volume", "speaker", "mic_gain", "brightness", "sleep", "status", "power" };
 
 static const char UNKNOWN_COMMAND[] = "error: unknown command or bad value";
 #define COMMAND_NAME_CHARS "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"
 #define COMMAND_NAME_MAX 16   /* longer than any command's name: a token pasted on its own, say */
+#define TAILNET_MASK "100.x.y.z"
+
+static bool listed(const char *const *list, size_t count, const char *name)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (!strcmp(name, list[i])) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* Past the spaces, line breaks, other control or non-ASCII bytes and '>' a line may start with. */
 static const char *line_start(const char *line)
@@ -149,23 +174,73 @@ static const char *line_start(const char *line)
     return line;
 }
 
-/* The secret command a line holds (in any case, after line_start()), or NULL. */
-static const char *secret_command(const char *line)
+/* What a line shows of itself, past line_start(): the longest command its name starts with, else the name if it looks
+ * like a command and is no longer than any command's, else "?". Ends the name in the line. */
+static const char *shown_name(char *line)
 {
-    line = line_start(line);
-    for (size_t i = 0; i < sizeof(SECRET_COMMANDS) / sizeof(SECRET_COMMANDS[0]); i++) {
-        if (strncasecmp(line, SECRET_COMMANDS[i], strlen(SECRET_COMMANDS[i])) == 0) {
-            return SECRET_COMMANDS[i];
+    char *name = line + (line_start(line) - line);
+    size_t n = strspn(name, COMMAND_NAME_CHARS);
+    const char *command = NULL;
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
+        size_t k = strlen(COMMANDS[i]);
+        if (k <= n && !strncmp(name, COMMANDS[i], k) && (!command || k > strlen(command))) {
+            command = COMMANDS[i];
         }
     }
-    return NULL;
+    if (command) {
+        return command;
+    }
+    name[n] = '\0';
+    if (n > COMMAND_NAME_MAX) {
+        return "?";
+    }
+    for (size_t i = 0; i < sizeof(NAMESPACES) / sizeof(NAMESPACES[0]); i++) {
+        if (!strncmp(name, NAMESPACES[i], strlen(NAMESPACES[i]))) {
+            return name;
+        }
+    }
+    return listed(NAMES, sizeof(NAMES) / sizeof(NAMES[0]), name) ? name : "?";
+}
+
+/* Up to three digits from *p making lo..hi. */
+static bool octet(const char **p, int lo, int hi)
+{
+    int n = 0, k = 0;
+    while (k < 3 && **p >= '0' && **p <= '9') {
+        n = n * 10 + *(*p)++ - '0';
+        k++;
+    }
+    return k && n >= lo && n <= hi;
+}
+
+/* A logged value: a URL without its user:password@, and every tailnet address (100.64.0.0/10) as TAILNET_MASK, which
+ * is shorter than any of them. */
+static void redact_value(char *v)
+{
+    char *host = strstr(v, "://");
+    if (host) {
+        host += 3;
+        char *at = strchr(host, '@');
+        char *slash = strchr(host, '/');
+        if (at && (!slash || at < slash)) {
+            memmove(host, at + 1, strlen(at + 1) + 1);
+        }
+    }
+    for (char *s = v; (s = strstr(s, "100.")) != NULL; s++) {
+        const char *p = s + 4;
+        if ((s == v || s[-1] < '0' || s[-1] > '9') && octet(&p, 64, 127) && *p++ == '.' && octet(&p, 0, 255) &&
+            *p++ == '.' && octet(&p, 0, 255) && (*p < '0' || *p > '9')) {
+            memmove(s + strlen(TAILNET_MASK), p, strlen(p) + 1);
+            memcpy(s, TAILNET_MASK, strlen(TAILNET_MASK));
+        }
+    }
 }
 
 static void run_command(char *cmd)
 {
     size_t len = strlen(cmd);
-    const char *secret = secret_command(cmd);
     char *v = strchr(cmd, '=');
+    bool has_value = v != NULL;
     if (v) {
         *v++ = '\0';
     } else {
@@ -232,22 +307,18 @@ static void run_command(char *cmd)
         res = UNKNOWN_COMMAND;
     }
 
-    /* Never echo or log a secret, nor the Home Assistant Cloud URL: a secret command's name alone, and its line goes. A
-     * line no command took may be a secret one mistyped: only the name it starts with ("?" for one longer than any
-     * command's), and it goes too. */
-    bool hidden = secret || res == UNKNOWN_COMMAND;
-    const char *shown = secret ? secret : cmd;
-    if (!secret && hidden) {
-        char *name = cmd + (line_start(cmd) - cmd);
-        size_t n = strspn(name, COMMAND_NAME_CHARS);
-        name[n] = '\0';
-        shown = n <= COMMAND_NAME_MAX ? name : "?";
+    /* A value only from VALUE_LOGGED, redacted; any other line by its name (shown_name()). Then the line goes. */
+    bool value = has_value && !strncmp(res, "ok", 2) &&
+                 listed(VALUE_LOGGED, sizeof(VALUE_LOGGED) / sizeof(VALUE_LOGGED[0]), cmd);
+    const char *name = shown_name(cmd);
+    snprintf(s_last, sizeof(s_last), "%s: %s", name, res);
+    if (value) {
+        redact_value(v);
+        ESP_LOGI(TAG, "cmd %s=%s -> %s", name, v, res);
+    } else {
+        ESP_LOGI(TAG, "cmd %s -> %s", name, res);
     }
-    snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);
-    ESP_LOGI(TAG, "cmd %s%s%s -> %s", shown, hidden ? "" : "=", hidden ? "" : v, res);
-    if (hidden) {
-        memset(cmd, 0, len);
-    }
+    mbedtls_platform_zeroize(cmd, len);
     muse_state_poke();
 
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
@@ -305,9 +376,9 @@ static int on_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
                 run_command(cmd);
             } else {
                 ESP_LOGW(TAG, "cmd refused: more than one line");
-                memset(cmd, 0, len);
             }
         }
+        mbedtls_platform_zeroize(cmd, CMD_MAX + 1);   /* a refused write's too, one longer than CMD_MAX among them */
         free(cmd);
         return rc != 0 ? BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN : one ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     }
