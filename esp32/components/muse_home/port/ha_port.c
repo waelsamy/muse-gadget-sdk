@@ -507,7 +507,8 @@ static int ws_open(void *ctx, const char *url)
     /* Another endpoint gets a client of its own, made once its task is gone. esp_websocket_client_set_uri() keeps
      * the last URL's port (and user info) when the new one has none, so wss://<id>.ui.nabu.casa after ws://...:8123
      * would go to port 8123, and the task's stack is set at init. Every start makes the task and the transport
-     * (TLS included) again anyway: a client kept across endpoints would save only its two buffers. */
+     * (TLS included) again anyway: a client kept across endpoints would save only its own allocations, its two
+     * buffers (PSRAM) and about 1 KB of internal RAM. */
     if (s_client && strcmp(url, client_url) != 0) {
         esp_websocket_client_destroy(s_client);
         s_client = NULL;

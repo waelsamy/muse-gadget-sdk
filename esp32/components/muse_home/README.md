@@ -142,8 +142,10 @@ logs one line:
 muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, pool.ntp.org)
 ```
 
-A restart (not a power cut) keeps the clock running, so the time shows again
-before SNTP answers.
+A software restart (an update, a crash) keeps the clock running, so the time
+shows again before SNTP answers. A power cut or a reset (a RESET press, or
+the serial port's reset when it opens) loses it: no time until SNTP has set
+it again.
 
 The time zone is a POSIX TZ string, applied at once with `setenv("TZ")` and
 `tzset()`; the panel has no zone database, so `Asia/Dubai` isn't one:
@@ -287,21 +289,49 @@ against a real Home Assistant with 15 areas and 93 entities, in a build with
   reset, every WebSocket ping answered and memory steady (`muse_ha: mem:`).
 - Boot to Home: after a reset, with no touch, the paired panel opened the
   Home page by itself (a later build, without the debug commands).
+- Home Assistant Cloud (2026-10-21, a build without the debug commands,
+  `ha.url` pointed at a TCP relay on a Mac to the LAN Home Assistant): with
+  the relay stopped, the LAN address was refused twice and the panel was
+  online through the cloud 19.5 s and 18.8 s later. It probed the LAN
+  address 1, 2 and 4 minutes after going online there, then 5 minutes after
+  that (each ±20 %), and once the relay was back it was on the LAN again
+  102.8 s and 79.4 s later, about 0.3 s after the probe's answer, with no
+  tap. A 10-minute soak on the cloud had no disconnect and no reset, and
+  calls through it took 284-527 ms. Free internal RAM ran 4-8 KB lower on
+  the cloud, and its floor stayed at the boot-time minimum (112 KB)
+  throughout. The probes sent the Upgrade and a close frame, never the
+  token, and no log line held the token or the remote's host.
+- The clock (2026-10-21): SNTP set it 1.4 and 1.9 s after the station had
+  an address (`clock set: ..., time zone <+04>-4 (SNTP, pool.ntp.org)`),
+  and until then `>status` said `"set":false`. `>home.tz=<+04>-4` applied
+  at once and was still the zone after a reset, `>home.tz=` went back to
+  UTC, and `>home.tz=Asia/Dubai` was refused. The free internal RAM's floor
+  after boot was 113 KB.
+- Secret commands typed with a space instead of '=' (`>ha.token X`,
+  `>wifi.pass X`, `>ha.remote URL`) were logged by name alone, and the
+  STATUS result kept no value.
+- By hand on the panel (2026-10-21): touch, a voice turn from the on-screen
+  microphone, both relays (a second close within half a second refused),
+  Restore after power loss's countdown and its Cancel, and a power cycle.
 
 Not verified yet:
 
-- The relay cards with the relays' real active level
-  (`CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL`).
 - The live face-to-Home slide on the panel (`CONFIG_MUSE_HOME_SLIDE_MS=0`
   switches at once if it's too slow), frame times against the simulator's
   estimates, the polled GT911's touch latency, and ThorVG's stack use in the
   draw threads.
-- A voice turn from the on-screen microphone, and the return to the pages
-  after it.
+- The return to the pages after a voice turn.
 - An unpaired panel staying on the face at boot, a soak with the screen
   awake, a Home Assistant restart with the connection's current timeouts and
   pings, and anything on a 4B.
-- The Home Assistant Cloud fallback: the failover, the probe and the switch
-  back, the TLS session's memory, and the quiet esp-tls log with the
-  remote's host unresolvable. Host tests cover them against fakes
-  (`tests/test_muse_home.py`).
+- The rest of the Home Assistant Cloud fallback: the quiet esp-tls log with
+  the remote's host unresolvable, the cloud failing or both endpoints down
+  (and the heap over 50 switches between them, HA_SPEC 10.3), the TLS
+  tasks' stack use (8 KB each for the client and a `wss://` probe),
+  `ha.remote=` sent over BLE or serial, a LAN lost without a close (found by
+  the ping), a soak longer than 10 minutes, the 3 s quiet wait before a
+  switch, and a Home Assistant restart or a Wi-Fi loss while on the cloud.
+  Host tests cover the logic against fakes (`tests/test_muse_home.py`).
+- An NTP server from DHCP (this network's offers none, so the panel used
+  `pool.ntp.org`), a software restart keeping the time, and the time in the
+  Home header itself (read through `>status` only).
