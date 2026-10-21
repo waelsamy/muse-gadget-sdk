@@ -118,7 +118,7 @@ extern lv_subject_t * model_climate;      /* slot of the shown room's climate, -
 extern lv_subject_t * model_climate_avail;/* MODEL_OK / UNAVAILABLE / UNKNOWN of that climate */
 extern lv_subject_t * model_wifi_rssi;    /* dBm, -71..-46, 1 Hz random walk; 0: not connected */
 extern lv_subject_t * model_power_w;      /* W; -1: the backend has no power figure */
-extern lv_subject_t * model_clock_min;    /* minutes since midnight */
+extern lv_subject_t * model_clock_min;    /* minutes since midnight; < 0: not known yet, no time shown */
 extern lv_subject_t * model_local_ctrl;   /* int 0/1 */
 extern lv_subject_t * model_brightness;   /* int 0..100 */
 extern lv_subject_t * model_room;         /* the area shown (MODEL_ROOM_PANEL without areas) */

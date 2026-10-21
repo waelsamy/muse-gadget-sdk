@@ -300,6 +300,7 @@ static void start(void) {
     model_init();
     assert(timers_with(20) == 1);
     assert(critical == 0);
+    assert(lv_subject_get_int(model_clock_min) == -1);   /* no time until the host sets the clock */
 }
 
 #if CONFIG_MUSE_HOME_DEMO

@@ -1325,11 +1325,12 @@ static void list_create(lv_obj_t * screen)
 
 /* ---- header ---- */
 
+/* Negative: a time the panel doesn't know yet (a device before its clock is set): no time rather than a wrong one. */
 static void clock_observer_cb(lv_observer_t * o, lv_subject_t * s)
 {
-    char buf[8];
+    char buf[8] = "";
     int32_t m = lv_subject_get_int(s);
-    lv_snprintf(buf, sizeof(buf), "%02d:%02d", (int)(m / 60 % 24), (int)(m % 60));
+    if(m >= 0) lv_snprintf(buf, sizeof(buf), "%02d:%02d", (int)(m / 60 % 24), (int)(m % 60));
     label_set(lv_observer_get_target_obj(o), buf);
 }
 

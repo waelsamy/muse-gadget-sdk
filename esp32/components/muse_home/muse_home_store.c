@@ -595,7 +595,7 @@ static void store_init(void)
 {
     lv_subject_set_int(model_wifi_rssi, 0);   /* not connected until Muse says so */
     lv_subject_set_int(model_power_w, -1);    /* no power figure */
-    lv_subject_set_int(model_clock_min, 12 * 60);
+    lv_subject_set_int(model_clock_min, -1);   /* no time until the clock is set (muse_home_set_clock) */
     lv_subject_set_int(model_local_ctrl, 1);
     lv_subject_set_int(model_brightness, 70);
     republish_all(NULL);   /* the locals */

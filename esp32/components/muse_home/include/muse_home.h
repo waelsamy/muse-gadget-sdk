@@ -70,7 +70,8 @@ muse_home_page_t muse_home_page(void);
  * to leave it) and the Wi-Fi signal (dBm, 0 when not connected). Cheap when
  * nothing changed. */
 void muse_home_set_status(int brightness, int rssi);
-/* Minutes since midnight for the Home header's clock. */
+/* Minutes since midnight for the Home header's clock; negative: no time shown
+ * (the pages start so, until the host knows the time). */
 void muse_home_set_clock(int minutes);
 /* The Settings page's brightness slider moved: `pct` is 0..100. */
 void muse_home_set_brightness_cb(void (*cb)(int pct));
