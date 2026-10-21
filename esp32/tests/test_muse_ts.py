@@ -1215,11 +1215,14 @@ class BuildRules(unittest.TestCase):
                           run, re.S)
         self.assertIsNotNone(block)
         self.assertIn('shown = secret = "?";', block.group(1))
+        # Before the line's fate is decided: a secret's line is hidden and wiped like any other.
+        self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index("bool hidden = secret || res == UNKNOWN_COMMAND;"))
         self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index('snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);'))
         self.assertLess(run.index("muse_ts_holds_key(cmd)"), run.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
         access = function_body(ble, "static int on_access(")
-        self.assertRegex(access, r"run_command\(cmd\);\n        \}\n#if CONFIG_MUSE_HOME_TAILSCALE\n"
-                                 r"        muse_ts_wipe\(cmd, CMD_MAX \+ 1\);[^\n]*\n#endif\n        free\(cmd\);")
+        self.assertRegex(access, r"run_command\(cmd\);\n            \} else \{\n[^}]*\n            \}\n        \}\n"
+                                 r"#if CONFIG_MUSE_HOME_TAILSCALE\n        muse_ts_wipe\(cmd, CMD_MAX \+ 1\);[^\n]*\n#endif\n"
+                                 r"        free\(cmd\);")
         serial = (MUSE / "muse_input.c").read_text()
         self.assertRegex(serial, r"muse_ble_command\(line\);\n            \}\n#if CONFIG_MUSE_HOME_TAILSCALE\n"
                                  r"            muse_ts_wipe\(line, SERIAL_LINE\);[^\n]*\n#endif\n            free\(line\);")
@@ -1268,9 +1271,8 @@ class BuildRules(unittest.TestCase):
 
     def test_a_key_under_any_other_command_is_refused_and_never_shown(self):
         ble = (MUSE / "muse_ble.c").read_text()
-        secrets = re.search(r"^static const char \*const SECRET_COMMANDS\[\] = \{\n.*?^\};\n\n"
-                            r"(?:/\*.*?\*/\n)?^static const char \*secret_command\(const char \*line\)\n\{\n.*?^\}$",
-                            ble, re.M | re.S)
+        secrets = re.search(r"^/\* Commands whose value is a secret.*?^static const char \*secret_command\(const char "
+                            r"\*line\)\n\{\n.*?^\}$", ble, re.M | re.S)
         run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S).group(1)
         head = run[:run.index("    int n;\n")]
         misplaced = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    const char \*misplaced = .*?    \} else\n#endif\n",
