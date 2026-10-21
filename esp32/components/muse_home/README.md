@@ -288,50 +288,68 @@ confirmation path, not just a new command.
 ## Hardware verification
 
 The pages and their Home Assistant connection have run on one 86 panel,
-against a real Home Assistant with 15 areas and 93 entities, in a build with
-`CONFIG_MUSE_HOME_HA_DEBUG` on for the test commands:
+against a real Home Assistant with 15 areas and 93 entities. Each check
+says which build it ran on: a commit of this branch, or of its first
+version, 2c31e07 and 8fa4278, from before the branch and the board branch
+under it were rebased onto a newer upstream (those two commits are b6d2514
+and 2778314 here). "Debug" means `CONFIG_MUSE_HOME_HA_DEBUG` was on, for
+the test commands.
 
-- Start-up: `auth ok` 8 s after boot, then the sync (`online: 93 entities`)
-  and the panel's room, Reception, with its 14 cards. The pages baked in
-  3.1 s, with 12 MB of caches.
-- From Home Assistant: a light switched on and off reached the panel about
-  150 ms later, and a dimmer at half brightness arrived as level 50.
-- To Home Assistant: `>ha.test` switched a light, and Home Assistant
-  confirmed each call within 300 ms.
-- `>ha.drop`: online again 6 s later, and changes from Home Assistant still
-  arrived.
-- A Home Assistant restart: during the bring-up, an update to Home
-  Assistant 2026.10.2 (not started by the tests) restarted it twice, and
-  both times the panel waited through its start-up and synced again. That
-  build came before the last changes to the connection's timeouts and pings.
-- A 15-minute soak with the screen asleep: no Home Assistant disconnect, no
-  reset, every WebSocket ping answered and memory steady (`muse_ha: mem:`).
-- Boot to Home: after a reset, with no touch, the paired panel opened the
-  Home page by itself (a later build, without the debug commands).
-- Home Assistant Cloud (2026-10-21, a build without the debug commands,
-  `ha.url` pointed at a TCP relay on a Mac to the LAN Home Assistant): with
-  the relay stopped, the LAN address was refused twice and the panel was
-  online through the cloud 19.5 s and 18.8 s later. It probed the LAN
-  address 1, 2 and 4 minutes after going online there, then 5 minutes after
-  that (each ±20 %), and once the relay was back it was on the LAN again
-  102.8 s and 79.4 s later, about 0.3 s after the probe's answer, with no
-  tap. A 10-minute soak on the cloud had no disconnect and no reset, and
-  calls through it took 284-527 ms. Free internal RAM ran 4-8 KB lower on
-  the cloud, and its floor stayed at the boot-time minimum (112 KB)
-  throughout. The probes sent the Upgrade and a close frame, never the
-  token, and no log line held the token or the remote's host.
-- The clock (2026-10-21): SNTP set it 1.4 and 1.9 s after the station had
-  an address (`clock set: ..., time zone <+04>-4 (SNTP, pool.ntp.org)`),
-  and until then `>status` said `"set":false`. `>home.tz=<+04>-4` applied
-  at once and was still the zone after a reset, `>home.tz=` went back to
-  UTC, and `>home.tz=Asia/Dubai` was refused. The free internal RAM's floor
-  after boot was 113 KB.
-- Secret commands typed with a space instead of '=' (`>ha.token X`,
-  `>wifi.pass X`, `>ha.remote URL`) were logged by name alone, and the
-  STATUS result kept no value.
-- By hand on the panel (2026-10-21): touch, a voice turn from the on-screen
-  microphone, both relays (a second close within half a second refused),
-  Restore after power loss's countdown and its Cancel, and a power cycle.
+- Start-up (2c31e07, debug, 2026-10-20): `auth ok` 8 s after boot, then the
+  sync (`online: 93 entities`) and the panel's room, Reception, with its 14
+  cards. The pages baked in 3.1 s, with 12 MB of caches.
+- From Home Assistant (2c31e07, debug): a light switched on and off reached
+  the panel about 150 ms later, and a dimmer at half brightness arrived as
+  level 50.
+- To Home Assistant (2c31e07, debug): `>ha.test` switched a light, and Home
+  Assistant confirmed each call within 300 ms.
+- `>ha.drop` (2c31e07, debug): online again 6 s later, and changes from
+  Home Assistant still arrived.
+- A Home Assistant restart (the bring-up's build, 2026-10-19: an
+  uncommitted tree of p4-86-panel-home from before its snapshot, e9875c7):
+  an update to Home Assistant 2026.10.2 (not started by the tests)
+  restarted it twice, and both times the panel waited through its start-up
+  and synced again. That build came before the last changes to the
+  connection's timeouts and pings.
+- A 15-minute soak with the screen asleep (2c31e07, debug): no Home
+  Assistant disconnect, no reset, every WebSocket ping answered and memory
+  steady (`muse_ha: mem:`).
+- Boot to Home (8fa4278, 2026-10-20): after a reset, with no touch, the
+  paired panel opened the Home page by itself.
+- Home Assistant Cloud (3d63886, 2026-10-21, `ha.url` pointed at a TCP relay
+  on a Mac to the LAN Home Assistant): with the relay stopped, the LAN
+  address was refused twice and the panel was online through the cloud
+  19.5 s and 18.8 s later. It probed the LAN address 1, 2 and 4 minutes
+  after going online there, then 5 minutes after that (each ±20 %), and
+  once the relay was back it was on the LAN again 102.8 s and 79.4 s later,
+  about 0.3 s after the probe's answer, with no tap. A 10-minute soak on the
+  cloud had no disconnect and no reset, and calls through it took 284-527
+  ms. Free internal RAM ran 4-8 KB lower on the cloud, and its floor stayed
+  at the boot-time minimum (112 KB) throughout. The probes sent the Upgrade
+  and a close frame, never the token, and no log line held the token or the
+  remote's host.
+- By hand on the panel (3d63886, 2026-10-21): touch, a voice turn from the
+  on-screen microphone, both relays (a second close within half a second
+  refused), Restore after power loss's countdown and its Cancel, and a power
+  cycle.
+- The clock (09141ef, with a comment changed in `port/ha_port.c`, as
+  d0d7172 committed it, 2026-10-21): SNTP set it 1.4 and 1.9 s after the
+  station had an address (`clock set: ..., time zone <+04>-4 (SNTP,
+  pool.ntp.org)`, the line as it was then), and until then `>status` said
+  `"set":false`. `>home.tz=<+04>-4` applied at once and was still the zone
+  after a reset, `>home.tz=` went back to UTC, and `>home.tz=Asia/Dubai` was
+  refused. The free internal RAM's floor after boot was 113 KB.
+- Secret commands typed with a space instead of '=' (the same 09141ef
+  build): `>ha.token X`, `>wifi.pass X` and `>ha.remote URL` were logged by
+  name alone, and the STATUS result kept no value.
+- The clock again (84c7d23, 2026-10-21): after the flash the first sync came
+  76 s after the address, which fits lwIP's retries to one server that
+  didn't answer (`pool.ntp.org` was the only name then), and 4.5 s after it
+  on the next boot; `>status` said `"set":false` until then, and the panel's
+  time was 0.09-0.12 s behind the Mac's. A light switched in Home Assistant
+  reached the panel within 0.75 s. `>ha.remote URL` (a space, not '=') was
+  logged as `cmd ha.remote -> error: unknown ha command`, saved nothing, and
+  `>ha.connect` was back online via the LAN 3.9 s later.
 
 Not verified yet:
 
@@ -354,3 +372,6 @@ Not verified yet:
 - An NTP server from DHCP (this network's offers none, so the panel used
   `pool.ntp.org`), a software restart keeping the time, and the time in the
   Home header itself (read through `>status` only).
+- Anything after 84c7d23: the setup commands' allowlisted log (5382a9e) and
+  the clock's second server, first step and named server (d5073a0) have run
+  only in host tests.

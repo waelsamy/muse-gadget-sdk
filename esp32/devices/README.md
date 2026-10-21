@@ -607,10 +607,12 @@ driver
 Muse doesn't use the 86 panel's RS485 port or Ethernet, and leaves their pins
 alone. This port has run on one 86 panel: relay pins driven open at boot,
 the display, touch, audio self-test, Wi-Fi, BLE pairing, the Muse connection
-and the home-network tunnel, and, checked by hand, a voice turn from the
-screen mic, switching the relays, Restore after power loss's countdown and
-Cancel, and a power cycle. Read the other steps below that need a finger on
-the panel, such as the return to the pages after a talk, as what to expect.
+and the home-network tunnel, and, checked by hand on a build with the home
+pages (3d63886), a voice turn from the screen mic, switching the relays,
+Restore after power loss's countdown and Cancel, and a power cycle; the home
+pages' README lists their checks with the build each ran on. Read the other
+steps below that need a finger on the panel, such as the return to the pages
+after a talk, as what to expect.
 The 4B port hasn't been tried on a 4B.
 
 - **Talking.** Hold BOOT on the 4B. The 86 panel's BOOT is inside the wall box
