@@ -1,0 +1,11 @@
+# Holding the orb in the Home header talks: the press listens and raises the
+# voice sheet, the release thinks. Once the turn is over the sheet waits with
+# the assistant's name.
+page=home
+wifi=connected
+paired=true
+name=Nova
+advance=1500
+hold=360,68,1200
+face=idle
+advance=600

@@ -179,8 +179,10 @@ set(MUSE_HOME_SOURCES
 # without the unused-parameter and missing-initializer warnings.
 set_source_files_properties(${MUSE_HOME_PAGE_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-missing-field-initializers")
+# The orb at the firmware's two sizes, as CONFIG_MUSE_HOME_ASSIST (on in
+# compat/sdkconfig.h) builds it in components/muse_home/CMakeLists.txt.
 set_source_files_properties(${MUSE_HOME_SOURCES} ${MUSE_HOME_ASSET_SOURCES} PROPERTIES
-    COMPILE_DEFINITIONS "LV_DISABLE_API_MAPPING;UI_LAB=1;UI_ORB=0")
+    COMPILE_DEFINITIONS "LV_DISABLE_API_MAPPING;UI_LAB=1;UI_ORB=1;ORB_BAKE_MASK=0x5")
 
 add_executable(muse_simulator
     src/main.c

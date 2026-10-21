@@ -1,5 +1,6 @@
-# After a voice turn and 8 s without a touch, back to the home pages
-# (CONFIG_MUSE_HOME_RETURN_S): the same pixels as home.txt.
+# A voice turn on the home pages raises the voice sheet, which goes 8 s after
+# the turn (CONFIG_MUSE_HOME_RETURN_S): the same pixels as home.txt, but for
+# the orb in the header.
 page=home
 wifi=connected
 paired=true

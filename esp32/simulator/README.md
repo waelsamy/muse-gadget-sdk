@@ -87,12 +87,20 @@ each pair of framebuffer captures is identical while different scenarios and
 boards remain distinct. It also checks each board's layout: a 256 px Muse on
 the Watcher, a 512 px one on the 4B, and where each sits, which moves with the
 captions. The scenarios in `tests/scenarios/home/` run on `p4-4b` only: each
-of the five home pages, a talk that shows the face, the return to the home
-pages after the turn and the swipes both ways. The return and the swipe that
-opens the pages must end on exactly the same pixels as `home.txt`, and the
-swipe on to the Dimmer as `dimmer.txt`. The swipe back lands on the animated
-face, so it's checked like the rest: the same pixels twice, and different
-from every other scenario.
+of the five home pages, the swipes both ways and the assistant: a talk on the
+home pages that raises the voice sheet over Home (`talk`), the sheet while
+Muse thinks and speaks, a hold on the orb in the Home header (`hold`: the test
+looks for its talk edges in the log, and the sheet then waits with the name
+`name=` gave it), the sheet sent away by a drag down (`assist_dismiss`), the
+sheet gone 8 s after a turn (`return`) and a turn on the face, opened from the
+pages, that goes back to them (`face_return`). The orb in the Home header
+moves all the time, so the scenarios that end where another does are compared
+with its slot blacked out: `return`, `assist_dismiss`, `face_return` and the
+swipe that opens the pages must end on `home.txt`'s pixels but for the orb,
+the swipe on to the Dimmer on `dimmer.txt`'s, and the four with the sheet up
+must differ from `home.txt` beyond the orb. The swipe back lands on the
+animated face, so it's checked like the rest: the same pixels twice, and
+different from every other scenario.
 
 For a checked build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -122,9 +130,13 @@ too.
 On `p4-4b` the home pages sit beside the face: drag right on the face to open
 them, and drag left and right between Home, Dimmer, Climate, Settings and the
 Effects lab. A drag right past Home, or left past the lab, goes back to the
-face, as does Space (a talk). Once the turn is over (F2 for idle) and 8
-seconds pass without a click, the panel goes back to the home pages. They
-bake for a moment after the window opens, and the window starts on the face;
+face. On the pages, Space (a talk), or holding the orb in the middle of the
+Home header with the mouse, raises the voice sheet over the page; it goes 8
+seconds after the turn is over (F2 for idle), or at a click outside it or a
+drag down. A talk on the face stays there, and once it's over and 8 seconds
+pass without a click, the panel goes back to the home pages if the face was
+opened from them. They bake for a moment after the window opens, and the
+window starts on the face;
 `--scenario` with `page=home` starts on them, as `CONFIG_MUSE_HOME_BOOT_TO_HOME`
 does on the 86 panel. The pages here use a fake home that carries out every
 change at once.
@@ -216,6 +228,11 @@ Supported scenario keys are:
   slides to that home page, once the pages have baked (give it an `advance`)
 - `drag`: `X0,Y0,X1,Y1`, a finger drag in window pixels, sent as SDL mouse
   events over 160 ms, so it takes the same path as one in the window
+- `hold`: `X,Y,MS`, a finger held still for `MS` ms, the same way: on the orb
+  in the Home header (360,68 on `p4-4b`) it talks, its press listening and
+  its release thinking, as Space does
+- `name`: the assistant's name, the voice sheet's title between turns
+  (`CONFIG_MUSE_ASSISTANT_NAME`, "Assistant" by default)
 
 Invalid options and scenario values return a nonzero exit status and identify
 the bad line.

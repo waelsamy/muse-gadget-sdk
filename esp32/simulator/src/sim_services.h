@@ -39,3 +39,7 @@ void sim_services_set_brightness(int pct);
 void sim_services_set_speaker(bool on);
 /* The home pages' fake home: every request is carried out at once. */
 void sim_services_start_home(void);
+/* The touch-talk edges (muse_input_touch_talk(): a hold on the Home header's
+ * orb) since the last call, MUSE_BTN_TALK_PRESS and MUSE_BTN_TALK_RELEASE bits,
+ * as a device's input task polls them. */
+unsigned sim_services_take_talk(void);

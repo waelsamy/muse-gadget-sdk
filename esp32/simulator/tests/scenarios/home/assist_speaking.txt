@@ -1,0 +1,11 @@
+# The voice sheet while Muse speaks, with a page of the reply.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+face=speaking
+level=0.5
+caption=Done, the kitchen lights are on at 70 percent.
+advance=600

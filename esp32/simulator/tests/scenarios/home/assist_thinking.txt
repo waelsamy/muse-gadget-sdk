@@ -1,0 +1,10 @@
+# The voice sheet while Muse thinks, with the transcript as its caption.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+face=thinking
+caption="Turn on the kitchen lights"
+advance=600

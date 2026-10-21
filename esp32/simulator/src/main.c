@@ -30,6 +30,7 @@
 
 #include "lvgl.h"
 
+#include "muse_home.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "sim_board.h"
@@ -72,6 +73,8 @@ static void usage(FILE *out, const char *argv0)
             "  speaker=true|false brightness=10..100 advance=MILLISECONDS\n"
             "  page=home|dimmer|climate|settings|lab (p4-4b: the home pages)\n"
             "  drag=X0,Y0,X1,Y1   a finger drag, as SDL mouse events over 160 ms\n"
+            "  hold=X,Y,MS        a finger held still for MS ms (the orb talks)\n"
+            "  name=TEXT          the assistant's name on the voice sheet\n"
             "\n"
             "Interactive keys: F1..F7 select face states, H is happy, Space is\n"
             "push-to-talk, +/- change level, [/] change progress, S sleeps,\n"
@@ -85,6 +88,23 @@ static void on_signal(int signum)
     s_quit = 1;
 }
 
+static void select_mode(muse_mode_t mode);
+
+/* The touch-talk edges of a hold on the Home header's orb, taken as a device's
+ * input task takes them: the press listens, its release thinks, as Space does. */
+static void poll_talk(void)
+{
+    unsigned edges = sim_services_take_talk();
+    if (edges & MUSE_BTN_TALK_PRESS) {
+        fprintf(stderr, "touch talk: press\n");
+        select_mode(MUSE_MODE_LISTENING);
+    }
+    if ((edges & MUSE_BTN_TALK_RELEASE) && muse_state_mode(NULL) == MUSE_MODE_LISTENING) {
+        fprintf(stderr, "touch talk: release\n");
+        select_mode(MUSE_MODE_THINKING);
+    }
+}
+
 static void render_for(uint32_t duration_ms, bool real_time)
 {
     uint32_t elapsed = 0;
@@ -95,6 +115,7 @@ static void render_for(uint32_t duration_ms, bool real_time)
         }
         sim_time_advance_us((int64_t)step * 1000);
         lv_timer_handler();
+        poll_talk();
         if (real_time) {
             SDL_Delay(step);
         }
@@ -354,6 +375,22 @@ static bool drag(const char *value, bool real_time)
     return true;
 }
 
+/* A finger held still at X,Y for MS ms, through SDL as drag= goes. */
+static bool hold(const char *value, bool real_time)
+{
+    int x, y, ms;
+    char end;
+    lv_display_t *display = sim_board_display();
+    if (!display || sscanf(value, "%d,%d,%d%c", &x, &y, &ms, &end) != 3 || ms < 0 || ms > 60000) {
+        return false;
+    }
+    push_mouse(display, SDL_MOUSEBUTTONDOWN, x, y);
+    render_for((uint32_t)ms, real_time);
+    push_mouse(display, SDL_MOUSEBUTTONUP, x, y);
+    render_for(16, real_time);
+    return true;
+}
+
 static bool apply_setting(const char *key, const char *value, bool real_time)
 {
     bool flag;
@@ -423,6 +460,13 @@ static bool apply_setting(const char *key, const char *value, bool real_time)
     }
     if (!strcmp(key, "drag")) {
         return drag(value, real_time);
+    }
+    if (!strcmp(key, "hold")) {
+        return hold(value, real_time);
+    }
+    if (!strcmp(key, "name") && *value) {
+        muse_home_assist_set_name(value);
+        return true;
     }
     if (!strcmp(key, "speaker") && parse_bool(value, &flag)) {
         sim_services_set_speaker(flag);

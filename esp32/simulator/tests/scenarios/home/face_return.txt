@@ -1,0 +1,15 @@
+# A voice turn on the face, opened from the home pages by a swipe right past
+# Home, then 8 s without a touch: back to the home pages, as in home.txt but
+# for the orb in the header.
+page=home
+wifi=connected
+paired=true
+advance=1500
+drag=150,360,650,360
+advance=1500
+face=listening
+advance=600
+face=thinking
+advance=500
+face=idle
+advance=9000

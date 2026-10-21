@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "muse_board.h"
 #include "muse_console.h"
 #include "muse_home.h"
 #include "muse_input.h"
@@ -46,6 +47,7 @@ static muse_hatch_status_t s_chat = {
 static muse_link_state_t s_link = MUSE_LINK_ONLINE;
 static int s_brightness = 75;
 static bool s_speaker = true;
+static unsigned s_talk;
 
 static void copy_text(char *out, size_t cap, const char *text)
 {
@@ -82,6 +84,7 @@ void sim_services_reset(void)
     s_link = MUSE_LINK_ONLINE;
     s_brightness = 75;
     s_speaker = true;
+    s_talk = 0;
 }
 
 void sim_services_set_wifi(muse_wifi_state_t state, const char *ssid)
@@ -253,5 +256,12 @@ void muse_console_write(const void *buf, size_t n)
 
 void muse_input_touch_talk(bool pressed)
 {
-    (void)pressed;
+    s_talk |= pressed ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+}
+
+unsigned sim_services_take_talk(void)
+{
+    unsigned edges = s_talk;
+    s_talk = 0;
+    return edges;
 }

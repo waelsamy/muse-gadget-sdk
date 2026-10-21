@@ -33,3 +33,7 @@
 #define CONFIG_MUSE_HOME_SLIDE_MS 250
 #define CONFIG_MUSE_HOME_LAB 1
 #define CONFIG_MUSE_HOME_DEMO 1   /* no Home Assistant here: the demo house */
+/* The orb in the Home header and the voice sheet; scenarios rename it with
+ * name=. */
+#define CONFIG_MUSE_HOME_ASSIST 1
+#define CONFIG_MUSE_ASSISTANT_NAME "Assistant"

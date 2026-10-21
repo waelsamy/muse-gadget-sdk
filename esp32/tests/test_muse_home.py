@@ -3626,10 +3626,12 @@ class HomeAssist(unittest.TestCase):
         self.assertIn("s_home_return = s_home || s_from_home || (HOME_AT_BOOT && is_paired());", turn)
         self.assertTrue(turn.rstrip().endswith("muse_ui_show_face();"))
         self.assertNotRegex(unifdef((HOME / "muse_home.c").read_text(), "CONFIG_MUSE_HOME_ASSIST", False), r"\bassist_")
-        # The dot without it, as before; the orb with it, at the two sizes the pages show.
+        # The dot without it, as before; the orb with it, at the two sizes the pages show; the simulator as on.
         cmake = (HOME / "CMakeLists.txt").read_text()
         self.assertRegex(cmake, r"if\(CONFIG_MUSE_HOME_ASSIST\)\n\s+set\(orb 1\)\n\s+else\(\)\n\s+set\(orb 0\)\n")
         self.assertRegex(cmake, r"UI_ORB=\$\{orb\}\s+ORB_BAKE_MASK=0x5\)")
+        self.assertIn("UI_ORB=1;ORB_BAKE_MASK=0x5", (ROOT / "simulator" / "CMakeLists.txt").read_text())
+        self.assertIn("#define CONFIG_MUSE_HOME_ASSIST 1", (ROOT / "simulator" / "compat" / "sdkconfig.h").read_text())
 
     def test_the_name_defaults_to_assistant(self):
         kconfig = (HOME / "Kconfig").read_text()
@@ -3640,6 +3642,8 @@ class HomeAssist(unittest.TestCase):
             block = block[:block.index("help")]
             for setting in settings:
                 self.assertIn(setting, block, option)
+        self.assertIn('#define CONFIG_MUSE_ASSISTANT_NAME "Assistant"',
+                      (ROOT / "simulator" / "compat" / "sdkconfig.h").read_text())
         self.assertIn("muse_home_assist_init(on_home_talk, CONFIG_MUSE_ASSISTANT_NAME, CONFIG_MUSE_HOME_RETURN_S);",
                       self.function(self.ui, "home_build"))
 

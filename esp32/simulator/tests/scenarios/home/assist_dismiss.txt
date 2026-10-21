@@ -1,0 +1,10 @@
+# A drag down sends the voice sheet away, and it stays down until the turn is
+# over: Home as in home.txt, but for the orb in the header, which listens.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+drag=360,450,360,700
+advance=1500

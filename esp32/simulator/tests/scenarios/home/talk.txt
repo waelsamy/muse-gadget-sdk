@@ -1,4 +1,4 @@
-# Talking on the home pages shows the face.
+# Talking on the home pages raises the voice sheet over Home.
 page=home
 wifi=connected
 paired=true
@@ -6,4 +6,4 @@ advance=1500
 face=listening
 level=0.6
 progress=0.3
-advance=600
+advance=1200

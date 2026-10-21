@@ -128,6 +128,13 @@ static esp_err_t sim_power_off(void)
     return ESP_FAIL;
 }
 
+/* Never called: the 4B's microphones, so that its face shows the microphone
+ * hint and the orb on its Home page talks, both only on a board with one. */
+static esp_err_t sim_mic_init(void)
+{
+    return ESP_OK;
+}
+
 /* The profiles --board picks from; the first is the default. */
 static const struct {
     const char *key;
@@ -157,8 +164,9 @@ static const struct {
     },
     {
         /* Waveshare ESP32-P4-WIFI6-Touch-LCD-4B: a square 720x720 touch
-         * panel with BOOT as the talk button below it, a 512 px Muse and no
-         * power off, as in boards/board_waveshare_p4_4b.c. */
+         * panel with BOOT as the talk button below it, microphones, a 512 px
+         * Muse and no power off, as in boards/board_waveshare_p4_4b.c (its
+         * speaker isn't here: replies are read). */
         "p4-4b",
         {
             .name = "Waveshare ESP32-P4-WIFI6-Touch-LCD-4B Simulator",
@@ -177,6 +185,7 @@ static const struct {
             .display_unlock = sim_display_unlock,
             .set_brightness = sim_set_brightness,
             .panel_sleep = sim_panel_sleep,
+            .mic_init = sim_mic_init,
         },
     },
 };

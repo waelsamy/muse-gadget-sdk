@@ -1,5 +1,5 @@
 # A swipe right on the face opens the home pages on Home: the same pixels as
-# home.txt.
+# home.txt, but for the orb in the header.
 wifi=connected
 paired=true
 advance=1500
