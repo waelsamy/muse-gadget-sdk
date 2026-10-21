@@ -96,14 +96,25 @@ class SameBuild(unittest.TestCase):
             "CONFIG_MUSE_HOME_HA_TOKEN": "made-up-ha-token-0123456789",
             "CONFIG_GADGET_SDK_TOKEN": "sdk-made-up-0123456789",
             "CONFIG_HOMEHUB_WIFI_PASSWORD": "hunter2-made-up",
+            # Private, not credentials: Home Assistant's URLs and tailnet address, and the rest of the home pages'
+            # and MicroLink's strings.
+            "CONFIG_MUSE_HOME_HA_URL_REMOTE": "https://example.ui.nabu.casa",
+            "CONFIG_MUSE_HOME_TS_HA": "100.101.102.103:8123",
+            "CONFIG_MUSE_HOME_HA_URL": "http://192.0.2.10:8123",
+            "CONFIG_MUSE_HOME_HA_ROOM": "made-up-room",
+            "CONFIG_ML_PRIORITY_PEER_IP": "100.64.1.2",
+            "CONFIG_HOMEHUB_WIFI_SSID": "made-up-ssid",
+            "CONFIG_EXAMPLE_SERVER_URL": "wss://made-up.example",   # any URL
         }
-        plain = 'CONFIG_A=y\nCONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=7\nCONFIG_MUSE_HOME_TZ="<+04>-4"\n'
+        plain = ('CONFIG_A=y\nCONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=7\nCONFIG_MUSE_HOME_TZ="<+04>-4"\n'
+                 'CONFIG_IDF_TARGET="esp32p4"\n')
         seeded = "".join(f'{key}="{value}"\n' for key, value in secrets.items())
         with tempfile.TemporaryDirectory() as tmp:
             a = self.build(Path(tmp), "a", app_image(b"\x01" * 200),
                            plain + "".join(f'{key}=""\n' for key in secrets), [])
             b = self.build(Path(tmp), "b", app_image(b"\x01" * 200),
-                           plain.replace("=7", "=8").replace("<+04>-4", "") + seeded, [])
+                           plain.replace("=7", "=8").replace("<+04>-4", "UTC0").replace("esp32p4", "esp32s3") + seeded,
+                           [])
             ran = self.run_tool(a, b)
             self.assertEqual(ran.returncode, 1)
             for key, value in secrets.items():
@@ -112,9 +123,13 @@ class SameBuild(unittest.TestCase):
                     self.assertIn(f"  + {key}=<redacted>", ran.stdout)
                     self.assertNotIn(value, ran.stdout)
                     self.assertNotIn(value[:8], ran.stdout)
-            # Values that aren't secrets are still shown, a number under a "TOKEN" name included.
+            # Values that aren't secrets are still shown, a number under a "TOKEN" name included, but never a home
+            # pages' string, however harmless.
             self.assertIn("  + CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=8", ran.stdout)
-            self.assertIn('  - CONFIG_MUSE_HOME_TZ="<+04>-4"', ran.stdout)
+            self.assertIn('  - CONFIG_IDF_TARGET="esp32p4"', ran.stdout)
+            self.assertIn('  + CONFIG_IDF_TARGET="esp32s3"', ran.stdout)
+            self.assertIn("  - CONFIG_MUSE_HOME_TZ=<redacted>", ran.stdout)
+            self.assertNotIn("<+04>-4", ran.stdout)
 
     def test_not_an_app_image(self):
         sys.path.insert(0, str(TOOL.parent))

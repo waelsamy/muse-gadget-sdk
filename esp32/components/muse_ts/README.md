@@ -67,7 +67,9 @@ To check that a change leaves another build alone, build that board before
 and after it and run `tools/muse/same_build.py <before> <after>` on the two
 build directories: the app images must match except the build's own
 metadata (compile time, ELF SHA-256, checksum), and the two sdkconfig files
-must set the same values.
+must set the same values. A difference in a secret or a private setting (a
+token, an auth key, Home Assistant's URLs or tailnet address, any string of
+the home pages' or MicroLink's) is named, never printed.
 
 ## Set it up
 
