@@ -1592,6 +1592,29 @@ static void one_probe_at_a_time(void) {
     assert(probes_started == 2 && probes_deleted == 2 && ha_endpoint() == HA_EP_LOCAL);
 }
 
+/* A probe that has reported leaves nothing behind for the next one: until that one has run, the HA task neither
+ * deletes its task, which is still connecting, nor hands ha.c the last probe's answer. */
+static void each_probe_answers_for_itself(void) {
+    start(REMOTE);
+    remote_up = true;
+    net_up();
+    run_for(20000);
+    assert(ha_endpoint() == HA_EP_REMOTE);
+    local_up = true;
+    probe_reply = "{\"message\":\"not Home Assistant\"}";
+    run_for(80000);   /* the first round's "no", handed over */
+    assert(probes_started == 1 && probes_deleted == 1 && s_probe.done && !s_probe.answered);
+    hold_probe = true;
+    probe_reply = HELLO;
+    for (int t = 0; probes_started < 2 && t < 200000; t += HA_TICK_MS) run_for(HA_TICK_MS);
+    assert(probes_started == 2 && probe_fn);
+    run_for(10000);   /* within ha.c's 20 s */
+    assert(probes_deleted == 1 && probe_fn && ha_endpoint() == HA_EP_REMOTE && !seen("back to local"));
+    run_probe();
+    run_for(10000);
+    assert(probes_deleted == 2 && seen("local answers again: back to local") && ha_endpoint() == HA_EP_LOCAL);
+}
+
 /* The console's @ha line at its longest. */
 static void longest_status(void) {
     s_info.st = HA_AUTH_FAILED;
@@ -1615,6 +1638,7 @@ int main(int argc, char **argv) {
     case 3: one_probe_at_a_time(); break;
     case 4: longest_status(); break;
     case 5: failover_tls_local(); break;
+    case 6: each_probe_answers_for_itself(); break;
     default: return 2;
     }
     assert(!leaks);   /* neither the token nor the remote's host in any log line */
@@ -2313,6 +2337,11 @@ class HomeAssistantFailover(unittest.TestCase):
 
     def test_an_https_lan_address_gets_its_own_client_and_a_tls_probe(self):
         self.run_case(5)
+
+    def test_a_later_probe_never_reports_the_last_ones_answer(self):
+        # ws_probe() resets s_probe.done: without that, the HA task would delete the next probe's task while it
+        # connects and hand ha.c the last answer (the fake's vTaskDeleteWithCaps() asserts it ran first).
+        self.run_case(6)
 
     def test_the_ha_task_hands_each_probe_answer_over(self):
         # The cases above run the HA task's loop themselves; the real one has to call probe_collect() too.
