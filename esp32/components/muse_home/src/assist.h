@@ -31,10 +31,11 @@
  * while it is down ("notice" mode: the title is the assistant's name), with the presence flying out of the header slot
  * into it when Home is the page shown (over other pages it is in the card from the start, and goes back to the parked
  * header). It goes on a tap outside it, a drag down past a quarter of its height or a flick, hold_ms after the mode
- * returns to IDLE, and at once on OFF, assist_set_active(false), assist_hide(false) or any page change (nav's leave
- * callback: a slide copies the screen, so the sheet must not be on it). A dismissal stays until the mode returns to
- * IDLE. While it is up a full-screen catcher under it takes every press, so no page swipe starts, and dims the page
- * below Home's header (all of another page); a press on the presence in the card holds to talk like the slot.
+ * returns to IDLE or turns ERROR (its title and caption read by then), and at once on OFF, assist_set_active(false),
+ * assist_hide(false) or any page change (nav's leave callback: a slide copies the screen, so the sheet must not be on
+ * it). A dismissal stays until the mode returns to IDLE. While it is up a full-screen catcher under it takes every
+ * press, so no page swipe starts, and dims the page below Home's header (all of another page); a press on the presence
+ * in the card holds to talk like the slot.
  *
  * Where the slot sits is the Home header's layout (scr_home_assist_box()); assist owns only its behaviour. Anything on
  * the overlay (a presence taken or replaced, the sheet) is not part of a page: a presence left there shows over
@@ -88,7 +89,7 @@ void assist_set_presence(presence_t * p);
  * slot at 96 px, or into the sheet while it is up. */
 void assist_take_presence(bool take);
 void assist_set_name(const char * name);              /* the notice title (copied, 31 bytes; default "Assistant") */
-void assist_set_hold_ms(uint32_t ms);                 /* the sheet's auto-hide after IDLE (0, default: it stays) */
+void assist_set_hold_ms(uint32_t ms);                 /* auto-hide after IDLE or ERROR (0, default: it stays) */
 void assist_set_caption_font(const lv_font_t * font); /* the sheet's caption (default th.body; assist_page() follows) */
 presence_t * assist_presence(void);                   /* the host's or assist's own (NULL before either exists) */
 
@@ -115,7 +116,8 @@ uint32_t assist_ticks(void);        /* header presence ticks so far (selftest, b
  * auto-hide. Chips: an entity's reads "Kitchen · On" with its kind's icon; one with confirm_on (a relay) is important:
  * a warm border and a bolt, kept until the sheet hides, every later chip (important too) counted beside it ("+1");
  * otherwise the newest chip replaces the last. ERROR clears them. */
-void assist_set_caption(const char * text);   /* pre-wrapped to at most assist_page() (longer is clipped); "": none */
+/* Wrapped to at most assist_page() (a line too wide wraps, and what passes the last line is cut off); "": none. */
+void assist_set_caption(const char * text);
 /* Reads the entity's state now: call it once the backend has confirmed the change (the model's subjects set), not
  * when it is requested. */
 void assist_chip_entity(const entity_t * e);

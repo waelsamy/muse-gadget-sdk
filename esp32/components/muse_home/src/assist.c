@@ -139,6 +139,12 @@ static bool mode_active(presence_state_t s)
     return s != PRESENCE_IDLE && s != PRESENCE_OFF;
 }
 
+/* The sheet goes hold_ms after these: the turn is over, or its failure has been shown. */
+static bool mode_holds(presence_state_t s)
+{
+    return s == PRESENCE_IDLE || s == PRESENCE_ERROR;
+}
+
 static lv_obj_t * layer(void)
 {
     return overlay ? overlay : lv_layer_top();
@@ -753,7 +759,7 @@ static void card_event_cb(lv_event_t * e)
     float v = drag.vy * 1000.0f / (float)travel();
     if(drag.moved && ((1000 - sheet_p) * travel() / 1000 > S(CARD_H) / 4 || drag.vy > (float)S(FLICK_V))) dismiss(-v);
     else if(drag.moved) spring_start_ex(&sheet_p, sheet_exec, sheet_p, 1000, -v, &SPRING_SHEET, sheet_ready);
-    if(mode == PRESENCE_IDLE) hold_start();   /* a hand on the card holds it up */
+    if(mode_holds(mode)) hold_start();   /* a hand on the card holds it up */
 }
 
 static void hold_timer_cb(lv_timer_t * t)
@@ -866,7 +872,7 @@ static void sheet_create(void)
     lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
     caption = theme_label(card, th.body, C_TEXT, "");
     lv_obj_set_pos(caption, S(TEXT_X), S(CAPTION_Y));
-    lv_label_set_long_mode(caption, LV_LABEL_LONG_MODE_CLIP);
+    lv_label_set_long_mode(caption, LV_LABEL_LONG_MODE_WRAP);   /* in its box: what passes the last line is cut */
     caption_size();
     row = theme_plain(card);
     lv_obj_set_pos(row, S(TEXT_X), S(CHIP_Y));
@@ -1049,9 +1055,9 @@ void assist_set_mode(presence_state_t m)
     }
     if(m == PRESENCE_IDLE) {
         dismissed = false;
-        if(shown) hold_start();
-        else if(!sheet_up()) content_clear();   /* what a dismissed turn left */
+        if(!sheet_up()) content_clear();   /* what a dismissed turn left */
     }
+    if(mode_holds(m) && shown) hold_start();
     else lv_timer_pause(hold_timer);
     if(m == PRESENCE_ERROR) chips_clear();   /* what the turn changed does not sit beside its failure */
     if(mode_active(m) && m != PRESENCE_ERROR && (prev == PRESENCE_IDLE || prev == PRESENCE_ERROR) && active &&

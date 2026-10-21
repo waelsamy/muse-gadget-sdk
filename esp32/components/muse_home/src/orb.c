@@ -393,7 +393,7 @@ static comp_t * comp;
 static float geo_hole[GEO_COUNT];   /* smallest loop hole of each figure, x D (geo_measure) */
 static float geo_reach[GEO_COUNT];  /* farthest ink (glow included), x D */
 static float light3[3], half3[3];   /* the light and the Blinn half vector (rib_shade), unit */
-static uint32_t bake_mask = (1u << ORB_SIZES) - 1;
+static uint32_t bake_mask = ORB_BAKE_MASK & ((1u << ORB_SIZES) - 1);
 static int32_t bake_item;
 static int32_t bake_row;
 static int32_t bake_part;        /* rows done: the next ring tile to keep; ribbon items: their phase */

@@ -37,6 +37,11 @@
 
 #define ORB_SIZES 5    /* baked diameters 96, 128, 176, 256, 320 px (token px, S() scaled) */
 #define ORB_DABS  64   /* centre-line samples orb_dabs() returns */
+/* The sizes baked until orb_bake_mask() says otherwise (its bits): all, unless a build shows fewer, e.g.
+ * -DORB_BAKE_MASK=0x5 for 96 and 176 px only (Muse's home pages: the Home header, the voice sheet and the Lab). */
+#ifndef ORB_BAKE_MASK
+#define ORB_BAKE_MASK ((1u << ORB_SIZES) - 1)
+#endif
 
 typedef enum {
     ORB_IDLE,       /* reference palette (cobalt core, magenta tips), the light travels round in 8 s */
@@ -80,8 +85,8 @@ typedef struct {
     uint32_t rgb;
 } orb_dab_t;
 
-/* Sizes to bake, bit i = the i-th of 96, 128, 176, 256, 320 px (default all). Call before the first orb_bake_step();
- * orbs snap to the nearest baked size (a board without the assistant screen saves the big sets). */
+/* Sizes to bake, bit i = the i-th of 96, 128, 176, 256, 320 px (default ORB_BAKE_MASK). Call before the first
+ * orb_bake_step(); orbs snap to the nearest baked size (a board without the assistant screen saves the big sets). */
 void orb_bake_mask(uint32_t mask);
 /* One bake step (a band of rows of a sprite, a row of ring tiles kept, part of the ribbon's distance field, a band of
  * its shaded or resampled rows, a row of its layer tiles or a few knot tiles) of the next set up to max_px (token px;
