@@ -1685,6 +1685,9 @@ esp_err_t esp_netif_sntp_start(void) { abort(); }
 const char *esp_sntp_getservername(uint8_t idx) { (void)idx; abort(); }
 const ip_addr_t *esp_sntp_getserver(uint8_t idx) { (void)idx; abort(); }
 void esp_sntp_setservername(uint8_t idx, const char *server) { (void)idx; (void)server; abort(); }
+uint8_t esp_sntp_getreachability(uint8_t idx) { (void)idx; abort(); }
+void sntp_set_sync_mode(sntp_sync_mode_t sync_mode) { (void)sync_mode; abort(); }
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx) { (void)fn; (void)ctx; abort(); }
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
     (void)args; (void)out;
     abort();
@@ -2145,6 +2148,9 @@ CLOCK_FAKE_HEADERS = {
 #ifndef CONFIG_MUSE_HOME_SNTP_SERVER
 #define CONFIG_MUSE_HOME_SNTP_SERVER "pool.ntp.org"
 #endif
+#ifndef CONFIG_MUSE_HOME_SNTP_SERVER_2
+#define CONFIG_MUSE_HOME_SNTP_SERVER_2 "time.cloudflare.com"
+#endif
 #define CONFIG_LWIP_DHCP_GET_NTP_SRV 1
 #define CONFIG_LWIP_SNTP_MAX_SERVERS 2
 """,
@@ -2159,6 +2165,8 @@ typedef enum { IP_EVENT_STA_GOT_IP, IP_EVENT_STA_LOST_IP } ip_event_t;
 size_t esp_netif_get_nr_of_ifs(void);
 esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key);
 esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *ip);
+typedef esp_err_t (*esp_netif_callback_fn)(void *ctx);
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx);
 """,
     "esp_netif_sntp.h": r"""
 #pragma once
@@ -2190,6 +2198,10 @@ esp_err_t esp_netif_sntp_start(void);
 const char *esp_sntp_getservername(uint8_t idx);
 const ip_addr_t *esp_sntp_getserver(uint8_t idx);
 void esp_sntp_setservername(uint8_t idx, const char *server);
+uint8_t esp_sntp_getreachability(uint8_t idx);
+typedef enum { SNTP_SYNC_MODE_IMMED, SNTP_SYNC_MODE_SMOOTH } sntp_sync_mode_t;
+void sntp_set_sync_mode(sntp_sync_mode_t sync_mode);
+#define esp_sntp_set_sync_mode sntp_set_sync_mode
 """,
     "lwip/ip_addr.h": r"""
 #pragma once
@@ -2319,7 +2331,7 @@ esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *info) {
 static esp_sntp_config_t sntp_cfg;
 static int sntp_inits, sntp_starts, name_sets;
 static esp_err_t sntp_init_err;
-static struct { const char *name; ip_addr_t addr; } slot[CONFIG_LWIP_SNTP_MAX_SERVERS];
+static struct { const char *name; ip_addr_t addr; uint8_t reach; } slot[CONFIG_LWIP_SNTP_MAX_SERVERS];
 esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config) {
     assert(ifs);
     sntp_inits++;
@@ -2340,11 +2352,25 @@ void esp_sntp_setservername(uint8_t idx, const char *server) {
     slot[idx].name = server;
     name_sets++;
 }
+/* lwIP's reachability shift registers (RFC 5905): bit 0, the last request to that server was answered. */
+uint8_t esp_sntp_getreachability(uint8_t idx) { assert(idx < CONFIG_LWIP_SNTP_MAX_SERVERS); return slot[idx].reach; }
+static sntp_sync_mode_t sync_mode;   /* IDF's default, immediate */
+void sntp_set_sync_mode(sntp_sync_mode_t mode) { sync_mode = mode; }
+static int execs;
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx) { execs++; return fn(ctx); }
+/* Slot i's server answered: IDF's sync callback, then the reachability bit sntp_recv() sets after it. */
+static void answer(int i) {
+    sntp_cfg.sync_cb(NULL);
+    slot[i].reach |= 1;
+}
 /* lwIP's dhcp_set_ntp_servers() at each DHCP ACK, a renewal's too: an offered server takes slot 0 by address and clears
  * the others; none leaves them as they are. */
 static void dhcp_ack(uint32_t ntp) {
     if (!ntp) return;
-    memset(slot, 0, sizeof(slot));
+    for (int i = 0; i < CONFIG_LWIP_SNTP_MAX_SERVERS; i++) {
+        slot[i].name = NULL;
+        slot[i].addr.addr = 0;
+    }
     slot[0].addr.addr = ntp;
 }
 /* lwIP's DNS lookup for a name SNTP resolved. */
@@ -2445,8 +2471,9 @@ static void zone_settings(void) {
     assert(!strcmp(zone(), "<+04>-4") && !strcmp(s_tz, "<+04>-4"));
 }
 
-/* SNTP is set up once the netif exists, taking DHCP's server, started once there's an address, and the first sync
- * logs one line; until then no time. Ours goes beside DHCP's server, after every lease. */
+/* SNTP is set up once the netif exists, with our two servers and DHCP's, started once there's an address, and the first
+ * sync, which steps the clock, logs one line naming the server that answered; until then no time. Ours goes beside
+ * DHCP's server, after every lease. */
 static void sntp_sequence(void) {
     muse_home_clock_start();
     assert(poll_timer.running && poll_timer.period == 250000);
@@ -2454,12 +2481,13 @@ static void sntp_sequence(void) {
     assert(!sntp_inits);
     ifs = 1;
     ticks(1);
-    assert(sntp_inits == 1 && !sntp_starts && sntp_cfg.num_of_servers == 1);
-    assert(!strcmp(sntp_cfg.servers[0], "pool.ntp.org") && !sntp_cfg.start && !sntp_cfg.wait_for_sync);
+    assert(sntp_inits == 1 && !sntp_starts && sntp_cfg.num_of_servers == 2);
+    assert(!strcmp(sntp_cfg.servers[0], "pool.ntp.org") && !strcmp(sntp_cfg.servers[1], "time.cloudflare.com"));
+    assert(!sntp_cfg.start && !sntp_cfg.wait_for_sync);
     assert(sntp_cfg.server_from_dhcp && !sntp_cfg.renew_servers_after_new_IP);   /* esp_netif's renew named it twice */
-    assert(sntp_cfg.smooth_sync && sntp_cfg.sync_cb && holds(0, "pool.ntp.org") && empty(1));
+    assert(!sntp_cfg.smooth_sync && sntp_cfg.sync_cb && holds(0, "pool.ntp.org") && holds(1, "time.cloudflare.com"));
     ticks(20);
-    assert(sntp_inits == 1 && !sntp_starts && empty(1));
+    assert(sntp_inits == 1 && !sntp_starts && holds(1, "time.cloudflare.com"));
     dhcp_ack(0xc0a85601);   /* DHCP's lease, with its NTP server */
     ip = 0xc0a856d4;
     ticks(1);
@@ -2471,9 +2499,11 @@ static void sntp_sequence(void) {
     assert(!strcmp(json, "{\"set\":false,\"time\":null,\"tz\":\"<+04>-4\",\"syncs\":0,\"ntp\":null}"));
     resolved(1, 0xcb007107);
     now_s = SET_AT;
-    sntp_cfg.sync_cb(NULL);
+    assert(sync_mode == SNTP_SYNC_MODE_IMMED);   /* the first sync steps the clock */
+    answer(0);
+    assert(sync_mode == SNTP_SYNC_MODE_SMOOTH);   /* later ones slew it */
     ticks(1);
-    assert(seen("muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, 192.168.86.1)\n"));
+    assert(seen("muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP from 192.168.86.1)\n"));
     int n = lines, sets = name_sets;
     assert(poll_timer.running && poll_timer.period == 60000000);   /* now only the servers, once a minute */
     ticks(10);
@@ -2488,17 +2518,20 @@ static void sntp_sequence(void) {
     dhcp_ack(0);   /* a lease without one leaves the slots */
     ticks(5);
     assert(holds(1, "pool.ntp.org") && name_sets == sets + 1);
-    slot[0].name = "pool.ntp.org";   /* an hour on, our own first */
-    sntp_cfg.sync_cb(NULL);
+    slot[0].reach = 0;   /* an hour on, DHCP's server silent and ours answering: the console says so, the log doesn't */
+    answer(1);
+    ticks(1);
     muse_home_clock_json(json, sizeof(json));
-    assert(strstr(json, "\"syncs\":2,\"ntp\":\"pool.ntp.org\"}"));
-    slot[0].name = "a\"b\\c";
-    sntp_cfg.sync_cb(NULL);
+    assert(strstr(json, "\"syncs\":2,\"ntp\":\"pool.ntp.org\"}") && lines == n);
+    slot[1].name = "a\"b\\c";
+    answer(1);
+    ticks(1);
     muse_home_clock_json(json, sizeof(json));
     assert(strstr(json, "\"ntp\":\"a?b?c\"}"));
 }
 
-/* A network whose DHCP offers no NTP server: ours stays in slot 0 alone, resolved or not, before the sync and after. */
+/* A network whose DHCP offers no NTP server: our two names stay in the two slots, resolved or not, before the sync and
+ * after, and the line names the one that answered. */
 static void sntp_without_dhcps_server(void) {
     muse_home_clock_start();
     ifs = 1;
@@ -2506,14 +2539,56 @@ static void sntp_without_dhcps_server(void) {
     dhcp_ack(0);
     ip = 0xc0a856d4;
     ticks(40);
-    assert(sntp_starts == 1 && holds(0, "pool.ntp.org") && empty(1) && !name_sets);
+    assert(sntp_starts == 1 && holds(0, "pool.ntp.org") && holds(1, "time.cloudflare.com") && !name_sets);
     resolved(0, 0xcb007107);
+    resolved(1, 0xcb007108);
     ticks(40);
-    assert(holds(0, "pool.ntp.org") && empty(1) && !name_sets);
+    assert(holds(0, "pool.ntp.org") && holds(1, "time.cloudflare.com") && !name_sets);
+    now_s = SET_AT;
+    answer(1);   /* pool.ntp.org's server silent, Cloudflare's answering */
+    ticks(10);
+    assert(seen("(SNTP from time.cloudflare.com)\n") && poll_timer.period == 60000000 && !name_sets);
+    assert(holds(0, "pool.ntp.org") && holds(1, "time.cloudflare.com"));
+}
+
+/* When lwIP's reachability doesn't tell which server answered (no bit set, or more than one), the line and the console
+ * name the first server, and the line says it's that. */
+static void sntp_first_server(void) {
+    muse_home_clock_start();
+    ifs = 1;
+    ip = 0xc0a856d4;
+    ticks(2);
     now_s = SET_AT;
     sntp_cfg.sync_cb(NULL);
-    ticks(10);
-    assert(seen("(SNTP, pool.ntp.org)\n") && poll_timer.period == 60000000 && empty(1) && !name_sets);
+    ticks(1);
+    assert(seen("muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, first server pool.ntp.org)\n"));
+    char json[192];
+    muse_home_clock_json(json, sizeof(json));
+    assert(strstr(json, "\"syncs\":1,\"ntp\":\"pool.ntp.org\"}"));
+    slot[0].reach = slot[1].reach = 1;
+    sntp_cfg.sync_cb(NULL);
+    ticks(1);
+    muse_home_clock_json(json, sizeof(json));
+    assert(strstr(json, "\"syncs\":2,\"ntp\":\"pool.ntp.org\"}"));
+    slot[0].reach = 0;
+    sntp_cfg.sync_cb(NULL);
+    ticks(1);
+    muse_home_clock_json(json, sizeof(json));
+    assert(strstr(json, "\"syncs\":3,\"ntp\":\"time.cloudflare.com\"}") && execs == 3);
+}
+
+/* One name of our own (the second empty or the first one's, or the first empty): in slot 0 alone, and in slot 1 beside
+ * DHCP's server. */
+static void one_name(void) {
+    muse_home_clock_start();
+    ifs = 1;
+    ticks(1);
+    assert(sntp_cfg.num_of_servers == 1 && holds(0, sntp_cfg.servers[0]) && empty(1));
+    const char *ours = sntp_cfg.servers[0];
+    dhcp_ack(0xc0a85601);
+    ip = 0xc0a856d4;
+    ticks(5);
+    assert(slot[0].addr.addr == 0xc0a85601 && !slot[0].name && holds(1, ours) && name_sets == 1);
 }
 
 /* A setup that fails is tried again on the next tick, with one warning. */
@@ -2565,6 +2640,8 @@ int main(int argc, char **argv) {
     case 4: longest_json(); break;
     case 5: bad_seeds(); break;
     case 6: sntp_without_dhcps_server(); break;
+    case 7: sntp_first_server(); break;
+    case 8: one_name(); break;
     default: return 2;
     }
     return 0;
@@ -2650,6 +2727,10 @@ CLOCK_LWIP_SNTP_H = r"""
 #define esp_sntp_getservername sntp_getservername
 #define esp_sntp_getserver sntp_getserver
 #define esp_sntp_setservername sntp_setservername
+#define esp_sntp_getreachability sntp_getreachability
+typedef enum { SNTP_SYNC_MODE_IMMED, SNTP_SYNC_MODE_SMOOTH } sntp_sync_mode_t;   /* IDF's, around lwIP's SNTP */
+void sntp_set_sync_mode(sntp_sync_mode_t sync_mode);
+#define esp_sntp_set_sync_mode sntp_set_sync_mode
 """
 
 # muse_home_clock.c (included, for its statics) over IDF's lwIP, on a millisecond clock, with the harness's UDP, DNS
@@ -2771,19 +2852,30 @@ static void lease(u32_t ntp, u32_t addr) {
         }
     }
 }
-/* SNTP sets the clock through SNTP_SET_SYSTEM_TIME_US, as IDF's sntp_set_system_time() does, which calls back. */
-static int clock_sets;
+/* SNTP sets the clock through SNTP_SET_SYSTEM_TIME_US, as IDF's sntp_set_system_time() does: its sntp_sync_time()
+ * steps the clock in immediate mode, and in smooth mode slews a difference adjtime() takes (under 35 minutes) and steps
+ * a bigger one; then it calls back. */
+static sntp_sync_mode_t sync_mode;   /* IDF's default, immediate */
+void sntp_set_sync_mode(sntp_sync_mode_t mode) { sync_mode = mode; }
+static int clock_sets, slews;
 void harness_set_time(unsigned sec, unsigned us) {
-    now_s = sec;
+    long long delta = (long long)sec - (long long)now_s;
+    if (sync_mode == SNTP_SYNC_MODE_SMOOTH && delta > -2146 && delta < 2146) {
+        slews++;
+    } else {
+        now_s = sec;
+    }
     clock_sets++;
     struct timeval tv = { .tv_sec = sec, .tv_usec = (suseconds_t)us };
     if (sync_cb) sync_cb(&tv);
 }
+/* On lwIP's task, which here is the harness's own. */
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx) { return fn(ctx); }
 
 /* ---- UDP: the DNS server and the NTP servers answer 3 ms later, or not at all ---- */
 static enum { DNS_SILENT, DNS_SERVFAIL, DNS_ANSWERS } dns_mode;
-static bool pool_up;   /* pool.ntp.org's server (DHCP's never answers) */
-static ip_addr_t dns_server, pool_addr;
+static bool pool_up, second_up;   /* pool.ntp.org's server and time.cloudflare.com's (DHCP's never answers) */
+static ip_addr_t dns_server, pool_addr, second_addr;
 static int dns_queries, ntp_requests;
 typedef struct { struct udp_pcb *pcb; ip_addr_t from; u16_t port; u8_t data[512]; u16_t len; u32_t due; bool live; } packet_t;
 static packet_t queue[64];
@@ -2816,6 +2908,14 @@ static packet_t *answer(struct udp_pcb *pcb, const ip_addr_t *from, u16_t port, 
     }
     abort();
 }
+/* Whether a DNS query asks for time.cloudflare.com, whose labels hold "cloudflare". */
+static bool asks_second(const u8_t *query, u16_t len) {
+    static const char label[] = "\x0a" "cloudflare";
+    for (u16_t i = 12; i + sizeof(label) - 1 <= len; i++) {
+        if (!memcmp(query + i, label, sizeof(label) - 1)) return true;
+    }
+    return false;
+}
 err_t udp_sendto(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst, u16_t port) {
     if (port == 53) {
         dns_queries++;
@@ -2827,7 +2927,7 @@ err_t udp_sendto(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst, u16_
             k->data[3] = (u8_t)((k->data[3] & 0xf0) | 2);   /* SERVFAIL, and no AAAA record */
         } else {
             static const u8_t rr[] = { 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 };
-            u32_t v4 = ip4_addr_get_u32(ip_2_ip4(&pool_addr));
+            u32_t v4 = ip4_addr_get_u32(ip_2_ip4(asks_second(k->data, k->len) ? &second_addr : &pool_addr));
             k->data[7] = 1;   /* one answer */
             memcpy(k->data + k->len, rr, sizeof(rr));
             memcpy(k->data + k->len + sizeof(rr), &v4, 4);
@@ -2836,7 +2936,7 @@ err_t udp_sendto(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst, u16_
     } else {
         assert(port == 123 && p->tot_len == 48);
         ntp_requests++;
-        if (pool_up && ip_addr_eq(dst, &pool_addr)) {
+        if ((pool_up && ip_addr_eq(dst, &pool_addr)) || (second_up && ip_addr_eq(dst, &second_addr))) {
             packet_t *k = answer(pcb, dst, port, p);
             u32_t xmit = lwip_htonl(SET_AT + 2208988800u);
             k->data[0] = 0x24;   /* version 4, a server */
@@ -2882,6 +2982,7 @@ static void boot(void) {
     srand(1);
     IP_ADDR4(&dns_server, 192, 168, 86, 1);
     IP_ADDR4(&pool_addr, 203, 0, 113, 7);
+    IP_ADDR4(&second_addr, 203, 0, 113, 8);
     sys_timeouts_init();
     dns_init();
     dns_setserver(0, &dns_server);
@@ -2897,13 +2998,13 @@ static void outage(bool servfail, u32_t dhcp_ntp) {
     lease(dhcp_ntp, 0xc0a856d4);
     run(10 * 60 * 1000);
     assert(!stalled && !clock_sets && dns_queries > 2);
-    assert(dhcp_ntp ? holds(1, "pool.ntp.org") : !sntp_getservername(1));
+    assert(holds(1, dhcp_ntp ? "pool.ntp.org" : "time.cloudflare.com"));
     dns_mode = DNS_ANSWERS;
     pool_up = true;
     for (int s = 0; s < 300 && !clock_sets; s++) run(1000);
     assert(!stalled && clock_sets == 1 && s_syncs == 1);
     run(1000);
-    assert(strstr(logs, "muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, "));
+    assert(strstr(logs, "muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP from pool.ntp.org)\n"));
     if (dhcp_ntp) {
         lease(dhcp_ntp, 0xc0a856d4);   /* a renewal: slot 1 cleared, and no IP event */
         assert(!sntp_getservername(1));
@@ -2935,6 +3036,39 @@ static void control(bool servfail) {
     assert(!clock_sets);
 }
 
+/* No NTP server from DHCP and pool.ntp.org's server silent: Cloudflare's is asked once SNTP's 15 s timeout runs out,
+ * and sets the clock, and the line names it. Without a second server (the control build) that silent server is all
+ * SNTP has, retry after retry. */
+static void silent_pool(void) {
+    boot();
+    dns_mode = DNS_ANSWERS;
+    second_up = true;
+    lease(0, 0xc0a856d4);
+    u32_t leased = now_ms;
+    for (int s = 0; s < 120 && !clock_sets; s++) run(1000);
+    run(1000);
+    if (CONFIG_MUSE_HOME_SNTP_SERVER_2[0]) {
+        assert(clock_sets == 1 && now_ms - leased < 25000 && ntp_requests == 2 && !stalled);
+        assert(strstr(logs, "clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP from time.cloudflare.com)\n"));
+    } else {
+        assert(!clock_sets && ntp_requests > 2 && !stalled);
+    }
+}
+
+/* A clock a software restart kept, 2 s behind: the first sync steps it to the server's time (immediate mode); smooth
+ * mode, for the hourly syncs, only after that. */
+static void first_sync_steps(void) {
+    now_s = SET_AT - 2;
+    boot();
+    dns_mode = DNS_ANSWERS;
+    pool_up = true;
+    lease(0, 0xc0a856d4);
+    for (int s = 0; s < 60 && !clock_sets; s++) run(1000);
+    run(1000);
+    assert(clock_sets == 1 && now_s == SET_AT && !slews && sync_mode == SNTP_SYNC_MODE_SMOOTH);
+    assert(strstr(logs, "muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP from pool.ntp.org)\n"));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("TZ");
@@ -2945,6 +3079,8 @@ int main(int argc, char **argv) {
     case 3: outage(true, 0xc0a85601); break;
     case 4: control(false); break;
     case 5: control(true); break;
+    case 6: silent_pool(); break;
+    case 7: first_sync_steps(); break;
     default: return 2;
     }
     return 0;
@@ -3404,8 +3540,10 @@ class HomeAssistantFailover(unittest.TestCase):
 class HomeClock(unittest.TestCase):
     """muse_home_clock.c: the time zone (a POSIX TZ string, NVS's over the
     Kconfig default, home.tz), SNTP set up before the station's address so
-    lwIP takes DHCP's NTP server and started once there is one, a line at the
-    first sync, no time until then, and the console's view of it."""
+    lwIP takes DHCP's NTP server, with two names of our own without one, and
+    started once there is an address, the first sync stepping the clock and
+    logging a line that names the server that answered, no time until then,
+    and the console's view of it."""
 
     @classmethod
     def setUpClass(cls):
@@ -3418,7 +3556,12 @@ class HomeClock(unittest.TestCase):
         includes = [fakes, HOME / "include", HOME]
         cls.binary = build(tmp, "clock_test", [CLOCK_TESTS], includes)
         cls.bad_seeds = build(tmp, "clock_seeds_test", [CLOCK_TESTS], includes,
-                              extra=['-DCONFIG_MUSE_HOME_TZ="Asia/Dubai"', '-DCONFIG_MUSE_HOME_SNTP_SERVER=""'])
+                              extra=['-DCONFIG_MUSE_HOME_TZ="Asia/Dubai"', '-DCONFIG_MUSE_HOME_SNTP_SERVER=""',
+                                     '-DCONFIG_MUSE_HOME_SNTP_SERVER_2=""'])
+        cls.one_name = [build(tmp, f"clock_one_name_{i}", [CLOCK_TESTS], includes, extra=[define])
+                        for i, define in enumerate(('-DCONFIG_MUSE_HOME_SNTP_SERVER_2="pool.ntp.org"',
+                                                    '-DCONFIG_MUSE_HOME_SNTP_SERVER_2=""',
+                                                    '-DCONFIG_MUSE_HOME_SNTP_SERVER=""'))]
 
     @classmethod
     def tearDownClass(cls):
@@ -3437,8 +3580,16 @@ class HomeClock(unittest.TestCase):
     def test_sntp_takes_dhcps_server_starts_with_an_address_and_logs_the_first_sync(self):
         self.run_case(2)
 
-    def test_sntp_never_holds_one_name_twice_without_dhcps_server(self):
+    def test_sntp_asks_two_names_without_dhcps_server_and_names_the_one_that_answered(self):
         self.run_case(6)
+
+    def test_the_line_says_first_server_when_lwip_cant_tell_which_answered(self):
+        self.run_case(7)
+
+    def test_one_name_of_our_own_takes_one_slot(self):
+        for binary in self.one_name:
+            with self.subTest(build=binary.name):
+                self.run_case(8, binary)
 
     def test_a_failed_sntp_setup_is_retried_with_one_warning(self):
         self.run_case(3)
@@ -3454,7 +3605,8 @@ class HomeClock(unittest.TestCase):
 
     def test_built_and_started_on_the_panels(self):
         kconfig = (HOME / "Kconfig").read_text()
-        for symbol, default in (("MUSE_HOME_SNTP_SERVER", '"pool.ntp.org"'), ("MUSE_HOME_TZ", '""')):
+        for symbol, default in (("MUSE_HOME_SNTP_SERVER", '"pool.ntp.org"'),
+                                ("MUSE_HOME_SNTP_SERVER_2", '"time.cloudflare.com"'), ("MUSE_HOME_TZ", '""')):
             block = kconfig[kconfig.index(f"config {symbol}\n"):]
             block = block[:block.index("\n\n")]
             self.assertIn("depends on MUSE_HOME_PANEL", block)
@@ -3476,7 +3628,10 @@ class HomeClockOnLwip(unittest.TestCase):
     timeouts.c): with DNS silent or failing for ten minutes, beside DHCP's NTP
     server or without one, SNTP keeps a timer and sets the clock once DNS
     works again. The control names one server in both slots, as esp_netif's
-    renew did, and SNTP stops for good."""
+    renew did, and SNTP stops for good. Without DHCP's server a silent
+    pool.ntp.org server costs 15 s, the second name answering; the first
+    sync steps a kept clock; and the line names the server that answered, by
+    lwIP's own reachability registers."""
 
     @classmethod
     def setUpClass(cls):
@@ -3500,8 +3655,10 @@ class HomeClockOnLwip(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-w", *dhcp, f"-I{fakes}",
                             f"-I{lwip / 'include'}", "-c", str(lwip / source), "-o", str(objects[-1])],
                            check=True, capture_output=True)
-        cls.binary = build(tmp, "clock_lwip_test", [CLOCK_LWIP_TESTS, *objects],
-                           [fakes, HOME / "include", HOME, lwip / "include"])
+        includes = [fakes, HOME / "include", HOME, lwip / "include"]
+        cls.binary = build(tmp, "clock_lwip_test", [CLOCK_LWIP_TESTS, *objects], includes)
+        cls.control = build(tmp, "clock_lwip_one_name", [CLOCK_LWIP_TESTS, *objects], includes,
+                            extra=['-DCONFIG_MUSE_HOME_SNTP_SERVER_2=""'])
 
     @classmethod
     def tearDownClass(cls):
@@ -3521,6 +3678,13 @@ class HomeClockOnLwip(unittest.TestCase):
     def test_the_control_one_name_in_both_slots_stops_sntp(self):
         # What the harness would see if muse_home_clock.c named its server twice again.
         self.run_cases(((4, "silent"), (5, "SERVFAIL")))
+
+    def test_a_silent_pool_server_costs_one_timeout_with_a_second_name(self):
+        subprocess.run([str(self.binary), "6"], check=True, stdout=subprocess.PIPE)
+        subprocess.run([str(self.control), "6"], check=True, stdout=subprocess.PIPE)   # one name: no clock
+
+    def test_the_first_sync_steps_a_kept_clock_and_names_the_server_that_answered(self):
+        subprocess.run([str(self.binary), "7"], check=True, stdout=subprocess.PIPE)
 
 
 if __name__ == "__main__":

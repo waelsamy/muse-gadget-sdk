@@ -69,7 +69,20 @@ menu "Muse home panel"
             The Home header's clock comes from SNTP once the panel has an IP:
             from the NTP server the network's DHCP offers, if it offers one
             (CONFIG_LWIP_DHCP_GET_NTP_SRV, in the P4 overlays), and from this
-            one. lwIP asks again every hour. Empty: DHCP's server only.
+            one. lwIP asks again every hour. Empty: DHCP's server only, or
+            MUSE_HOME_SNTP_SERVER_2.
+
+    config MUSE_HOME_SNTP_SERVER_2
+        string "Second time server (SNTP) while DHCP offers none"
+        depends on MUSE_HOME_PANEL
+        default "time.cloudflare.com"
+        help
+            Asked when MUSE_HOME_SNTP_SERVER doesn't answer, on a network whose
+            DHCP offers no NTP server (one that does takes this slot). Use a
+            name other than MUSE_HOME_SNTP_SERVER's: a pool.ntp.org server
+            that doesn't answer then costs SNTP's 15 s timeout before this one
+            is asked, rather than 30 to 75 s of retries to the same server.
+            Empty, or the same name: none.
 
     config MUSE_HOME_TZ
         string "Time zone (POSIX TZ string)"

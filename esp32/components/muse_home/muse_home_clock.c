@@ -18,13 +18,15 @@
  * The Home header's clock. SNTP through esp_netif, set up as soon as the
  * station's netif exists, so that lwIP takes the NTP server the network's DHCP
  * offers (CONFIG_LWIP_DHCP_GET_NTP_SRV, in the P4 overlays), and started once
- * the station has an IP, with CONFIG_MUSE_HOME_SNTP_SERVER beside DHCP's
- * server, never in two slots (keep_servers). lwIP asks again every
- * CONFIG_LWIP_SNTP_UPDATE_DELAY (an hour); once set, corrections slew the
- * clock rather than step it. The time zone is a POSIX TZ string from NVS
- * (namespace muse_home, key tz: a key that exists wins, even empty) or
- * CONFIG_MUSE_HOME_TZ, empty for UTC; home.tz saves one and applies it at
- * once.
+ * the station has an IP. Without DHCP's server, CONFIG_MUSE_HOME_SNTP_SERVER
+ * and CONFIG_MUSE_HOME_SNTP_SERVER_2 hold the two slots, so one that doesn't
+ * answer costs SNTP's 15 s timeout rather than its retries; beside DHCP's,
+ * CONFIG_MUSE_HOME_SNTP_SERVER alone, never in two slots (keep_servers). lwIP
+ * asks again every CONFIG_LWIP_SNTP_UPDATE_DELAY (an hour). The first sync
+ * steps the clock; later ones slew small corrections. The time zone is a
+ * POSIX TZ string from NVS (namespace muse_home, key tz: a key that exists
+ * wins, even empty) or CONFIG_MUSE_HOME_TZ, empty for UTC; home.tz saves one
+ * and applies it at once.
  */
 #include "muse_home.h"
 
@@ -57,8 +59,10 @@ static const char *TAG = "muse_home";
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_tz[TZ_MAX];               /* the zone applied, "" for UTC */
-static char s_server[SERVER_MAX];       /* the server SNTP asks first, as of the last sync */
+static char s_server[SERVER_MAX];       /* the server that answered the last sync, else the first one */
+static bool s_answered;                 /* s_server answered it, by lwIP's reachability register */
 static volatile uint32_t s_syncs;       /* SNTP syncs since boot */
+static uint32_t s_syncs_seen;           /* as of clock_poll()'s last look */
 static esp_timer_handle_t s_poll;
 static bool s_sntp_ready, s_sntp_started, s_clock_logged, s_warned;
 
@@ -198,27 +202,67 @@ static esp_err_t save_zone(const char *tz)
 
 /* ---- SNTP ---- */
 
-/* On lwIP's task, holding its lock: count, and note the server SNTP asks first (DHCP's is an address). */
+/* Our own servers: CONFIG_MUSE_HOME_SNTP_SERVER, then CONFIG_MUSE_HOME_SNTP_SERVER_2 unless it's empty or the same
+ * name, and no more than lwIP has slots for. */
+static size_t our_servers(const char *names[2])
+{
+    size_t n = 0;
+    if (CONFIG_MUSE_HOME_SNTP_SERVER[0]) {
+        names[n++] = CONFIG_MUSE_HOME_SNTP_SERVER;
+    }
+#if CONFIG_LWIP_SNTP_MAX_SERVERS > 1
+    const char *second = CONFIG_MUSE_HOME_SNTP_SERVER_2;
+    if (*second && strcmp(second, CONFIG_MUSE_HOME_SNTP_SERVER)) {
+        names[n++] = second;
+    }
+#endif
+    return n;
+}
+
+/* On lwIP's task, holding its lock: count. The first sync stepped the clock (immediate mode); later ones slew a small
+ * correction rather than jump. */
 static void on_sync(struct timeval *tv)
 {
     (void)tv;
-    char server[SERVER_MAX] = "";
-    const char *name = esp_sntp_getservername(0);
-    const ip_addr_t *addr = esp_sntp_getserver(0);
-    if (name) {
-        strlcpy(server, name, sizeof(server));
-    } else if (addr && !ip_addr_isany(addr)) {
-        ipaddr_ntoa_r(addr, server, sizeof(server));
+    esp_sntp_set_sync_mode(SNTP_SYNC_MODE_SMOOTH);
+    portENTER_CRITICAL(&s_lock);
+    s_syncs++;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+typedef struct {
+    char name[SERVER_MAX];
+    bool answered;
+} server_t;
+
+/* Through esp_netif_tcpip_exec(), so after the answer's sntp_recv() has set its server's reachability bit: the one
+ * server whose last request was answered (its name, or DHCP's address), else the first server, which may not be it. */
+static esp_err_t find_server(void *arg)
+{
+    server_t *out = arg;
+    int found = -1, answered = 0;
+    for (int i = 0; i < CONFIG_LWIP_SNTP_MAX_SERVERS; i++) {
+        if (esp_sntp_getreachability(i) & 1) {
+            found = i;
+            answered++;
+        }
     }
-    for (char *c = server; *c; c++) {
+    out->answered = answered == 1;
+    int i = out->answered ? found : 0;
+    const char *name = esp_sntp_getservername(i);
+    const ip_addr_t *addr = esp_sntp_getserver(i);
+    out->name[0] = '\0';
+    if (name) {
+        strlcpy(out->name, name, sizeof(out->name));
+    } else if (addr && !ip_addr_isany(addr)) {
+        ipaddr_ntoa_r(addr, out->name, sizeof(out->name));
+    }
+    for (char *c = out->name; *c; c++) {
         if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) {
             *c = '?';
         }
     }
-    portENTER_CRITICAL(&s_lock);
-    strlcpy(s_server, server, sizeof(s_server));
-    s_syncs++;
-    portEXIT_CRITICAL(&s_lock);
+    return ESP_OK;
 }
 
 static bool have_ip(void)
@@ -228,15 +272,18 @@ static bool have_ip(void)
     return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
-/* Before the station has an IP: ours in slot 0, where lwIP puts the NTP server DHCP offers instead (by address, clearing
- * the other slots) at every lease. */
+/* Before the station has an IP: ours in slots 0 and 1, where lwIP puts the NTP server DHCP offers instead (by address,
+ * clearing the other slots) at every lease. Immediate mode (the default), so the first sync steps the clock. */
 static bool sntp_setup(void)
 {
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_MUSE_HOME_SNTP_SERVER);
-    cfg.num_of_servers = CONFIG_MUSE_HOME_SNTP_SERVER[0] ? 1 : 0;
+    const char *names[2] = { NULL, NULL };
+    cfg.num_of_servers = our_servers(names);
+    for (size_t i = 0; i < cfg.num_of_servers; i++) {
+        cfg.servers[i] = names[i];
+    }
     cfg.start = false;
     cfg.wait_for_sync = false;
-    cfg.smooth_sync = true;
     cfg.sync_cb = on_sync;
 #if CONFIG_LWIP_DHCP_GET_NTP_SRV
     cfg.server_from_dhcp = true;
@@ -249,6 +296,19 @@ static bool sntp_setup(void)
     return err == ESP_OK;
 }
 
+/* The server that answered the sync clock_poll() has just seen (find_server()), for the log line and the console. */
+static void note_server(void)
+{
+    server_t found = { .name = "" };
+    if (esp_netif_tcpip_exec(find_server, &found) != ESP_OK) {
+        return;
+    }
+    portENTER_CRITICAL(&s_lock);
+    memcpy(s_server, found.name, sizeof(s_server));
+    s_answered = found.answered;
+    portEXIT_CRITICAL(&s_lock);
+}
+
 static void log_clock_set(void)
 {
     char when[24], tz[TZ_MAX], server[SERVER_MAX];
@@ -259,8 +319,10 @@ static void log_clock_set(void)
     portENTER_CRITICAL(&s_lock);
     memcpy(tz, s_tz, sizeof(tz));
     memcpy(server, s_server, sizeof(server));
+    bool answered = s_answered;
     portEXIT_CRITICAL(&s_lock);
-    ESP_LOGI(TAG, "clock set: %s, time zone %s (SNTP, %s)", when, tz[0] ? tz : "UTC", server[0] ? server : "?");
+    ESP_LOGI(TAG, "clock set: %s, time zone %s (SNTP%s%s)", when, tz[0] ? tz : "UTC",
+             answered ? " from " : ", first server ", server[0] ? server : "?");
 }
 
 /* Ours goes in slot 1 while DHCP's address holds slot 0; DHCP's next lease (a renewal too, which posts no IP event)
@@ -269,15 +331,16 @@ static void log_clock_set(void)
 static void keep_servers(void)
 {
 #if CONFIG_LWIP_DHCP_GET_NTP_SRV && CONFIG_LWIP_SNTP_MAX_SERVERS > 1
-    if (CONFIG_MUSE_HOME_SNTP_SERVER[0] && !esp_sntp_getservername(0) && !ip_addr_isany(esp_sntp_getserver(0)) &&
+    const char *names[2] = { NULL, NULL };
+    if (our_servers(names) && !esp_sntp_getservername(0) && !ip_addr_isany(esp_sntp_getserver(0)) &&
         !esp_sntp_getservername(1) && ip_addr_isany(esp_sntp_getserver(1))) {
-        esp_sntp_setservername(1, CONFIG_MUSE_HOME_SNTP_SERVER);
+        esp_sntp_setservername(1, names[0]);
     }
 #endif
 }
 
 /* From esp_timer's task: the netif exists (Link has started Wi-Fi, so lwIP is up), then the station has an IP, then
- * SNTP has set the clock; after that only keep_servers(), once a minute. */
+ * SNTP has set the clock; after that keep_servers(), and the server of each later sync, once a minute. */
 static void clock_poll(void *arg)
 {
     (void)arg;
@@ -290,10 +353,14 @@ static void clock_poll(void *arg)
     keep_servers();
     if (!s_sntp_started) {
         s_sntp_started = have_ip() && esp_netif_sntp_start() == ESP_OK;
-    } else if (s_syncs && !s_clock_logged) {
-        s_clock_logged = true;
-        log_clock_set();
-        esp_timer_restart(s_poll, KEEP_US);
+    } else if (s_syncs != s_syncs_seen) {
+        s_syncs_seen = s_syncs;
+        note_server();
+        if (!s_clock_logged) {
+            s_clock_logged = true;
+            log_clock_set();
+            esp_timer_restart(s_poll, KEEP_US);
+        }
     }
 }
 

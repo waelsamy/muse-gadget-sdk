@@ -131,21 +131,31 @@ and no time before that (`muse_home_clock.c`). `muse_app.c` starts it at
 boot. SNTP (esp_netif's) is set up as soon as Link has made the station's
 netif, so lwIP takes the NTP server the network's DHCP offers
 (`CONFIG_LWIP_DHCP_GET_NTP_SRV` and two SNTP servers, in the P4 overlays),
-and starts once the station has an address. `CONFIG_MUSE_HOME_SNTP_SERVER`
-(`pool.ntp.org`) is in the first slot until a DHCP lease offers a server:
-lwIP puts that one there instead and clears the second slot, at every
-lease, renewals included, and the clock puts its own back in the second
-slot within a minute. It never names one server in both slots: after a
-failed lookup, lwIP's SNTP would ask DNS for that name again while the
-failed request was being torn down, get no answer, and stop asking
-(`tests/test_muse_home.py` runs this on IDF's own lwIP). lwIP asks again
-every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`), and once the clock is set it
-slews corrections rather than stepping the clock. The first sync logs one
-line:
+and starts once the station has an address. Until a DHCP lease offers a
+server, the two slots hold `CONFIG_MUSE_HOME_SNTP_SERVER` (`pool.ntp.org`)
+and `CONFIG_MUSE_HOME_SNTP_SERVER_2` (`time.cloudflare.com`), so a
+`pool.ntp.org` server that doesn't answer costs SNTP's 15 s timeout before
+the second is asked, rather than 30 to 75 s of retries to it (one first
+sync on the 86 panel took 76 s with only `pool.ntp.org`). A lease that
+offers a server puts it in the first slot by address and clears the second,
+at every lease, renewals included, and the clock puts
+`CONFIG_MUSE_HOME_SNTP_SERVER` in the second slot within a minute. It never
+names one server in both slots: after a failed lookup, lwIP's SNTP would ask
+DNS for that name again while the failed request was being torn down, get
+no answer, and stop asking (`tests/test_muse_home.py` runs this on IDF's own
+lwIP). lwIP asks again every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`). The
+first sync steps the clock (SNTP's immediate mode), so a clock a software
+restart kept is right at once, however far out it was; later syncs slew
+small corrections (smooth mode). The first sync logs one line, naming the server
+that answered by lwIP's reachability register for each server:
 
 ```
-muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, pool.ntp.org)
+muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP from pool.ntp.org)
 ```
+
+When the registers don't single one out, the line says `(SNTP, first server
+pool.ntp.org)` instead: the server SNTP asks first, which may not be the one
+that answered.
 
 A software restart (an update, a crash) keeps the clock running, so the time
 shows again before SNTP answers. A power cut or a reset (a RESET press, or
@@ -168,8 +178,9 @@ characteristic and answers `ok`, or `error: not a POSIX TZ (e.g. <+04>-4)`.
 A Kconfig zone that isn't one is logged and UTC is used. `>status` shows the clock:
 `"clock":{"set":true,"time":"2026-10-21 14:03:07","tz":"<+04>-4","syncs":1,"ntp":"pool.ntp.org"}`.
 `set` is false and `time` null until the clock is set, `syncs` counts SNTP's
-syncs since boot, and `ntp` is the server SNTP asks first: DHCP's address
-when it offered one.
+syncs since boot, and `ntp` is the server that answered the last of them
+(DHCP's by its address), else the first server, as of the clock's last look
+(a minute at most after a sync).
 
 ## Home Assistant
 

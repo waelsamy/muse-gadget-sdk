@@ -122,7 +122,8 @@ CONFIG_LV_DRAW_LAYER_SIMPLE_BUF_SIZE=196608
 CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768
 
 # The Home header's clock (components/muse_home/muse_home_clock.c): SNTP
-# takes the NTP server the network's DHCP offers, if any, into slot 0;
-# CONFIG_MUSE_HOME_SNTP_SERVER is slot 0's until then and slot 1's after.
+# takes the NTP server the network's DHCP offers, if any, into slot 0, and
+# CONFIG_MUSE_HOME_SNTP_SERVER goes in slot 1; without one those two slots
+# hold CONFIG_MUSE_HOME_SNTP_SERVER and CONFIG_MUSE_HOME_SNTP_SERVER_2.
 CONFIG_LWIP_DHCP_GET_NTP_SRV=y
 CONFIG_LWIP_SNTP_MAX_SERVERS=2

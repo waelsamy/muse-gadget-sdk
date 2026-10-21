@@ -638,11 +638,12 @@ The 4B port hasn't been tried on a 4B.
   at its own URL and leaves once it does. See
   [`components/muse_home`](../components/muse_home/README.md).
 - **Clock.** The Home page's clock is set by SNTP once the panel has an IP,
-  from the NTP server your network's DHCP offers or else `pool.ntp.org`
-  (`CONFIG_MUSE_HOME_SNTP_SERVER`), and shows no time until then. It's UTC
-  until you set a time zone as a POSIX TZ string, with the setup command
-  `home.tz=<+04>-4` (the UAE) or `CONFIG_MUSE_HOME_TZ`; `>status` shows
-  whether the clock is set and the zone.
+  from the NTP server your network's DHCP offers or else `pool.ntp.org` and
+  `time.cloudflare.com` (`CONFIG_MUSE_HOME_SNTP_SERVER` and `_SERVER_2`), and
+  shows no time until then. It's UTC until you set a time zone as a POSIX TZ
+  string, with the setup command `home.tz=<+04>-4` (the UAE) or
+  `CONFIG_MUSE_HOME_TZ`; `>status` shows whether the clock is set and the
+  zone.
 - **Power.** Neither panel turns itself off, so Settings has no Power off: a
   P4 wakes from deep sleep only on GPIO0 to GPIO15, and BOOT is GPIO35, so
   nothing but RESET would bring one back (and on the 86 panel, deep sleep

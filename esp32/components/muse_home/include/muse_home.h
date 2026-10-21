@@ -80,10 +80,12 @@ void muse_home_set_brightness_cb(void (*cb)(int pct));
 
 /*
  * SNTP for the Home header's clock: from the NTP server the network's DHCP
- * offers and CONFIG_MUSE_HOME_SNTP_SERVER, once the station has an IP, and
- * again every hour. The time zone is a POSIX TZ string from NVS (namespace
- * muse_home, key tz, set with home.tz) or CONFIG_MUSE_HOME_TZ; empty is UTC.
- * Call once at boot, before Wi-Fi has an address, so DHCP's server is taken.
+ * offers and CONFIG_MUSE_HOME_SNTP_SERVER, or without DHCP's from that one
+ * and CONFIG_MUSE_HOME_SNTP_SERVER_2, once the station has an IP, and again
+ * every hour; the first sync steps the clock and later ones slew it. The time
+ * zone is a POSIX TZ string from NVS (namespace muse_home, key tz, set with
+ * home.tz) or CONFIG_MUSE_HOME_TZ; empty is UTC. Call once at boot, before
+ * Wi-Fi has an address, so DHCP's server is taken.
  */
 void muse_home_clock_start(void);
 /* Minutes since local midnight, -1 while the clock hasn't been set. */
@@ -95,8 +97,9 @@ bool muse_home_clock_command(const char *cmd, const char *value, char *res, size
 /* {"set":true,"time":"2026-10-21 14:03:07","tz":"<+04>-4","syncs":1,
  * "ntp":"pool.ntp.org"}: whether the clock is set and the local time (null
  * until then), the zone ("" for UTC), SNTP syncs since boot and the server
- * SNTP asks first (DHCP's address, else the Kconfig one; null before a sync).
- * Returns snprintf's count. */
+ * that answered the last of them (DHCP's by its address), else the server
+ * SNTP asks first, as of the clock's last poll (null before a sync). Returns
+ * snprintf's count. */
 int muse_home_clock_json(char *out, size_t len);
 
 /* ---- Entity store: home entities by Home Assistant style id ---- */
