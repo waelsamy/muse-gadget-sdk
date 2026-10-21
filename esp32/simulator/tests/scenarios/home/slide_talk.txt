@@ -1,0 +1,8 @@
+# A talk while the home pages are still sliding in, opened by a swipe right
+# on the face: the voice sheet can't rise yet, so the face takes the turn.
+wifi=connected
+paired=true
+advance=1500
+drag=150,360,600,360
+face=listening
+advance=1200

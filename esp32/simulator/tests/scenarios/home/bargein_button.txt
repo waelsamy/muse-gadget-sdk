@@ -1,0 +1,13 @@
+# The voice sheet sent away mid-reply, then a barge-in from a button or the
+# Muse app: the sheet stays down for the rest of the turn, which shows on the
+# orb in the Home header, and the home pages stay.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=speaking
+advance=1200
+drag=360,450,360,700
+advance=1500
+face=listening
+advance=1200

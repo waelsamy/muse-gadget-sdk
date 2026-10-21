@@ -120,7 +120,7 @@ static bool shown;           /* rising, resting or held */
 static bool aboard;          /* the presence is the sheet's (on the overlay, in the holder or flying) */
 static bool flying;          /* it moves between the slot and the holder with sheet_p */
 static bool grown;           /* a flying presence asked for its holder size (else it is at the slot's) */
-static bool dismissed;       /* by the user or the host: no rise until the mode returns to IDLE */
+static bool dismissed;       /* by the user or the host: no rise until IDLE, or a hold on the presence that listens */
 static bool preview;
 static bool vip;             /* chips[0] is an important chip */
 static struct {
@@ -689,8 +689,8 @@ static bool sheet_up(void)
     return shown || sheet_p != 0;
 }
 
-/* Gone by the user's hand or the host's: it stays down until the mode returns to IDLE (a notice, shown in IDLE, does
- * not block the next one). */
+/* Gone by the user's hand or the host's: it stays down until the mode returns to IDLE, or a hold on the presence brings
+ * LISTENING (a notice, shown in IDLE, does not block the next one). */
 static void dismiss(float v0)
 {
     if(mode_active(mode)) dismissed = true;
@@ -713,6 +713,7 @@ static void card_event_cb(lv_event_t * e)
     if(drag.talk && code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING) {
         drag.talk = false;
         talk(false);
+        if(mode_holds(mode)) hold_start();   /* the wait the hold paused */
         return;
     }
     if(code == LV_EVENT_PRESSED) {
@@ -723,6 +724,7 @@ static void card_event_cb(lv_event_t * e)
         bool held = hx >= 0 && hx < S(HOLD_PX) && hy >= 0 && hy < S(HOLD_PX);
         if(held && active && aboard && !spring_running(&sheet_p)) {
             drag.talk = true;
+            lv_timer_pause(hold_timer);   /* the sheet does not fall under the finger */
             talk(true);
             return;
         }
@@ -765,7 +767,7 @@ static void card_event_cb(lv_event_t * e)
 static void hold_timer_cb(lv_timer_t * t)
 {
     lv_timer_pause(t);
-    if(!drag.on) sheet_fall(0.0f);
+    if(!drag.on && !drag.talk) sheet_fall(0.0f);   /* a hand on the card: its release starts the wait again */
 }
 
 static void sheet_timer_cb(lv_timer_t * t)
@@ -1060,10 +1062,9 @@ void assist_set_mode(presence_state_t m)
     if(mode_holds(m) && shown) hold_start();
     else lv_timer_pause(hold_timer);
     if(m == PRESENCE_ERROR) chips_clear();   /* what the turn changed does not sit beside its failure */
-    if(mode_active(m) && m != PRESENCE_ERROR && (prev == PRESENCE_IDLE || prev == PRESENCE_ERROR) && active &&
-       !dismissed) {
-        sheet_rise();
-    }
+    bool turn = m == PRESENCE_LISTENING && prev != PRESENCE_LISTENING;   /* a new turn, a barge-in among them */
+    if(turn && talking) dismissed = false;   /* held on the presence: the user asked for the sheet */
+    if(mode_active(m) && m != PRESENCE_ERROR && (mode_holds(prev) || turn) && active && !dismissed) sheet_rise();
     title_update();
 }
 

@@ -1,0 +1,13 @@
+# A turn started on the face, a swipe to the home pages mid-reply, then a
+# hold on the orb in the Home header: the barge-in raises the voice sheet and
+# the hold lasts until the finger lifts, on the home pages.
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=600
+face=speaking
+advance=500
+drag=150,360,600,360
+advance=1500
+hold=360,68,1500

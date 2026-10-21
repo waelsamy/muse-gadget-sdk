@@ -25,15 +25,16 @@
  * assist_set_presence) has its frame built at once, so a parked Home's snapshot shows it. Every move of the presence
  * into or out of the slot reports the slot to a parked Home (nav_mark_dirty) before and after.
  *
- * The sheet is a floating glass card at the bottom of the screen (the header stays visible above it) with the
- * presence at 176 px, the mode as a title in its accent, a caption of up to five lines and a row of chips for what the
- * assistant changed. It rises when the mode goes from IDLE or ERROR to LISTENING, THINKING or SPEAKING, or for a chip
- * while it is down ("notice" mode: the title is the assistant's name), with the presence flying out of the header slot
- * into it when Home is the page shown (over other pages it is in the card from the start, and goes back to the parked
- * header). It goes on a tap outside it, a drag down past a quarter of its height or a flick, hold_ms after the mode
- * returns to IDLE or turns ERROR (its title and caption read by then), and at once on OFF, assist_set_active(false),
- * assist_hide(false) or any page change (nav's leave callback: a slide copies the screen, so the sheet must not be on
- * it). A dismissal stays until the mode returns to IDLE. While it is up a full-screen catcher under it takes every
+ * The sheet is a floating glass card at the bottom of the screen (the header stays visible above it) with the presence
+ * at 176 px, the mode as a title in its accent, a caption of up to five lines and a row of chips for what the assistant
+ * changed. It rises when the mode goes from IDLE or ERROR to LISTENING, THINKING or SPEAKING, on any other change to
+ * LISTENING (a barge-in), or for a chip while it is down ("notice" mode: the title is the assistant's name), with the
+ * presence flying out of the header slot into it when Home is the page shown (over other pages it is in the card from
+ * the start, and goes back to the parked header). It goes on a tap outside it, a drag down past a quarter of its height
+ * or a flick, hold_ms after the mode returns to IDLE or turns ERROR (its title and caption read by then), and at once
+ * on OFF, assist_set_active(false), assist_hide(false) or any page change (nav's leave callback: a slide copies the
+ * screen, so the sheet must not be on it). A dismissal stays until the mode returns to IDLE, or until a hold on the
+ * presence brings LISTENING (the user asked for the sheet). While it is up a full-screen catcher under it takes every
  * press, so no page swipe starts, and dims the page below Home's header (all of another page); a press on the presence
  * in the card holds to talk like the slot.
  *

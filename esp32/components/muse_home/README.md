@@ -107,15 +107,29 @@ the orb, `src/orb.c`). `muse_ui.c` drives them through `muse_home_assist_*` in
   goes. A turn started on the face stays there, and the face's return to the
   pages works as before.
 
+A talk while Muse thinks or speaks (a barge-in) raises the sheet if it's
+down, unless it was sent away during the turn: then only a hold on the orb
+brings it back, and a barge-in from BOOT or the Muse app shows on the orb in
+the header alone. While the pages are still sliding in the sheet can't rise,
+so the face takes the turn; once they're live it never does, since leaving
+them would end a hold on the orb.
+
 The sheet goes `CONFIG_MUSE_HOME_RETURN_S` seconds after the turn, or after an
-error has shown its caption (0: it stays); on a tap outside it or a drag down,
-after which it stays down until the turn is over; and at once when the screen
-sleeps, when the face takes the screen (an image from Muse, say), on a page
+error has shown its caption (0: it stays), counted from the release of a
+finger on it; on a tap outside it or a drag down, after which it stays down
+until the turn is over (or a hold on the orb starts another); and at once
+when the screen sleeps, when the face takes the screen (an image from Muse,
+say, after which the pages come back as after a turn on the face), on a page
 change and in Muse's off mode. It sits on the pages' own overlay, under
 everything on `lv_layer_top()` (the pairing card, the sleep cover, the relays'
 restore banner). On `lv_layer_top()` itself LVGL would draw the page under it
-at every redraw: the simulator put the resting sheet at 8.3 ms a frame there,
-against 4.2 on the overlay (P4 estimates, while speaking).
+at every redraw: a scratch copy of the simulator with the sheet there put it
+at 8.3 ms a frame resting while speaking, against 4.2 on the overlay (P4
+estimates at RGB565; `make bench` doesn't build that copy). The simulator's
+own `--bench` (4B, RGB565) puts the sheet on the overlay at 16-19 ms a frame
+rising (longest frames 32-35 ms), 16-18 falling (longest 39-48) and 4.3-4.7
+resting while speaking, over three runs on a busy host: the rise and fall
+meet their 20 ms mean, not on every frame.
 
 The orb's sprites are baked only at the two sizes the pages show
 (`ORB_BAKE_MASK` in `CMakeLists.txt`: 96 and 176 px), about 0.3 MB of PSRAM and
@@ -124,8 +138,9 @@ The orb's sprites are baked only at the two sizes the pages show
 shows the face, as before.
 
 Muse can't switch the house's devices by voice yet, so no chip on the sheet
-says what it changed (see The AI link). The sheet's font has no CJK: a reply
-with CJK in it shows it only on the face (`CONFIG_MUSE_CJK_FONT`).
+says what it changed (see The AI link). The sheet's font (Inter) has no CJK:
+Chinese or Japanese in a caption shows as boxes there, as it does on the face
+unless `CONFIG_MUSE_CJK_FONT` is on (it's off on both panels).
 
 ## Entity store
 

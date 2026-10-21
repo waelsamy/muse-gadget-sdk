@@ -89,18 +89,38 @@ the Watcher, a 512 px one on the 4B, and where each sits, which moves with the
 captions. The scenarios in `tests/scenarios/home/` run on `p4-4b` only: each
 of the five home pages, the swipes both ways and the assistant: a talk on the
 home pages that raises the voice sheet over Home (`talk`), the sheet while
-Muse thinks and speaks, a hold on the orb in the Home header (`hold`: the test
-looks for its talk edges in the log, and the sheet then waits with the name
-`name=` gave it), the sheet sent away by a drag down (`assist_dismiss`), the
-sheet gone 8 s after a turn (`return`) and a turn on the face, opened from the
-pages, that goes back to them (`face_return`). The orb in the Home header
-moves all the time, so the scenarios that end where another does are compared
-with its slot blacked out: `return`, `assist_dismiss`, `face_return` and the
-swipe that opens the pages must end on `home.txt`'s pixels but for the orb,
-the swipe on to the Dimmer on `dimmer.txt`'s, and the four with the sheet up
-must differ from `home.txt` beyond the orb. The swipe back lands on the
-animated face, so it's checked like the rest: the same pixels twice, and
-different from every other scenario.
+Muse thinks and speaks, a hold on the orb in the Home header (`hold`, after
+which the sheet waits with the name `name=` gave it), a barge-in by a hold on
+the orb after the sheet was sent away (`bargein_dismissed`) or after a turn
+that began on the face (`bargein_face_turn`), a barge-in from a button after
+the sheet was sent away, which stays on the pages with the sheet down
+(`bargein_button`), the sheet sent away by a drag down (`assist_dismiss`),
+the sheet gone 8 s after a turn (`return`, and then the Dimmer:
+`return_dimmer`), a turn on the face, opened from the pages, that goes back
+to them (`face_return`), the face after a turn on the sheet
+(`sheet_then_face`) and a talk while the pages still slide in
+(`slide_talk`).
+
+The simulator logs each touch-talk edge with the simulated time, and ends
+each headless run with a line such as `end: pages, sheet up, page 34x5`: the
+screen, the voice sheet and the reply's page (`muse_state_page()`). Each hold
+must give one press and, no sooner than the hold's length, its release. The
+scenarios with the sheet up must end on the pages with it up, the orb out of
+the header and the sheet's five-line page; `sheet_then_face` and
+`face_return` on the face's page; `slide_talk` on the face. Pairs that differ
+only in the reply (`assist_speaking`, `assist_speaking_reply`), the voice
+level (`talk`, `talk_quiet`) or the last words kept once Muse is idle
+(`assist_last_words`, `assist_last_words_other`) must look different. The orb
+in the Home header moves all the time, so the scenarios that end where
+another does are compared with its slot blacked out: `return`,
+`assist_dismiss`, `face_return` and the swipe that opens the pages must end on
+`home.txt`'s pixels but for the orb, which must be back in the header (the
+middle of its slot shows hundreds of colours then, a handful once it has left
+for the sheet), and the swipe on to the Dimmer on `dimmer.txt`'s;
+`return_dimmer` must end on exactly `dimmer.txt`'s pixels, the orb in Home's
+header rather than left over the page. The swipe back lands on the animated
+face, so it's checked like the rest: the same pixels twice, and different
+from every other scenario.
 
 For a checked build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -230,7 +250,8 @@ Supported scenario keys are:
   events over 160 ms, so it takes the same path as one in the window
 - `hold`: `X,Y,MS`, a finger held still for `MS` ms, the same way: on the orb
   in the Home header (360,68 on `p4-4b`) it talks, its press listening and
-  its release thinking, as Space does
+  its release thinking, as Space does (each edge logged with the simulated
+  time)
 - `name`: the assistant's name, the voice sheet's title between turns
   (`CONFIG_MUSE_ASSISTANT_NAME`, "Assistant" by default)
 

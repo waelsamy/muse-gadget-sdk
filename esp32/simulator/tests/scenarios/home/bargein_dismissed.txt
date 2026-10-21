@@ -1,0 +1,12 @@
+# The voice sheet sent away mid-reply, then a hold on the orb in the Home
+# header: the barge-in raises the sheet again and the hold lasts until the
+# finger lifts, on the home pages.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=speaking
+advance=1200
+drag=360,450,360,700
+advance=1500
+hold=360,68,1500

@@ -1,0 +1,9 @@
+# As talk.txt, silent: the voice level reaches the sheet's orb.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+level=0
+progress=0.3
+advance=1200

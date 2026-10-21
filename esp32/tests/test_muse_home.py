@@ -3660,6 +3660,24 @@ class HomeAssist(unittest.TestCase):
         task = self.function((MUSE / "muse_input.c").read_text(), "input_task")
         self.assertIn("unsigned ev = muse_board->poll_buttons() | atomic_exchange(&s_touch_talk_events, 0);", task)
 
+    def test_the_face_takes_a_turn_from_the_pages_only_while_they_slide_in(self):
+        # Once they're live, leaving them would end a hold on the orb (the
+        # simulator's barge-in scenarios run it); a turn the sheet stays down
+        # for shows on the orb in the header.
+        feed = self.function(self.ui, "home_assist_feed")
+        self.assertIn("if (!shown && s_home && !home_settled()) {\n            face_takes_turn();", feed)
+        self.assertEqual(feed.count("face_takes_turn();"), 1)
+        # The sheet's font has no CJK, so it sets no page of its own for CJK.
+        self.assertNotIn("muse_state_set_cjk_page", unifdef(self.ui, "CONFIG_MUSE_CJK_FONT", False))
+
+    def test_an_image_from_muse_over_the_pages_returns_to_them_after_it(self):
+        sync = self.function(self.ui, "image_sync")
+        hide, back, face = (sync.index(line) for line in ("muse_home_assist_hide(false);",
+                                                          "s_home_return = s_home_return || s_home;",
+                                                          "muse_ui_show_face();"))
+        self.assertLess(hide, back)
+        self.assertLess(back, face)
+
 
 class SetupCommandLog(unittest.TestCase):
     """muse_ble.c's run_command() with the dispatchers it calls as they are

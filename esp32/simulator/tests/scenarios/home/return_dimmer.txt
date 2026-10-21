@@ -1,0 +1,15 @@
+# The voice sheet gone 8 s after a turn on Home, then a swipe on to the
+# Dimmer: the orb went back into Home's header, so the Dimmer shows as in
+# dimmer.txt.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=600
+face=thinking
+advance=500
+face=idle
+advance=9000
+drag=600,360,150,360
+advance=1500

@@ -624,8 +624,10 @@ The 4B port hasn't been tried on a 4B.
   a home page shows raises a voice sheet over the page, with the orb and
   Muse's captions, instead of switching to the face; between turns its title
   is the assistant's name (`CONFIG_MUSE_ASSISTANT_NAME`, "Assistant"). Muse
-  can't switch your devices by voice yet. To confirm a pairing from the Muse
-  app, press BOOT on the 4B, or tap anywhere on the 86 panel's screen.
+  can't switch your devices by voice yet. Sent away mid-turn, the sheet stays
+  down until the turn is over, unless you hold the orb again. To confirm a
+  pairing from the Muse app, press BOOT on the 4B (holding the orb on a home
+  page does it too), or tap anywhere on the 86 panel's screen.
 - **Home pages.** Swipe right on the face for the Home page, then left
   through Dimmer, Climate, Settings and the Effects lab; swipe right past
   Home, or left past the last page, to come back. A talk on the face stays

@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -41,6 +42,12 @@ BOARDS = {
 # another does are compared without it: its slot, x0, y0, x1, y1 (exclusive),
 # scr_home_assist_box()'s 96 px at (312, 20) and ASSIST_SLOT_PAD's 16 px round it.
 ORB_SLOT = (296, 4, 424, 132)
+# The middle of the orb's 96 px: hundreds of colours with the orb docked there,
+# a handful of the header's glass once it has left for the sheet.
+ORB_MIDDLE = (336, 44, 384, 92)
+# The voice sheet's caption page has five lines (assist_page()); the face's
+# layouts have other counts.
+SHEET_LINES = 5
 
 
 def read_ppm(path: Path, size: int) -> bytes:
@@ -60,6 +67,27 @@ def masked(pixels: bytes, size: int) -> str:
     for y in range(y0, y1):
         out[(y * size + x0) * 3 : (y * size + x1) * 3] = bytes((x1 - x0) * 3)
     return hashlib.sha256(out).hexdigest()
+
+
+def orb_docked(pixels: bytes, size: int) -> bool:
+    """Whether the orb is in the Home header's slot."""
+    x0, y0, x1, y1 = ORB_MIDDLE
+    colours = {pixels[(y * size + x) * 3 : (y * size + x) * 3 + 3] for y in range(y0, y1) for x in range(x0, x1)}
+    return len(colours) > 100
+
+
+def end_state(log: str) -> tuple[str, str, int, int]:
+    """The screen, the voice sheet and the reply's page as the scenario ended."""
+    found = re.findall(r"^end: (face|pages), sheet (up|down), page (\d+)x(\d+)$", log, re.M)
+    assert len(found) == 1, log
+    screen, sheet, cols, lines = found[0]
+    return screen, sheet, int(cols), int(lines)
+
+
+def talk_edges(log: str) -> tuple[list[int], list[int]]:
+    """The simulated times of the touch-talk presses and releases."""
+    return ([int(t) for t in re.findall(r"^touch talk: press at (\d+) ms$", log, re.M)],
+            [int(t) for t in re.findall(r"^touch talk: release at (\d+) ms$", log, re.M)])
 
 
 def render(
@@ -116,24 +144,61 @@ def main() -> None:
         for board in HOME_BOARDS:
             without_orb: dict[str, str] = {}
             logs: dict[str, str] = {}
+            ends: dict[str, tuple[str, str, int, int]] = {}
+            docked: dict[str, bool] = {}
             for scenario in HOME_SCENARIOS:
                 tag = f"{board}-home-{scenario.stem}"
                 first, first_masked, proc = render(binary, scenario, tmp_path / f"{tag}-1.ppm", board)
-                second, _, _ = render(binary, scenario, tmp_path / f"{tag}-2.ppm", board)
+                second, _, again = render(binary, scenario, tmp_path / f"{tag}-2.ppm", board)
                 assert first == second, f"{tag}: framebuffer is not deterministic"
                 assert "pages ready" in proc.stderr, f"{tag}: the home pages never baked:\n{proc.stderr}"
                 hashes[tag] = first
                 without_orb[scenario.stem] = first_masked
                 logs[scenario.stem] = proc.stderr
+                ends[scenario.stem] = end_state(proc.stderr)
+                assert end_state(again.stderr) == ends[scenario.stem], f"{tag}: ended differently"
+                size = BOARDS[board]["size"]
+                docked[scenario.stem] = orb_docked(read_ppm(tmp_path / f"{tag}-1.ppm", size), size)
+                # A hold on the header's orb gives the talk edges the face's
+                # microphone would (polled here as the input task does): one
+                # press, and its release once the finger lifts, never sooner.
+                holds = [int(ms) for ms in re.findall(r"^hold=\d+,\d+,(\d+)$", scenario.read_text(), re.M)]
+                presses, releases = talk_edges(proc.stderr)
+                assert len(presses) == len(releases) == len(holds), f"{tag}: talk edges {presses} / {releases}"
+                for held, press, release in zip(holds, presses, releases):
+                    assert release - press >= held - 50, f"{tag}: a {held} ms hold released after {release - press}"
 
             # The assistant is on, by its default name.
             assert "assistant on the home pages: Assistant" in logs["home"], logs["home"]
-            # A hold on the header's orb gives the talk edges the face's
-            # microphone would (polled here as the input task does).
-            assert "touch talk: press" in logs["hold"] and "touch talk: release" in logs["hold"], logs["hold"]
-            # A turn on the home pages raises the voice sheet over Home.
-            for path in ("talk", "assist_thinking", "assist_speaking", "hold"):
+            assert logs["hold"].count("touch talk: press") == 1, logs["hold"]
+            # A turn on the home pages raises the voice sheet over Home, with
+            # the orb in it and the reply paged for it; so does a barge-in by a
+            # hold on the orb, after the sheet was sent away or a turn began on
+            # the face.
+            sheet = ("talk", "talk_quiet", "assist_thinking", "assist_speaking", "assist_speaking_reply", "hold",
+                     "assist_last_words", "assist_last_words_other", "bargein_dismissed", "bargein_face_turn")
+            for path in sheet:
                 assert without_orb[path] != without_orb["home"], f"{board}: no voice sheet in {path}"
+                assert ends[path][:2] == ("pages", "up"), f"{board}: {path} ended {ends[path]}"
+                assert ends[path][2:] == ends["talk"][2:] and ends[path][3] == SHEET_LINES, f"{board}: {path} page"
+                assert not docked[path], f"{board}: the orb stayed in the header in {path}"
+            # Its caption, its level and a turn's last words reach it: the pairs
+            # differ only in those.
+            for path, other in (("assist_speaking", "assist_speaking_reply"), ("talk", "talk_quiet"),
+                                ("assist_last_words", "assist_last_words_other")):
+                assert without_orb[path] != without_orb[other], f"{board}: {path} and {other} look the same"
+            # The face takes the reply's page back once it shows: after a turn
+            # there, and after one on the sheet.
+            assert ends["sheet_then_face"][:2] == ("face", "down"), ends["sheet_then_face"]
+            assert ends["sheet_then_face"][2:] == ends["face_return"][2:], ends
+            assert ends["face_return"][2:] != ends["talk"][2:] and ends["talk"][2:] != ends["home"][2:], ends
+            # A talk while the pages slide in, before the sheet can rise: the
+            # face takes the turn. Once they're live it never does: a barge-in
+            # from a button after the sheet was sent away stays on the pages,
+            # on the orb in the header.
+            assert ends["slide_talk"][:2] == ("face", "down"), ends["slide_talk"]
+            assert ends["bargein_button"][:2] == ("pages", "down"), ends["bargein_button"]
+            assert docked["bargein_button"], f"{board}: no orb in the header in bargein_button"
 
             # Each of these ends where another scenario does, but for the orb:
             # the sheet gone after a turn on the home pages, or sent away; the
@@ -143,6 +208,13 @@ def main() -> None:
                                ("swipe_open", "home"), ("swipe_next", "dimmer")):
                 hashes.pop(f"{board}-home-{path}")
                 assert without_orb[path] == without_orb[same], f"{board}: {path} didn't end as {same}"
+                assert docked[path] == docked[same] and ends[path][:2] == ends[same][:2], f"{board}: {path}"
+            # The orb back in the header once the sheet has gone, and in it: the
+            # Dimmer shows next without it, exactly as dimmer.txt.
+            for path in ("home", "return", "assist_dismiss", "face_return"):
+                assert docked[path] and ends[path][:2] == ("pages", "down"), f"{board}: {path} ended {ends[path]}"
+            dimmer = hashes[f"{board}-home-dimmer"]
+            assert hashes.pop(f"{board}-home-return_dimmer") == dimmer, f"{board}: return_dimmer"
 
         assert len(set(hashes.values())) == len(hashes), f"scenarios rendered identically: {hashes}"
 

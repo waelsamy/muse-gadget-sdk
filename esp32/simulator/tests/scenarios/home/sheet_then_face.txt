@@ -1,0 +1,15 @@
+# A turn on the home pages pages its reply for the voice sheet; once the
+# sheet has gone, a swipe right past Home shows the face, which takes the
+# reply's page back.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=600
+face=thinking
+advance=500
+face=idle
+advance=9000
+drag=150,360,650,360
+advance=1500

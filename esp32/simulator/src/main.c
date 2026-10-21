@@ -41,6 +41,8 @@
 
 static volatile sig_atomic_t s_quit;
 static bool s_ready;
+static uint64_t s_now_ms;          /* simulated time since start */
+static lv_obj_t *s_face_screen;    /* the face's screen; the home pages have their own */
 static float s_level;
 static float s_progress;
 static muse_power_t s_power = {
@@ -91,16 +93,17 @@ static void on_signal(int signum)
 static void select_mode(muse_mode_t mode);
 
 /* The touch-talk edges of a hold on the Home header's orb, taken as a device's
- * input task takes them: the press listens, its release thinks, as Space does. */
+ * input task takes them: the press listens, its release thinks, as Space does.
+ * Each is logged with the simulated time, so a test can tell a hold cut short. */
 static void poll_talk(void)
 {
     unsigned edges = sim_services_take_talk();
     if (edges & MUSE_BTN_TALK_PRESS) {
-        fprintf(stderr, "touch talk: press\n");
+        fprintf(stderr, "touch talk: press at %llu ms\n", (unsigned long long)s_now_ms);
         select_mode(MUSE_MODE_LISTENING);
     }
     if ((edges & MUSE_BTN_TALK_RELEASE) && muse_state_mode(NULL) == MUSE_MODE_LISTENING) {
-        fprintf(stderr, "touch talk: release\n");
+        fprintf(stderr, "touch talk: release at %llu ms\n", (unsigned long long)s_now_ms);
         select_mode(MUSE_MODE_THINKING);
     }
 }
@@ -114,6 +117,7 @@ static void render_for(uint32_t duration_ms, bool real_time)
             step = FRAME_STEP_MS;
         }
         sim_time_advance_us((int64_t)step * 1000);
+        s_now_ms += step;
         lv_timer_handler();
         poll_talk();
         if (real_time) {
@@ -121,6 +125,17 @@ static void render_for(uint32_t duration_ms, bool real_time)
         }
         elapsed += step;
     }
+}
+
+/* Where a scenario ended: the screen, the voice sheet and the reply's page,
+ * which is the sheet's while it reads the captions and the face's once the
+ * face does (muse_state_set_page()). */
+static void log_end(void)
+{
+    int cols = 0, lines = 0;
+    muse_state_page(false, &cols, &lines);
+    fprintf(stderr, "end: %s, sheet %s, page %dx%d\n", lv_screen_active() == s_face_screen ? "face" : "pages",
+            muse_home_assist_shown() ? "up" : "down", cols, lines);
 }
 
 static bool write_snapshot(const char *path)
@@ -638,6 +653,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "UI initialization failed\n");
         return 1;
     }
+    s_face_screen = lv_screen_active();
     sim_services_start_home();
     SDL_AddEventWatch(event_watch, NULL);
     s_ready = true;
@@ -647,6 +663,7 @@ int main(int argc, char **argv)
     }
     if (headless || screenshot) {
         render_for(run_ms, false);
+        log_end();
         if (screenshot && !write_snapshot(screenshot)) {
             return 1;
         }

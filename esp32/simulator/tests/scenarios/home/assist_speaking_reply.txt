@@ -1,0 +1,11 @@
+# As assist_speaking.txt with another reply: the caption reaches the sheet.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+face=speaking
+level=0.5
+caption=The hallway lights are off now.
+advance=600

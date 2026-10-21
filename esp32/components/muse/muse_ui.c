@@ -1148,6 +1148,7 @@ static void image_sync(void)
 #if CONFIG_MUSE_HOME_ASSIST
         muse_home_assist_hide(false);
 #endif
+        s_home_return = s_home_return || s_home;   /* back to the pages after it, as after a turn on the face */
         muse_ui_show_face();   /* the image is on the face's screen, not the pages' */
 #endif
         lv_image_set_src(s_image, &s_image_dsc);
@@ -1676,11 +1677,6 @@ static void update_status(muse_mode_t mode, float now)
         /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
         int layout = muse_board->audio_init && muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
         if (layout != s_page_for) {
-#if CONFIG_MUSE_HOME_ASSIST
-            if (s_page_for == SHEET_PAGE) {
-                muse_state_set_cjk_page(0, 0);   /* the sheet's: the face's full layout has none */
-            }
-#endif
             muse_state_set_page(s_answers[layout].cols, s_answers[layout].lines);
             s_page_for = layout;
         }
@@ -1914,13 +1910,15 @@ static void home_assist_feed(muse_mode_t mode)
         int cols, lines;
         muse_home_assist_page(&cols, &lines);
         muse_state_set_page(cols, lines);
-        muse_state_set_cjk_page(cols, lines);
         s_page_for = SHEET_PAGE;
     }
+    /* Only while the pages slide in: once they're live, leaving them would end
+     * a hold on the orb, and a turn the sheet stays down for (dismissed) shows
+     * on the orb in the header. */
     if (s_sheet_turn) {
         s_sheet_turn = false;
-        if (!shown && s_home) {
-            face_takes_turn();   /* the sheet couldn't rise: the pages still sliding in, say */
+        if (!shown && s_home && !home_settled()) {
+            face_takes_turn();
         }
     }
 }

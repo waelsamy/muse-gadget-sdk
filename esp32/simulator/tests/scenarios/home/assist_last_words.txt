@@ -1,0 +1,14 @@
+# A turn's last words stay on the voice sheet once Muse is idle again, its
+# caption cleared, until the sheet goes.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+face=speaking
+caption=Done, the kitchen lights are on at 70 percent.
+advance=600
+face=idle
+caption=
+advance=600

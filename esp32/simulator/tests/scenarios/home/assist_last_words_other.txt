@@ -1,0 +1,14 @@
+# As assist_last_words.txt with other last words, which stay on the sheet
+# too.
+page=home
+wifi=connected
+paired=true
+advance=1500
+face=listening
+advance=1200
+face=speaking
+caption=The hallway lights are off now.
+advance=600
+face=idle
+caption=
+advance=600

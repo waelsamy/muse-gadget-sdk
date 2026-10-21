@@ -74,12 +74,14 @@ menu "Muse home panel"
             over the page instead of switching to the face: the orb, what
             it's doing and Muse's captions. The sheet goes
             MUSE_HOME_RETURN_S after the turn or an error, on a tap outside
-            it or a drag down, and at once on sleep, a page change or an
-            image from Muse. A turn started on the face stays there. The
-            orb's sprites take about 0.3 MB of PSRAM and 0.15 s of the
-            pages' bake. Muse can't switch the house's devices by voice yet.
-            Off: a still dot in the header, and a talk shows the face, as
-            before.
+            it or a drag down (then it stays down for the rest of the turn
+            unless the orb is held again), and at once on sleep, a page
+            change or an image from Muse. A turn started on the face stays
+            there; one that starts while the pages are still sliding in goes
+            to the face. The orb's sprites take about 0.3 MB of PSRAM and
+            0.15 s of the pages' bake. Muse can't switch the house's devices
+            by voice yet. Off: a still dot in the header, and a talk shows
+            the face, as before.
 
     config MUSE_ASSISTANT_NAME
         string "The assistant's name"
