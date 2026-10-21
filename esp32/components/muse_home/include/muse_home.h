@@ -80,7 +80,7 @@ void muse_home_set_brightness_cb(void (*cb)(int pct));
 
 /*
  * SNTP for the Home header's clock: from the NTP server the network's DHCP
- * offers, else CONFIG_MUSE_HOME_SNTP_SERVER, once the station has an IP, and
+ * offers and CONFIG_MUSE_HOME_SNTP_SERVER, once the station has an IP, and
  * again every hour. The time zone is a POSIX TZ string from NVS (namespace
  * muse_home, key tz, set with home.tz) or CONFIG_MUSE_HOME_TZ; empty is UTC.
  * Call once at boot, before Wi-Fi has an address, so DHCP's server is taken.

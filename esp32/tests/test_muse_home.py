@@ -1710,6 +1710,7 @@ esp_err_t esp_netif_sntp_start(void);
 #include "lwip/ip_addr.h"
 const char *esp_sntp_getservername(uint8_t idx);
 const ip_addr_t *esp_sntp_getserver(uint8_t idx);
+void esp_sntp_setservername(uint8_t idx, const char *server);
 """,
     "lwip/ip_addr.h": r"""
 #pragma once
@@ -1732,6 +1733,7 @@ typedef void (*esp_timer_cb_t)(void *arg);
 typedef struct { esp_timer_cb_t callback; void *arg; const char *name; } esp_timer_create_args_t;
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out);
 esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us);
+esp_err_t esp_timer_restart(esp_timer_handle_t t, uint64_t timeout_us);
 esp_err_t esp_timer_stop(esp_timer_handle_t t);
 """,
 }
@@ -1833,15 +1835,17 @@ esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *info) {
     return ESP_OK;
 }
 
-/* ---- esp_netif's SNTP and lwIP's first server ---- */
+/* ---- esp_netif's SNTP and lwIP's two server slots ---- */
 static esp_sntp_config_t sntp_cfg;
-static int sntp_inits, sntp_starts;
+static int sntp_inits, sntp_starts, name_sets;
 static esp_err_t sntp_init_err;
+static struct { const char *name; ip_addr_t addr; } slot[CONFIG_LWIP_SNTP_MAX_SERVERS];
 esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config) {
     assert(ifs);
     sntp_inits++;
     if (sntp_init_err) return sntp_init_err;
     sntp_cfg = *config;
+    for (size_t i = 0; i < config->num_of_servers; i++) slot[i].name = config->servers[i];
     return ESP_OK;
 }
 esp_err_t esp_netif_sntp_start(void) {
@@ -1849,10 +1853,28 @@ esp_err_t esp_netif_sntp_start(void) {
     sntp_starts++;
     return ESP_OK;
 }
-static const char *server_name;
-static ip_addr_t server_addr;
-const char *esp_sntp_getservername(uint8_t idx) { assert(idx == 0); return server_name; }
-const ip_addr_t *esp_sntp_getserver(uint8_t idx) { assert(idx == 0); return &server_addr; }
+const char *esp_sntp_getservername(uint8_t idx) { assert(idx < CONFIG_LWIP_SNTP_MAX_SERVERS); return slot[idx].name; }
+const ip_addr_t *esp_sntp_getserver(uint8_t idx) { assert(idx < CONFIG_LWIP_SNTP_MAX_SERVERS); return &slot[idx].addr; }
+void esp_sntp_setservername(uint8_t idx, const char *server) {
+    assert(idx < CONFIG_LWIP_SNTP_MAX_SERVERS);
+    slot[idx].name = server;
+    name_sets++;
+}
+/* lwIP's dhcp_set_ntp_servers() at each DHCP ACK, a renewal's too: an offered server takes slot 0 by address and clears
+ * the others; none leaves them as they are. */
+static void dhcp_ack(uint32_t ntp) {
+    if (!ntp) return;
+    memset(slot, 0, sizeof(slot));
+    slot[0].addr.addr = ntp;
+}
+/* lwIP's DNS lookup for a name SNTP resolved. */
+static void resolved(int i, uint32_t addr) { assert(slot[i].name); slot[i].addr.addr = addr; }
+/* Never one name in two slots, which stops lwIP's SNTP after a failed lookup. */
+static void one_name_each(void) {
+    assert(!slot[0].name || !slot[1].name || strcmp(slot[0].name, slot[1].name));
+}
+static bool holds(int i, const char *name) { return slot[i].name && !strcmp(slot[i].name, name); }
+static bool empty(int i) { return !slot[i].name && !slot[i].addr.addr; }
 
 /* ---- esp_timer ---- */
 struct fake_timer { esp_timer_cb_t cb; void *arg; bool running; uint64_t period; };
@@ -1868,9 +1890,17 @@ esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us) {
     t->period = period_us;
     return ESP_OK;
 }
+esp_err_t esp_timer_restart(esp_timer_handle_t t, uint64_t timeout_us) {
+    assert(t->running);
+    t->period = timeout_us;
+    return ESP_OK;
+}
 esp_err_t esp_timer_stop(esp_timer_handle_t t) { t->running = false; return ESP_OK; }
 static void ticks(int n) {
-    while (n-- > 0 && poll_timer.running) poll_timer.cb(poll_timer.arg);
+    while (n-- > 0 && poll_timer.running) {
+        poll_timer.cb(poll_timer.arg);
+        one_name_each();
+    }
 }
 
 /* ---- the cases ---- */
@@ -1930,7 +1960,7 @@ static void zone_settings(void) {
 }
 
 /* SNTP is set up once the netif exists, taking DHCP's server, started once there's an address, and the first sync
- * logs one line; until then no time. */
+ * logs one line; until then no time. Ours goes beside DHCP's server, after every lease. */
 static void sntp_sequence(void) {
     muse_home_clock_start();
     assert(poll_timer.running && poll_timer.period == 250000);
@@ -1940,38 +1970,64 @@ static void sntp_sequence(void) {
     ticks(1);
     assert(sntp_inits == 1 && !sntp_starts && sntp_cfg.num_of_servers == 1);
     assert(!strcmp(sntp_cfg.servers[0], "pool.ntp.org") && !sntp_cfg.start && !sntp_cfg.wait_for_sync);
-    assert(sntp_cfg.server_from_dhcp && sntp_cfg.renew_servers_after_new_IP && sntp_cfg.index_of_first_server == 1);
-    assert(sntp_cfg.ip_event_to_renew == IP_EVENT_STA_GOT_IP && sntp_cfg.smooth_sync && sntp_cfg.sync_cb);
+    assert(sntp_cfg.server_from_dhcp && !sntp_cfg.renew_servers_after_new_IP);   /* esp_netif's renew named it twice */
+    assert(sntp_cfg.smooth_sync && sntp_cfg.sync_cb && holds(0, "pool.ntp.org") && empty(1));
     ticks(20);
-    assert(sntp_inits == 1 && !sntp_starts);
+    assert(sntp_inits == 1 && !sntp_starts && empty(1));
+    dhcp_ack(0xc0a85601);   /* DHCP's lease, with its NTP server */
     ip = 0xc0a856d4;
     ticks(1);
-    assert(sntp_starts == 1);
+    assert(sntp_starts == 1 && slot[0].addr.addr == 0xc0a85601 && !slot[0].name && holds(1, "pool.ntp.org"));
     ticks(20);
     assert(sntp_starts == 1 && poll_timer.running && !seen("clock set") && muse_home_clock_minutes() == -1);
     char json[192];
     muse_home_clock_json(json, sizeof(json));
     assert(!strcmp(json, "{\"set\":false,\"time\":null,\"tz\":\"<+04>-4\",\"syncs\":0,\"ntp\":null}"));
-    server_addr.addr = 0xc0a85601;   /* DHCP's server: an address, no name */
+    resolved(1, 0xcb007107);
     now_s = SET_AT;
     sntp_cfg.sync_cb(NULL);
     ticks(1);
     assert(seen("muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, 192.168.86.1)\n"));
-    int n = lines;
-    assert(!poll_timer.running);
+    int n = lines, sets = name_sets;
+    assert(poll_timer.running && poll_timer.period == 60000000);   /* now only the servers, once a minute */
     ticks(10);
-    assert(lines == n && muse_home_clock_minutes() == 14 * 60 + 3);
+    assert(lines == n && name_sets == sets && muse_home_clock_minutes() == 14 * 60 + 3);
     muse_home_clock_json(json, sizeof(json));
     assert(!strcmp(json, "{\"set\":true,\"time\":\"2026-10-21 14:03:07\",\"tz\":\"<+04>-4\",\"syncs\":1,"
                          "\"ntp\":\"192.168.86.1\"}"));
-    server_name = "pool.ntp.org";   /* an hour on, our own */
+    dhcp_ack(0xc0a85601);   /* a renewal: the same address, so no IP event, and slot 1 cleared */
+    assert(empty(1));
+    ticks(1);
+    assert(holds(1, "pool.ntp.org") && name_sets == sets + 1 && lines == n);
+    dhcp_ack(0);   /* a lease without one leaves the slots */
+    ticks(5);
+    assert(holds(1, "pool.ntp.org") && name_sets == sets + 1);
+    slot[0].name = "pool.ntp.org";   /* an hour on, our own first */
     sntp_cfg.sync_cb(NULL);
     muse_home_clock_json(json, sizeof(json));
     assert(strstr(json, "\"syncs\":2,\"ntp\":\"pool.ntp.org\"}"));
-    server_name = "a\"b\\c";
+    slot[0].name = "a\"b\\c";
     sntp_cfg.sync_cb(NULL);
     muse_home_clock_json(json, sizeof(json));
     assert(strstr(json, "\"ntp\":\"a?b?c\"}"));
+}
+
+/* A network whose DHCP offers no NTP server: ours stays in slot 0 alone, resolved or not, before the sync and after. */
+static void sntp_without_dhcps_server(void) {
+    muse_home_clock_start();
+    ifs = 1;
+    ticks(1);
+    dhcp_ack(0);
+    ip = 0xc0a856d4;
+    ticks(40);
+    assert(sntp_starts == 1 && holds(0, "pool.ntp.org") && empty(1) && !name_sets);
+    resolved(0, 0xcb007107);
+    ticks(40);
+    assert(holds(0, "pool.ntp.org") && empty(1) && !name_sets);
+    now_s = SET_AT;
+    sntp_cfg.sync_cb(NULL);
+    ticks(10);
+    assert(seen("(SNTP, pool.ntp.org)\n") && poll_timer.period == 60000000 && empty(1) && !name_sets);
 }
 
 /* A setup that fails is tried again on the next tick, with one warning. */
@@ -2005,7 +2061,11 @@ static void bad_seeds(void) {
     ifs = 1;
     ticks(1);
     assert(sntp_inits == 1 && sntp_cfg.num_of_servers == 0 && !sntp_cfg.renew_servers_after_new_IP);
-    assert(sntp_cfg.server_from_dhcp);
+    assert(sntp_cfg.server_from_dhcp && empty(0) && empty(1));
+    dhcp_ack(0xc0a85601);
+    ip = 0xc0a856d4;
+    ticks(10);
+    assert(sntp_starts == 1 && slot[0].addr.addr == 0xc0a85601 && empty(1) && !name_sets);
 }
 
 int main(int argc, char **argv) {
@@ -2018,6 +2078,387 @@ int main(int argc, char **argv) {
     case 3: sntp_retry(); break;
     case 4: longest_json(); break;
     case 5: bad_seeds(); break;
+    case 6: sntp_without_dhcps_server(); break;
+    default: return 2;
+    }
+    return 0;
+}
+"""
+
+
+# For HomeClockOnLwip: the lwIP options IDF's dns.c, sntp.c and timeouts.c read, as the P4 builds have them, on a host
+# with no stack below UDP, which the harness plays; and esp_sntp.h over lwIP's own SNTP.
+CLOCK_LWIPOPTS = r"""
+#pragma once
+#include <stdlib.h>
+#define NO_SYS 1
+#define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS 1   /* the host libc has htons() and the rest */
+#define LWIP_TIMERS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_IPV4 1
+#define LWIP_IPV6 1
+#define LWIP_ND6 0
+#define LWIP_IPV6_REASS 0
+#define LWIP_IPV6_FRAG 0
+#define LWIP_IPV6_MLD 0
+#define LWIP_IPV6_DHCP6 0
+#define LWIP_IPV6_AUTOCONFIG 0
+#define LWIP_IPV6_SCOPES 0
+#define LWIP_ICMP6 0
+#define LWIP_UDP 1
+#define LWIP_TCP 0
+#define LWIP_DNS 1
+#define LWIP_ARP 0
+#define LWIP_ETHERNET 0
+#define LWIP_ICMP 0
+#define LWIP_RAW 0
+#ifndef LWIP_DHCP
+#define LWIP_DHCP 0   /* sntp.c alone has it, for dhcp_set_ntp_servers(): DHCP's timers would always be pending */
+#endif
+#define LWIP_DHCP_DOES_ACD_CHECK 0
+#define LWIP_AUTOIP 0
+#define LWIP_ACD 0
+#define LWIP_IGMP 0
+#define IP_REASSEMBLY 0
+#define IP_FRAG 0
+#define LWIP_NETCONN 0
+#define LWIP_SOCKET 0
+#define LWIP_STATS 0
+#define MEM_LIBC_MALLOC 1
+#define MEMP_MEM_MALLOC 1
+#define MEM_ALIGNMENT 4
+#define LWIP_NETIF_API 0
+#define LWIP_HAVE_LOOPIF 0
+#define LWIP_ASSERT_CORE_LOCKED()
+#define ESP_LWIP 1
+#define ESP_DNS 1
+#define ESP_LWIP_DNS_TIMERS_ONDEMAND 1
+#define LWIP_DNS_SUPPORT_MDNS_QUERIES 1
+#define DNS_MAX_SERVERS 3
+#define DNS_FALLBACK_SERVER_INDEX (DNS_MAX_SERVERS - 1)
+#define DNS_MAX_HOST_IP 1
+#define LWIP_DNS_SETSERVER_WITH_NETIF 0
+#define ESP_LWIP_FALLBACK_DNS_PREFER_IPV4 0
+#define SNTP_GET_SERVERS_FROM_DHCP 1
+#define SNTP_SERVER_DNS 1
+#define SNTP_MAX_SERVERS 2
+#define SNTP_STARTUP_DELAY 1
+#define SNTP_STARTUP_DELAY_FUNC (LWIP_RAND() % 5000)
+#define SNTP_SUPPRESS_DELAY_CHECK
+#define SNTP_UPDATE_DELAY 3600000
+void harness_set_time(unsigned sec, unsigned us);
+#define SNTP_SET_SYSTEM_TIME_US(sec, us) harness_set_time((sec), (us))
+#define LWIP_RAND() ((u32_t)rand())
+"""
+CLOCK_LWIP_CC = r"""
+#pragma once
+#include <stdio.h>
+#include <stdlib.h>
+#define LWIP_PLATFORM_DIAG(x) do { printf x; } while (0)
+#define LWIP_PLATFORM_ASSERT(x) do { printf("lwIP assert: %s at %s:%d\n", x, __FILE__, __LINE__); abort(); } while (0)
+#define LWIP_NO_UNISTD_H 1
+"""
+CLOCK_LWIP_SNTP_H = r"""
+#pragma once
+#include "lwip/apps/sntp.h"
+#define esp_sntp_getservername sntp_getservername
+#define esp_sntp_getserver sntp_getserver
+#define esp_sntp_setservername sntp_setservername
+"""
+
+# muse_home_clock.c (included, for its statics) over IDF's lwIP, on a millisecond clock, with the harness's UDP, DNS
+# server and NTP servers, and DHCP's NTP server through lwIP's dhcp_set_ntp_servers().
+CLOCK_LWIP_TESTS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#define SET_AT 1792576987u   /* 2026-10-21 10:03:07 UTC */
+static time_t now_s = 1000;   /* a clock nobody has set */
+time_t fake_time(time_t *t);
+#define time(t) fake_time(t)
+#include "muse_home_clock.c"
+#undef time
+#include "lwip/dns.h"
+#include "lwip/ip.h"
+#include "lwip/pbuf.h"
+#include "lwip/timeouts.h"
+#include "lwip/udp.h"
+time_t fake_time(time_t *t) {
+    if (t) *t = now_s;
+    return now_s;
+}
+
+static char logs[1 << 14];
+void fake_log(const char *tag, const char *fmt, ...) {
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    size_t n = strlen(logs);
+    snprintf(logs + n, sizeof(logs) - n, "%s: %s\n", tag, line);
+}
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    (void)ns; (void)mode; (void)h;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+void nvs_close(nvs_handle_t h) { (void)h; }
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
+    (void)h; (void)key; (void)out; (void)len;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
+    (void)h; (void)key; (void)value;
+    return ESP_FAIL;
+}
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+
+/* ip.c's ip_input() hands packets on to these: none come in. */
+err_t ip4_input(struct pbuf *p, struct netif *inp) { (void)p; (void)inp; abort(); }
+err_t ip6_input(struct pbuf *p, struct netif *inp) { (void)p; (void)inp; abort(); }
+
+/* ---- the millisecond clock, with esp_timer on it ---- */
+static u32_t now_ms;
+u32_t sys_now(void) { return now_ms; }
+struct fake_timer { esp_timer_cb_t cb; void *arg; bool running; u32_t period, due; };
+static struct fake_timer poll_timer;
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
+    poll_timer.cb = args->callback;
+    poll_timer.arg = args->arg;
+    *out = &poll_timer;
+    return ESP_OK;
+}
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us) {
+    t->running = true;
+    t->period = (u32_t)(period_us / 1000);
+    t->due = now_ms + t->period;
+    return ESP_OK;
+}
+esp_err_t esp_timer_restart(esp_timer_handle_t t, uint64_t timeout_us) {
+    assert(t->running);
+    return esp_timer_start_periodic(t, timeout_us);
+}
+esp_err_t esp_timer_stop(esp_timer_handle_t t) { t->running = false; return ESP_OK; }
+
+/* ---- the station, and esp_netif's SNTP as esp_netif_sntp.c sets lwIP up (its renew at a new address too) ---- */
+struct esp_netif_obj { int unused; };
+static struct esp_netif_obj sta;
+static uint32_t sta_ip;
+size_t esp_netif_get_nr_of_ifs(void) { return 1; }
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) { return !strcmp(key, "WIFI_STA_DEF") ? &sta : NULL; }
+esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *info) {
+    assert(n == &sta);
+    memset(info, 0, sizeof(*info));
+    info->ip.addr = sta_ip;
+    return ESP_OK;
+}
+static esp_sntp_time_cb_t sync_cb;
+static esp_sntp_config_t renew;
+esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config) {
+    sync_cb = config->sync_cb;
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    for (size_t i = 0; i < config->num_of_servers; i++) sntp_setservername((u8_t)i, config->servers[i]);
+    sntp_servermode_dhcp(config->server_from_dhcp);
+    if (config->renew_servers_after_new_IP) renew = *config;
+    return ESP_OK;
+}
+esp_err_t esp_netif_sntp_start(void) {
+    sntp_stop();
+    sntp_init();
+    return ESP_OK;
+}
+void dhcp_set_ntp_servers(u8_t num, const ip4_addr_t *server);   /* sntp.c's, built with LWIP_DHCP */
+/* DHCP's lease: its NTP server (none: 0) to lwIP's dhcp_set_ntp_servers(), then the address and IP_EVENT_STA_GOT_IP. */
+static void lease(u32_t ntp, u32_t addr) {
+    ip4_addr_t server;
+    ip4_addr_set_u32(&server, lwip_htonl(ntp));
+    dhcp_set_ntp_servers(ntp ? 1 : 0, &server);
+    if (addr != sta_ip) {
+        sta_ip = addr;
+        for (size_t i = 0; renew.renew_servers_after_new_IP && i < renew.num_of_servers; i++) {
+            sntp_setservername((u8_t)(i + renew.index_of_first_server), renew.servers[i]);
+        }
+    }
+}
+/* SNTP sets the clock through SNTP_SET_SYSTEM_TIME_US, as IDF's sntp_set_system_time() does, which calls back. */
+static int clock_sets;
+void harness_set_time(unsigned sec, unsigned us) {
+    now_s = sec;
+    clock_sets++;
+    struct timeval tv = { .tv_sec = sec, .tv_usec = (suseconds_t)us };
+    if (sync_cb) sync_cb(&tv);
+}
+
+/* ---- UDP: the DNS server and the NTP servers answer 3 ms later, or not at all ---- */
+static enum { DNS_SILENT, DNS_SERVFAIL, DNS_ANSWERS } dns_mode;
+static bool pool_up;   /* pool.ntp.org's server (DHCP's never answers) */
+static ip_addr_t dns_server, pool_addr;
+static int dns_queries, ntp_requests;
+typedef struct { struct udp_pcb *pcb; ip_addr_t from; u16_t port; u8_t data[512]; u16_t len; u32_t due; bool live; } packet_t;
+static packet_t queue[64];
+
+struct udp_pcb *udp_new_ip_type(u8_t type) { (void)type; return calloc(1, sizeof(struct udp_pcb)); }
+err_t udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port) {
+    (void)ipaddr;
+    pcb->local_port = port;
+    return ERR_OK;
+}
+void udp_recv(struct udp_pcb *pcb, udp_recv_fn recv, void *recv_arg) {
+    pcb->recv = recv;
+    pcb->recv_arg = recv_arg;
+}
+void udp_remove(struct udp_pcb *pcb) { pcb->recv = NULL; }   /* kept: an answer on its way may name it */
+
+static packet_t *answer(struct udp_pcb *pcb, const ip_addr_t *from, u16_t port, struct pbuf *p) {
+    for (size_t i = 0; i < sizeof(queue) / sizeof(queue[0]); i++) {
+        if (!queue[i].live) {
+            packet_t *k = &queue[i];
+            memset(k, 0, sizeof(*k));
+            k->live = true;
+            k->pcb = pcb;
+            k->from = *from;
+            k->port = port;
+            k->len = pbuf_copy_partial(p, k->data, sizeof(k->data) - 16, 0);
+            k->due = now_ms + 3;
+            return k;
+        }
+    }
+    abort();
+}
+err_t udp_sendto(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst, u16_t port) {
+    if (port == 53) {
+        dns_queries++;
+        if (dns_mode == DNS_SILENT) return ERR_OK;
+        packet_t *k = answer(pcb, dst, port, p);
+        k->data[2] |= 0x80;   /* a response */
+        bool a = k->data[k->len - 3] == 1;   /* QTYPE A */
+        if (dns_mode == DNS_SERVFAIL || !a) {
+            k->data[3] = (u8_t)((k->data[3] & 0xf0) | 2);   /* SERVFAIL, and no AAAA record */
+        } else {
+            static const u8_t rr[] = { 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 };
+            u32_t v4 = ip4_addr_get_u32(ip_2_ip4(&pool_addr));
+            k->data[7] = 1;   /* one answer */
+            memcpy(k->data + k->len, rr, sizeof(rr));
+            memcpy(k->data + k->len + sizeof(rr), &v4, 4);
+            k->len = (u16_t)(k->len + sizeof(rr) + 4);
+        }
+    } else {
+        assert(port == 123 && p->tot_len == 48);
+        ntp_requests++;
+        if (pool_up && ip_addr_eq(dst, &pool_addr)) {
+            packet_t *k = answer(pcb, dst, port, p);
+            u32_t xmit = lwip_htonl(SET_AT + 2208988800u);
+            k->data[0] = 0x24;   /* version 4, a server */
+            k->data[1] = 2;      /* stratum */
+            memcpy(k->data + 40, &xmit, 4);
+        }
+    }
+    return ERR_OK;
+}
+
+static bool holds(int i, const char *name) { return sntp_getservername((u8_t)i) && !strcmp(sntp_getservername((u8_t)i), name); }
+
+/* ---- the run: lwIP's timers, the answers and the clock's poll, a millisecond at a time ---- */
+static bool one_name_twice;   /* the control's slots */
+static bool stalled;   /* nothing pending in lwIP at some point while SNTP ran: it had stopped */
+static void run(u32_t ms) {
+    for (u32_t end = now_ms + ms; now_ms < end;) {
+        now_ms++;
+        for (size_t i = 0; i < sizeof(queue) / sizeof(queue[0]); i++) {
+            packet_t *k = &queue[i];
+            if (k->live && k->due <= now_ms) {
+                k->live = false;
+                struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, k->len, PBUF_RAM);
+                pbuf_take(p, k->data, k->len);
+                if (k->pcb->recv) {
+                    k->pcb->recv(k->pcb->recv_arg, k->pcb, p, &k->from, k->port);
+                } else {
+                    pbuf_free(p);
+                }
+            }
+        }
+        sys_check_timeouts();
+        if (poll_timer.running && poll_timer.due <= now_ms) {
+            poll_timer.due += poll_timer.period;
+            poll_timer.cb(poll_timer.arg);
+        }
+        if (sntp_enabled() && sys_timeouts_sleeptime() == SYS_TIMEOUTS_SLEEPTIME_INFINITE) stalled = true;
+        assert(one_name_twice || !sntp_getservername(0) || !holds(1, sntp_getservername(0)));
+    }
+}
+
+static void boot(void) {
+    srand(1);
+    IP_ADDR4(&dns_server, 192, 168, 86, 1);
+    IP_ADDR4(&pool_addr, 203, 0, 113, 7);
+    sys_timeouts_init();
+    dns_init();
+    dns_setserver(0, &dns_server);
+    muse_home_clock_start();
+    run(1000);
+}
+
+/* DNS failing for ten minutes, silent or with SERVFAIL, after a lease with DHCP's NTP server (which never answers) or
+ * none: SNTP keeps a timer the whole time and sets the clock within five minutes of DNS working again. */
+static void outage(bool servfail, u32_t dhcp_ntp) {
+    boot();
+    dns_mode = servfail ? DNS_SERVFAIL : DNS_SILENT;
+    lease(dhcp_ntp, 0xc0a856d4);
+    run(10 * 60 * 1000);
+    assert(!stalled && !clock_sets && dns_queries > 2);
+    assert(dhcp_ntp ? holds(1, "pool.ntp.org") : !sntp_getservername(1));
+    dns_mode = DNS_ANSWERS;
+    pool_up = true;
+    for (int s = 0; s < 300 && !clock_sets; s++) run(1000);
+    assert(!stalled && clock_sets == 1 && s_syncs == 1);
+    run(1000);
+    assert(strstr(logs, "muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, "));
+    if (dhcp_ntp) {
+        lease(dhcp_ntp, 0xc0a856d4);   /* a renewal: slot 1 cleared, and no IP event */
+        assert(!sntp_getservername(1));
+        run(61 * 1000);
+        assert(holds(1, "pool.ntp.org"));
+    }
+}
+
+/* The control: both slots naming pool.ntp.org, as esp_netif's renew left them. One failed lookup and lwIP has nothing
+ * pending: SNTP stopped, and DNS working again doesn't start it. */
+static void control(bool servfail) {
+    one_name_twice = true;
+    srand(1);
+    IP_ADDR4(&dns_server, 192, 168, 86, 1);
+    IP_ADDR4(&pool_addr, 203, 0, 113, 7);
+    sys_timeouts_init();
+    dns_init();
+    dns_setserver(0, &dns_server);
+    dns_mode = servfail ? DNS_SERVFAIL : DNS_SILENT;
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    sntp_setservername(0, "pool.ntp.org");
+    sntp_setservername(1, "pool.ntp.org");
+    sntp_init();
+    run(10 * 60 * 1000);
+    assert(stalled);
+    dns_mode = DNS_ANSWERS;
+    pool_up = true;
+    run(5 * 60 * 1000);
+    assert(!clock_sets);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    unsetenv("TZ");
+    switch (atoi(argv[1])) {
+    case 0: outage(false, 0); break;
+    case 1: outage(true, 0); break;
+    case 2: outage(false, 0xc0a85601); break;
+    case 3: outage(true, 0xc0a85601); break;
+    case 4: control(false); break;
+    case 5: control(true); break;
     default: return 2;
     }
     return 0;
@@ -2416,6 +2857,9 @@ class HomeClock(unittest.TestCase):
     def test_sntp_takes_dhcps_server_starts_with_an_address_and_logs_the_first_sync(self):
         self.run_case(2)
 
+    def test_sntp_never_holds_one_name_twice_without_dhcps_server(self):
+        self.run_case(6)
+
     def test_a_failed_sntp_setup_is_retried_with_one_warning(self):
         self.run_case(3)
 
@@ -2445,6 +2889,58 @@ class HomeClock(unittest.TestCase):
         ui = (MUSE / "muse_ui.c").read_text()
         self.assertIn("muse_home_set_clock(muse_home_clock_minutes());", ui)
         self.assertNotIn("1700000000", ui)
+
+
+class HomeClockOnLwip(unittest.TestCase):
+    """muse_home_clock.c's SNTP servers on IDF's own lwIP (dns.c, sntp.c and
+    timeouts.c): with DNS silent or failing for ten minutes, beside DHCP's NTP
+    server or without one, SNTP keeps a timer and sets the clock once DNS
+    works again. The control names one server in both slots, as esp_netif's
+    renew did, and SNTP stops for good."""
+
+    @classmethod
+    def setUpClass(cls):
+        lwip = Path(os.environ.get("IDF_PATH", "/nonexistent")) / "components/lwip/lwip/src"
+        if not (lwip / "apps/sntp/sntp.c").exists():
+            raise unittest.SkipTest("needs IDF_PATH's lwIP")
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        fakes = tmp / "fakes"
+        headers = {name: text for name, text in CLOCK_FAKE_HEADERS.items() if name != "lwip/ip_addr.h"}
+        headers.update({"esp_sntp.h": CLOCK_LWIP_SNTP_H, "lwipopts.h": CLOCK_LWIPOPTS, "arch/cc.h": CLOCK_LWIP_CC})
+        for name, text in headers.items():
+            (fakes / name).parent.mkdir(parents=True, exist_ok=True)
+            (fakes / name).write_text(text)
+        objects = []
+        for source in ("core/dns.c", "core/timeouts.c", "core/pbuf.c", "core/mem.c", "core/memp.c", "core/def.c",
+                       "core/ip.c", "core/ipv4/ip4_addr.c", "core/ipv6/ip6_addr.c", "apps/sntp/sntp.c"):
+            objects.append(tmp / f"{Path(source).stem}.o")
+            # sntp.c alone with DHCP, for dhcp_set_ntp_servers(): DHCP's timers would always be pending.
+            dhcp = ["-DLWIP_DHCP=1"] if source == "apps/sntp/sntp.c" else []
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-w", *dhcp, f"-I{fakes}",
+                            f"-I{lwip / 'include'}", "-c", str(lwip / source), "-o", str(objects[-1])],
+                           check=True, capture_output=True)
+        cls.binary = build(tmp, "clock_lwip_test", [CLOCK_LWIP_TESTS, *objects],
+                           [fakes, HOME / "include", HOME, lwip / "include"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_cases(self, cases):
+        for case, dns in cases:
+            with self.subTest(dns=dns):
+                subprocess.run([str(self.binary), str(case)], check=True, stdout=subprocess.PIPE)
+
+    def test_sntp_outlasts_a_dns_outage_without_dhcps_server(self):
+        self.run_cases(((0, "silent"), (1, "SERVFAIL")))
+
+    def test_sntp_outlasts_a_dns_outage_beside_dhcps_silent_server_and_a_renewal(self):
+        self.run_cases(((2, "silent"), (3, "SERVFAIL")))
+
+    def test_the_control_one_name_in_both_slots_stops_sntp(self):
+        # What the harness would see if muse_home_clock.c named its server twice again.
+        self.run_cases(((4, "silent"), (5, "SERVFAIL")))
 
 
 if __name__ == "__main__":

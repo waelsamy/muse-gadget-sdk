@@ -131,12 +131,17 @@ and no time before that (`muse_home_clock.c`). `muse_app.c` starts it at
 boot. SNTP (esp_netif's) is set up as soon as Link has made the station's
 netif, so lwIP takes the NTP server the network's DHCP offers
 (`CONFIG_LWIP_DHCP_GET_NTP_SRV` and two SNTP servers, in the P4 overlays),
-and starts once the station has an address, with
-`CONFIG_MUSE_HOME_SNTP_SERVER` (`pool.ntp.org`) in the second slot: DHCP's
-server is in the first, or the same one again when DHCP offers none. lwIP
-asks again every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`), and once the clock
-is set it slews corrections rather than stepping the clock. The first sync
-logs one line:
+and starts once the station has an address. `CONFIG_MUSE_HOME_SNTP_SERVER`
+(`pool.ntp.org`) is in the first slot until a DHCP lease offers a server:
+lwIP puts that one there instead and clears the second slot, at every
+lease, renewals included, and the clock puts its own back in the second
+slot within a minute. It never names one server in both slots: after a
+failed lookup, lwIP's SNTP would ask DNS for that name again while the
+failed request was being torn down, get no answer, and stop asking
+(`tests/test_muse_home.py` runs this on IDF's own lwIP). lwIP asks again
+every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`), and once the clock is set it
+slews corrections rather than stepping the clock. The first sync logs one
+line:
 
 ```
 muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, pool.ntp.org)

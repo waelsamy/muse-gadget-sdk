@@ -19,11 +19,12 @@
  * station's netif exists, so that lwIP takes the NTP server the network's DHCP
  * offers (CONFIG_LWIP_DHCP_GET_NTP_SRV, in the P4 overlays), and started once
  * the station has an IP, with CONFIG_MUSE_HOME_SNTP_SERVER beside DHCP's
- * server. lwIP asks again every CONFIG_LWIP_SNTP_UPDATE_DELAY (an hour); once
- * set, corrections slew the clock rather than step it. The time zone is a
- * POSIX TZ string from NVS (namespace muse_home, key tz: a key that exists
- * wins, even empty) or CONFIG_MUSE_HOME_TZ, empty for UTC; home.tz saves one
- * and applies it at once.
+ * server, never in two slots (keep_servers). lwIP asks again every
+ * CONFIG_LWIP_SNTP_UPDATE_DELAY (an hour); once set, corrections slew the
+ * clock rather than step it. The time zone is a POSIX TZ string from NVS
+ * (namespace muse_home, key tz: a key that exists wins, even empty) or
+ * CONFIG_MUSE_HOME_TZ, empty for UTC; home.tz saves one and applies it at
+ * once.
  */
 #include "muse_home.h"
 
@@ -51,6 +52,7 @@ static const char *TAG = "muse_home";
 #define TZ_MAX 64               /* the zone, NUL included */
 #define SERVER_MAX 48
 #define POLL_US (250 * 1000)    /* the netif, then an IP, then the first sync: the setup waits on each in turn */
+#define KEEP_US (60 * 1000 * 1000)     /* after the first sync: SNTP's servers are checked once a minute */
 #define CLOCK_VALID_AFTER 1700000000   /* 2023-11-14: a time before it is one nobody has set */
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -58,7 +60,7 @@ static char s_tz[TZ_MAX];               /* the zone applied, "" for UTC */
 static char s_server[SERVER_MAX];       /* the server SNTP asks first, as of the last sync */
 static volatile uint32_t s_syncs;       /* SNTP syncs since boot */
 static esp_timer_handle_t s_poll;
-static bool s_sntp_ready, s_sntp_started, s_warned;
+static bool s_sntp_ready, s_sntp_started, s_clock_logged, s_warned;
 
 /* ---- the time zone ---- */
 
@@ -225,8 +227,8 @@ static bool have_ip(void)
     return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
-/* Before the station has an IP: DHCP's NTP server goes to slot 0 and clears the others, so ours is put back in slot 1
- * after every new address. */
+/* Before the station has an IP: ours in slot 0, where lwIP puts the NTP server DHCP offers instead (by address, clearing
+ * the other slots) at every lease. */
 static bool sntp_setup(void)
 {
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_MUSE_HOME_SNTP_SERVER);
@@ -237,11 +239,6 @@ static bool sntp_setup(void)
     cfg.sync_cb = on_sync;
 #if CONFIG_LWIP_DHCP_GET_NTP_SRV
     cfg.server_from_dhcp = true;
-#if CONFIG_LWIP_SNTP_MAX_SERVERS > 1
-    cfg.renew_servers_after_new_IP = cfg.num_of_servers > 0;
-    cfg.index_of_first_server = 1;
-    cfg.ip_event_to_renew = IP_EVENT_STA_GOT_IP;
-#endif
 #endif
     esp_err_t err = esp_netif_sntp_init(&cfg);
     if (err != ESP_OK && !s_warned) {
@@ -265,8 +262,21 @@ static void log_clock_set(void)
     ESP_LOGI(TAG, "clock set: %s, time zone %s (SNTP, %s)", when, tz[0] ? tz : "UTC", server[0] ? server : "?");
 }
 
-/* From esp_timer's task until the first sync: the netif exists (Link has started Wi-Fi, so lwIP is up), then the
- * station has an IP, then SNTP has set the clock. */
+/* Ours goes in slot 1 while DHCP's address holds slot 0; DHCP's next lease (a renewal too, which posts no IP event)
+ * clears it again. Never one name in both slots: after a failed lookup, lwIP's SNTP asks DNS for the same name while
+ * the failed request is being torn down, gets no answer, and is left with no timer. */
+static void keep_servers(void)
+{
+#if CONFIG_LWIP_DHCP_GET_NTP_SRV && CONFIG_LWIP_SNTP_MAX_SERVERS > 1
+    if (CONFIG_MUSE_HOME_SNTP_SERVER[0] && !esp_sntp_getservername(0) && !ip_addr_isany(esp_sntp_getserver(0)) &&
+        !esp_sntp_getservername(1) && ip_addr_isany(esp_sntp_getserver(1))) {
+        esp_sntp_setservername(1, CONFIG_MUSE_HOME_SNTP_SERVER);
+    }
+#endif
+}
+
+/* From esp_timer's task: the netif exists (Link has started Wi-Fi, so lwIP is up), then the station has an IP, then
+ * SNTP has set the clock; after that only keep_servers(), once a minute. */
 static void clock_poll(void *arg)
 {
     (void)arg;
@@ -276,11 +286,13 @@ static void clock_poll(void *arg)
             return;
         }
     }
+    keep_servers();
     if (!s_sntp_started) {
         s_sntp_started = have_ip() && esp_netif_sntp_start() == ESP_OK;
-    } else if (s_syncs) {
+    } else if (s_syncs && !s_clock_logged) {
+        s_clock_logged = true;
         log_clock_set();
-        esp_timer_stop(s_poll);
+        esp_timer_restart(s_poll, KEEP_US);
     }
 }
 
