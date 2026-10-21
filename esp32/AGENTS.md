@@ -373,7 +373,9 @@ Any other line, secret, misspelled, unknown or refused, is logged by the
 command it starts with, else by its namespace alone (`wifi.pasiloveyou`
 shows `wifi.`) or a plain command's name, else `?`, so a misspelled
 secret's name run into its value shows none of it; the STATUS result holds
-only that name and the result, and every line is wiped. A serial line ends
+only that name and the result, and goes out as a notification only to a
+phone that subscribed to STATUS on a paired (encrypted, authenticated)
+link; every line is wiped. A serial line ends
 at a CR or an LF, so a terminal that sends CR alone never joins two. A new
 setup command's name goes in `COMMANDS` (or `NAMES`), and in `VALUE_LOGGED`
 only if its value is never a secret and the command checks its form:

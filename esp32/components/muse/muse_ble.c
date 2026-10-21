@@ -55,6 +55,7 @@ static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_status_handle;
 static volatile uint32_t s_passkey;
 static volatile bool s_secure;
+static volatile bool s_subscribed;   /* the central asked for STATUS's notifications */
 static char s_name[32];   /* the whole "MuseGadget-XXXXXX", not a prefix of it */
 static char s_last[64] = "ready";
 
@@ -352,7 +353,8 @@ static void run_command(char *cmd)
     mbedtls_platform_zeroize(cmd, len);
     muse_state_poke();
 
-    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+    /* Only to a central that subscribed, on a link as secure as reading STATUS takes. */
+    if (s_conn != BLE_HS_CONN_HANDLE_NONE && s_subscribed && s_secure) {
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s_last, strlen(s_last));
         if (om) {
             ble_gatts_notify_custom(s_conn, s_status_handle, om);
@@ -475,12 +477,19 @@ int muse_ble_gap_event(struct ble_gap_event *ev)
         if (ev->connect.status == 0) {
             s_conn = ev->connect.conn_handle;
             s_secure = false;
+            s_subscribed = false;
         }
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_passkey = 0;
         s_secure = false;
+        s_subscribed = false;
+        break;
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (ev->subscribe.conn_handle == s_conn && ev->subscribe.attr_handle == s_status_handle) {
+            s_subscribed = ev->subscribe.cur_notify;
+        }
         break;
     case BLE_GAP_EVENT_PASSKEY_ACTION:
         if (ev->passkey.params.action == BLE_SM_IOACT_DISP) {

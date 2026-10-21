@@ -1699,7 +1699,7 @@ int ble_store_clear(void);
 #define BLE_ERR_REM_USER_CONN_TERM 0x13
 #define BLE_GAP_REPEAT_PAIRING_RETRY 1
 enum { BLE_GAP_EVENT_CONNECT, BLE_GAP_EVENT_DISCONNECT, BLE_GAP_EVENT_PASSKEY_ACTION, BLE_GAP_EVENT_ENC_CHANGE,
-       BLE_GAP_EVENT_REPEAT_PAIRING };
+       BLE_GAP_EVENT_REPEAT_PAIRING, BLE_GAP_EVENT_SUBSCRIBE };
 struct ble_gap_event {
     uint8_t type;
     union {
@@ -1707,6 +1707,12 @@ struct ble_gap_event {
         struct { struct { uint8_t action; } params; uint16_t conn_handle; } passkey;
         struct { int status; uint16_t conn_handle; } enc_change;
         struct { uint16_t conn_handle; } repeat_pairing;
+        struct {
+            uint16_t conn_handle;
+            uint16_t attr_handle;
+            uint8_t reason;
+            uint8_t prev_notify : 1, cur_notify : 1, prev_indicate : 1, cur_indicate : 1;
+        } subscribe;
     };
 };
 """,
@@ -1855,7 +1861,14 @@ struct ble_hs_cfg ble_hs_cfg;
 void ble_store_config_init(void) {}
 int ble_store_util_status_rr(struct ble_store_status_event *event, void *arg) { (void)event; (void)arg; return 0; }
 int ble_sm_inject_io(uint16_t conn_handle, struct ble_sm_io *pkey) { (void)conn_handle; (void)pkey; return 0; }
-int ble_gap_conn_find(uint16_t handle, struct ble_gap_conn_desc *out_desc) { (void)handle; (void)out_desc; return 1; }
+static bool link_authenticated;   /* encrypted either way */
+int ble_gap_conn_find(uint16_t handle, struct ble_gap_conn_desc *out_desc) {
+    (void)handle;
+    memset(out_desc, 0, sizeof(*out_desc));
+    out_desc->sec_state.encrypted = 1;
+    out_desc->sec_state.authenticated = link_authenticated;
+    return 0;
+}
 int ble_store_util_delete_peer(const ble_addr_t *peer_id_addr) { (void)peer_id_addr; return 0; }
 int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason) { (void)conn_handle; (void)hci_reason; return 0; }
 int ble_store_clear(void) { return 0; }
@@ -1970,6 +1983,24 @@ static void connect(void) {
     struct ble_gap_event ev = { .type = BLE_GAP_EVENT_CONNECT };
     ev.connect.status = 0;
     ev.connect.conn_handle = 1;
+    muse_ble_gap_event(&ev);
+}
+static void disconnect(void) {
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_DISCONNECT };
+    muse_ble_gap_event(&ev);
+}
+static void encrypt(int status, bool authenticated) {
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_ENC_CHANGE };
+    ev.enc_change.status = status;
+    ev.enc_change.conn_handle = 1;
+    link_authenticated = authenticated;
+    muse_ble_gap_event(&ev);
+}
+static void subscribe(uint16_t conn, uint16_t attr, int on) {
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_SUBSCRIBE };
+    ev.subscribe.conn_handle = conn;
+    ev.subscribe.attr_handle = attr;
+    ev.subscribe.cur_notify = on;
     muse_ble_gap_event(&ev);
 }
 
@@ -2433,10 +2464,55 @@ static void serial_lines(void) {
     nothing_left("serial lines");
 }
 
+/* Whether a line run now reaches the central: notified as kept (s_last), or not at all. */
+static bool notifies_now(void) {
+    char line[16] = "volume=40";
+    int before = notifies;
+    notified[0] = '\0';
+    muse_ble_command(line);
+    assert(notifies == before || (notifies == before + 1 && !strcmp(notified, s_last)));
+    return notifies > before;
+}
+/* STATUS's notification goes only to the central that subscribed to it, on an encrypted and authenticated link (what
+ * reading STATUS takes), until it unsubscribes or leaves. */
+static void notifications(void) {
+    connect();
+    assert(!notifies_now());
+    encrypt(0, true);
+    assert(!notifies_now());   /* not subscribed */
+    subscribe(1, s_status_handle + 1, 1);
+    assert(!notifies_now());   /* to another characteristic */
+    subscribe(2, s_status_handle, 1);
+    assert(!notifies_now());   /* on another connection */
+    subscribe(1, s_status_handle, 1);
+    assert(notifies_now());
+    subscribe(1, s_status_handle, 0);
+    assert(!notifies_now());
+    subscribe(1, s_status_handle, 1);
+    assert(notifies_now());
+    disconnect();
+    assert(!notifies_now());
+    connect();
+    assert(!notifies_now());   /* a new link starts unsubscribed */
+    subscribe(1, s_status_handle, 1);
+    assert(!notifies_now());   /* and not yet secure */
+    encrypt(1, true);
+    assert(!notifies_now());   /* encryption failed */
+    encrypt(0, false);
+    assert(!notifies_now());   /* encrypted, not authenticated */
+    encrypt(0, true);
+    assert(notifies_now());
+    serial(">volume=40\r");   /* the serial console's lines too */
+    assert(!strcmp(notified, "volume: ok"));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("TZ");
+    s_status_handle = 7;
     connect();
+    encrypt(0, true);
+    subscribe(1, s_status_handle, 1);
     switch (atoi(argv[1])) {
     case 0: unknown_lines(); break;
     case 1: sdk_token_lines(); break;
@@ -2446,6 +2522,7 @@ int main(int argc, char **argv) {
     case 5: ble_writes(); break;
     case 6: serial_lines(); break;
     case 7: value_forms(); break;
+    case 8: notifications(); break;
     default: return 2;
     }
     return 0;
@@ -4125,6 +4202,9 @@ class SetupCommandLog(unittest.TestCase):
         # user:password@: an SDK token, a Tailscale key or a Home Assistant token pasted into one is refused and
         # logged by the name alone.
         self.run_case(7)
+
+    def test_status_notifies_only_a_subscribed_central_on_a_secure_link(self):
+        self.run_case(8)
 
     def test_a_serial_line_ends_at_a_cr_or_an_lf_whatever_the_terminal_sends(self):
         # muse_input.c's read_line() as it is: a terminal whose Enter sends CR alone (screen, minicom, PuTTY) mustn't

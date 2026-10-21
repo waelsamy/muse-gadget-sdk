@@ -33,10 +33,13 @@
  *                        test.loopback, volume, speaker, mic_gain, brightness,
  *                        sleep; on the P4 panels also home.tz and the ha.*
  *                        commands (components/muse_home)
- *   STATUS (read/notify) JSON snapshot; notifies "name: result" after each CMD
+ *   STATUS (read/notify) JSON snapshot; notifies "name: result" after each CMD,
+ *                        a serial console line's too, to a phone that
+ *                        subscribed to it
  *
  * Both require an encrypted, MITM-protected link: the phone pairs with the
- * 6-digit passkey Muse shows on screen. See tools/ble_setup.html.
+ * 6-digit passkey Muse shows on screen, and no notification goes out on a
+ * link without it. See tools/ble_setup.html.
  */
 
 typedef enum {
