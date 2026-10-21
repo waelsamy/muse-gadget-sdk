@@ -808,6 +808,775 @@ int main(void) {
 }
 """
 
+# port/ha_port.c's world, for HA_PORT_TESTS: the ESP-IDF calls it makes,
+# recorded or scripted by the harness.
+PORT_FAKE_HEADERS = {
+    "lvgl.h": FAKE_HEADERS["lvgl.h"],
+    "esp_err.h": r"""
+#pragma once
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_INVALID_SIZE 0x104
+#define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+static inline const char *esp_err_to_name(esp_err_t err) { (void)err; return "error"; }
+""",
+    # The Home Assistant Cloud seed is a placeholder: the harness checks it's taken while NVS has no key.
+    "sdkconfig.h": r"""
+#pragma once
+#define CONFIG_MUSE_HOME_HA 1
+#define CONFIG_MUSE_HOME_HA_URL ""
+#define CONFIG_MUSE_HOME_HA_TOKEN ""
+#define CONFIG_MUSE_HOME_HA_ROOM ""
+#define CONFIG_MUSE_HOME_HA_URL_REMOTE "https://example.ui.nabu.casa"
+#define CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 1
+""",
+    # Every line, at every level, goes through fake_log.
+    "esp_log.h": r"""
+#pragma once
+typedef enum {
+    ESP_LOG_NONE, ESP_LOG_ERROR, ESP_LOG_WARN, ESP_LOG_INFO, ESP_LOG_DEBUG, ESP_LOG_VERBOSE,
+} esp_log_level_t;
+void fake_log(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#define ESP_LOGE(tag, ...) fake_log(tag, __VA_ARGS__)
+#define ESP_LOGW(tag, ...) fake_log(tag, __VA_ARGS__)
+#define ESP_LOGI(tag, ...) fake_log(tag, __VA_ARGS__)
+#define ESP_LOGD(tag, ...) fake_log(tag, __VA_ARGS__)
+void esp_log_level_set(const char *tag, esp_log_level_t level);
+esp_log_level_t esp_log_level_get(const char *tag);
+""",
+    "esp_event.h": r"""
+#pragma once
+#include <stdint.h>
+#include "esp_err.h"
+typedef const char *esp_event_base_t;
+typedef void (*esp_event_handler_t)(void *arg, esp_event_base_t base, int32_t id, void *data);
+typedef void *esp_event_handler_instance_t;
+extern esp_event_base_t const IP_EVENT;
+enum { IP_EVENT_STA_GOT_IP, IP_EVENT_STA_LOST_IP };
+esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id, esp_event_handler_t handler,
+                                              void *arg, esp_event_handler_instance_t *instance);
+""",
+    "esp_heap_caps.h": r"""
+#pragma once
+#include <stdlib.h>
+#define MALLOC_CAP_8BIT (1 << 2)
+#define MALLOC_CAP_SPIRAM (1 << 10)
+#define MALLOC_CAP_INTERNAL (1 << 11)
+static inline void *heap_caps_malloc(size_t n, unsigned caps) { (void)caps; return malloc(n); }
+static inline void *heap_caps_calloc(size_t k, size_t n, unsigned caps) { (void)caps; return calloc(k, n); }
+static inline void heap_caps_free(void *p) { free(p); }
+static inline size_t heap_caps_get_free_size(unsigned caps) { (void)caps; return 0; }
+static inline size_t heap_caps_get_minimum_free_size(unsigned caps) { (void)caps; return 0; }
+""",
+    "esp_netif.h": r"""
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+typedef struct esp_netif_obj esp_netif_t;
+typedef struct { struct { uint32_t addr; } ip, netmask, gw; } esp_netif_ip_info_t;
+static inline esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) { (void)key; return NULL; }
+static inline esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *ip) { (void)n; (void)ip; return -1; }
+""",
+    "esp_random.h": "#pragma once\n#include <stdint.h>\nstatic inline uint32_t esp_random(void) { return 0x5eed; }\n",
+    "esp_timer.h": "#pragma once\n#include <stdint.h>\nextern int64_t fake_us;\n"
+                   "static inline int64_t esp_timer_get_time(void) { return fake_us; }\n",
+    "esp_crt_bundle.h": "#pragma once\n#include \"esp_err.h\"\nesp_err_t esp_crt_bundle_attach(void *conf);\n",
+    # Key names over 15 characters are what the real NVS refuses.
+    "nvs.h": r"""
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+typedef uint32_t nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+typedef struct { size_t used_entries, free_entries, available_entries, total_entries, namespace_count; } nvs_stats_t;
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h);
+void nvs_close(nvs_handle_t h);
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len);
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value);
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key);
+esp_err_t nvs_commit(nvs_handle_t h);
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out);
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value);
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len);
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *value, size_t len);
+esp_err_t nvs_get_stats(const char *part, nvs_stats_t *stats);
+""",
+    "freertos/FreeRTOS.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+#define pdTRUE 1
+#define pdFALSE 0
+#define pdPASS 1
+typedef int BaseType_t;
+typedef unsigned UBaseType_t;
+typedef uint32_t TickType_t;
+#define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+""",
+    "freertos/queue.h": r"""
+#pragma once
+typedef struct fake_queue *QueueHandle_t;
+QueueHandle_t xQueueCreateWithCaps(unsigned len, unsigned size, unsigned caps);
+BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait);
+BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait);
+""",
+    "freertos/task.h": r"""
+#pragma once
+typedef struct fake_task *TaskHandle_t;
+typedef void (*TaskFunction_t)(void *arg);
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t prio,
+                                   TaskHandle_t *task, BaseType_t core);
+BaseType_t xTaskCreatePinnedToCoreWithCaps(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                           UBaseType_t prio, TaskHandle_t *task, BaseType_t core, UBaseType_t caps);
+void vTaskDeleteWithCaps(TaskHandle_t task);
+void vTaskSuspend(TaskHandle_t task);
+TaskHandle_t xTaskGetHandle(const char *name);
+void vTaskDelay(TickType_t ticks);
+TickType_t xTaskGetTickCount(void);
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task);
+""",
+    "esp_websocket_client.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "esp_event.h"
+#include "freertos/FreeRTOS.h"
+typedef struct fake_ws *esp_websocket_client_handle_t;
+typedef enum {
+    WEBSOCKET_EVENT_ANY = -1, WEBSOCKET_EVENT_ERROR = 0, WEBSOCKET_EVENT_CONNECTED, WEBSOCKET_EVENT_DISCONNECTED,
+    WEBSOCKET_EVENT_DATA, WEBSOCKET_EVENT_CLOSED,
+} esp_websocket_event_id_t;
+typedef struct {
+    esp_err_t esp_tls_last_esp_err;
+    int error_type, esp_ws_handshake_status_code, esp_transport_sock_errno;
+} esp_websocket_error_codes_t;
+typedef struct {
+    const char *data_ptr;
+    int data_len;
+    bool fin;
+    uint8_t op_code;
+    int payload_len, payload_offset;
+    esp_websocket_error_codes_t error_handle;
+} esp_websocket_event_data_t;
+typedef struct {
+    const char *uri, *task_name;
+    int task_stack, task_prio, buffer_size, network_timeout_ms;
+    bool disable_auto_reconnect;
+    esp_err_t (*crt_bundle_attach)(void *conf);
+} esp_websocket_client_config_t;
+esp_websocket_client_handle_t esp_websocket_client_init(const esp_websocket_client_config_t *config);
+esp_err_t esp_websocket_client_destroy(esp_websocket_client_handle_t client);
+esp_err_t esp_websocket_client_set_uri(esp_websocket_client_handle_t client, const char *uri);
+esp_err_t esp_websocket_client_start(esp_websocket_client_handle_t client);
+esp_err_t esp_websocket_client_stop(esp_websocket_client_handle_t client);
+int esp_websocket_client_send_text(esp_websocket_client_handle_t client, const char *data, int len, TickType_t timeout);
+esp_err_t esp_websocket_register_events(esp_websocket_client_handle_t client, esp_websocket_event_id_t event,
+                                        esp_event_handler_t handler, void *arg);
+""",
+    "esp_transport.h": r"""
+#pragma once
+#include "esp_err.h"
+typedef struct fake_transport *esp_transport_handle_t;
+typedef enum {
+    WS_TRANSPORT_OPCODES_CONT = 0x00, WS_TRANSPORT_OPCODES_TEXT = 0x01, WS_TRANSPORT_OPCODES_BINARY = 0x02,
+    WS_TRANSPORT_OPCODES_CLOSE = 0x08, WS_TRANSPORT_OPCODES_PING = 0x09, WS_TRANSPORT_OPCODES_PONG = 0x0a,
+    WS_TRANSPORT_OPCODES_FIN = 0x80, WS_TRANSPORT_OPCODES_NONE = 0x100,
+} ws_transport_opcodes_t;
+esp_transport_handle_t esp_transport_tcp_init(void);
+esp_transport_handle_t esp_transport_ssl_init(void);
+void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t t, esp_err_t (*crt_bundle_attach)(void *conf));
+esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent);
+void esp_transport_ws_set_path(esp_transport_handle_t t, const char *path);
+int esp_transport_connect(esp_transport_handle_t t, const char *host, int port, int timeout_ms);
+int esp_transport_read(esp_transport_handle_t t, char *buffer, int len, int timeout_ms);
+ws_transport_opcodes_t esp_transport_ws_get_read_opcode(esp_transport_handle_t t);
+int esp_transport_ws_send_raw(esp_transport_handle_t t, ws_transport_opcodes_t opcode, const char *b, int len,
+                              int timeout_ms);
+int esp_transport_close(esp_transport_handle_t t);
+esp_err_t esp_transport_destroy(esp_transport_handle_t t);
+""",
+    "esp_transport_ssl.h": "#pragma once\n#include \"esp_transport.h\"\n",
+    "esp_transport_tcp.h": "#pragma once\n#include \"esp_transport.h\"\n",
+    "esp_transport_ws.h": "#pragma once\n#include \"esp_transport.h\"\n",
+}
+
+# port/ha_port.c (included, for its statics) and src/ha.c against the fakes
+# above: a scripted LAN address and Home Assistant Cloud (placeholders), the
+# WebSocket client, the probe's transport, NVS and the log.
+HA_PORT_TESTS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ha_port.c"
+
+#define LOCAL "http://192.0.2.10:8123"
+#define LOCAL_HOST "192.0.2.10"
+#define REMOTE "https://example.ui.nabu.casa"
+#define REMOTE_HOST "example.ui.nabu.casa"
+#define TOKEN "fake-token-0123"
+#define HELLO "{\"type\":\"auth_required\",\"ha_version\":\"2026.10.2\"}"
+
+int64_t fake_us = 1000000;
+
+/* ---- the log: every line is checked for the token and the remote's host ---- */
+static char logs[1 << 20];
+static size_t logs_len;
+static int leaks;
+void fake_log(const char *tag, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    leaks += strstr(line, TOKEN) != NULL || strstr(line, REMOTE_HOST) != NULL;
+    int n = snprintf(logs + logs_len, sizeof(logs) - logs_len, "%s: %s\n", tag, line);
+    if (n > 0 && logs_len + (size_t)n < sizeof(logs)) logs_len += (size_t)n;
+}
+static bool seen(const char *text) { return strstr(logs, text) != NULL; }
+static struct { const char *tag; esp_log_level_t level; } levels[8];
+static int levels_n;
+void esp_log_level_set(const char *tag, esp_log_level_t level) {
+    for (int i = 0; i < levels_n; i++) {
+        if (!strcmp(levels[i].tag, tag)) { levels[i].level = level; return; }
+    }
+    assert(levels_n < 8);
+    levels[levels_n].tag = tag;
+    levels[levels_n++].level = level;
+}
+esp_log_level_t esp_log_level_get(const char *tag) {
+    for (int i = 0; i < levels_n; i++) {
+        if (!strcmp(levels[i].tag, tag)) return levels[i].level;
+    }
+    return ESP_LOG_INFO;
+}
+static bool hosts_quiet(void) {
+    return esp_log_level_get("esp-tls") == ESP_LOG_NONE && esp_log_level_get("transport_ws") == ESP_LOG_NONE
+           && esp_log_level_get("websocket_client") == ESP_LOG_NONE;
+}
+
+esp_event_base_t const IP_EVENT = "IP_EVENT";
+esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id, esp_event_handler_t handler,
+                                              void *arg, esp_event_handler_instance_t *instance) {
+    (void)base; (void)id; (void)handler; (void)arg; (void)instance;
+    return ESP_OK;
+}
+esp_err_t esp_crt_bundle_attach(void *conf) { (void)conf; return ESP_OK; }
+
+/* ---- NVS ---- */
+static struct { bool used; char key[16]; char value[1024]; } nvs[16];
+static int nvs_slot(const char *key, bool make) {
+    assert(strlen(key) <= 15);   /* NVS_KEY_NAME_MAX_SIZE - 1 */
+    for (int i = 0; i < 16; i++) {
+        if (nvs[i].used && !strcmp(nvs[i].key, key)) return i;
+    }
+    for (int i = 0; make && i < 16; i++) {
+        if (!nvs[i].used) {
+            nvs[i].used = true;
+            strcpy(nvs[i].key, key);
+            return i;
+        }
+    }
+    assert(!make);
+    return -1;
+}
+static void nvs_put(const char *key, const char *value) { strcpy(nvs[nvs_slot(key, true)].value, value); }
+static const char *nvs_value(const char *key) { int i = nvs_slot(key, false); return i < 0 ? NULL : nvs[i].value; }
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    (void)mode;
+    assert(!strcmp(ns, "muse_home"));
+    *h = 1;
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t h) { (void)h; }
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
+    (void)h;
+    int i = nvs_slot(key, false);
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (strlen(nvs[i].value) >= *len) return ESP_ERR_INVALID_SIZE;
+    strcpy(out, nvs[i].value);
+    return ESP_OK;
+}
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
+    (void)h;
+    assert(strlen(value) < sizeof(nvs[0].value));
+    nvs_put(key, value);
+    return ESP_OK;
+}
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    (void)h;
+    int i = nvs_slot(key, false);
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    nvs[i].used = false;
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out) {
+    (void)h; (void)out;
+    nvs_slot(key, false);
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) {
+    (void)h; (void)value;
+    nvs_slot(key, true);
+    return ESP_OK;
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    (void)h; (void)out; (void)len;
+    nvs_slot(key, false);
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *value, size_t len) {
+    (void)h; (void)value; (void)len;
+    nvs_slot(key, true);
+    return ESP_OK;
+}
+esp_err_t nvs_get_stats(const char *part, nvs_stats_t *stats) {
+    (void)part;
+    memset(stats, 0, sizeof(*stats));
+    stats->free_entries = 1000;
+    return ESP_OK;
+}
+
+/* ---- FreeRTOS: the HA task is this test; the probe's task runs when the test says ---- */
+struct fake_queue { unsigned len, size, head, count; unsigned char *buf; };
+QueueHandle_t xQueueCreateWithCaps(unsigned len, unsigned size, unsigned caps) {
+    (void)caps;
+    QueueHandle_t q = calloc(1, sizeof(*q));
+    q->len = len;
+    q->size = size;
+    q->buf = calloc(len, size);
+    return q;
+}
+BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait) {
+    (void)wait;
+    if (q->count == q->len) return pdFALSE;
+    memcpy(q->buf + (q->head + q->count) % q->len * q->size, item, q->size);
+    q->count++;
+    return pdTRUE;
+}
+BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait) {
+    (void)wait;
+    if (!q->count) return pdFALSE;
+    memcpy(item, q->buf + q->head * q->size, q->size);
+    q->head = (q->head + 1) % q->len;
+    q->count--;
+    return pdTRUE;
+}
+static struct fake_task { int unused; } probe_handle;
+static TaskFunction_t probe_fn;   /* created, not run yet */
+static uint32_t probe_stack;
+static UBaseType_t probe_caps;
+static int probes_started, probes_deleted;
+static bool hold_probe;
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t prio,
+                                   TaskHandle_t *task, BaseType_t core) {
+    (void)fn; (void)stack; (void)arg; (void)prio; (void)task; (void)core;
+    assert(!strcmp(name, "muse_ha"));
+    return pdPASS;
+}
+BaseType_t xTaskCreatePinnedToCoreWithCaps(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                           UBaseType_t prio, TaskHandle_t *task, BaseType_t core, UBaseType_t caps) {
+    (void)arg; (void)prio; (void)core;
+    assert(!strcmp(name, "muse_ha_probe") && !probe_fn);
+    probe_fn = fn;
+    probe_stack = stack;
+    probe_caps = caps;
+    probes_started++;
+    *task = &probe_handle;
+    return pdPASS;
+}
+void vTaskDeleteWithCaps(TaskHandle_t task) {
+    assert(task == &probe_handle && !probe_fn);   /* only once it has reported */
+    probes_deleted++;
+}
+void vTaskSuspend(TaskHandle_t task) { assert(task == NULL); }
+TaskHandle_t xTaskGetHandle(const char *name) { (void)name; return NULL; }
+void vTaskDelay(TickType_t ticks) { (void)ticks; }
+TickType_t xTaskGetTickCount(void) { return (TickType_t)(fake_us / 1000); }
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task) { (void)task; return 0; }
+static void run_probe(void) {
+    TaskFunction_t fn = probe_fn;
+    probe_fn = NULL;
+    fn(NULL);
+}
+
+/* ---- the store ---- */
+static int store_link = -1, store_via = -1, cards = -1;
+void muse_home_store_link(int link, int count, int via) { (void)count; store_link = link; store_via = via; }
+void muse_home_store_catalog(ha_catalog_t *cat) { free(cat); }
+bool muse_home_store_state(const ha_state_t *st, TickType_t wait) { (void)st; (void)wait; return true; }
+void muse_home_store_result(uint32_t tag, bool ok) { (void)tag; (void)ok; }
+void muse_home_store_room(const char *id_or_name) { (void)id_or_name; }
+int muse_home_store_room_cards(void) { return cards; }
+esp_err_t muse_home_add_backend(const char *prefix, muse_home_backend_t fn) { (void)prefix; (void)fn; return ESP_OK; }
+
+/* ---- the WebSocket client, and Home Assistant behind it ---- */
+static const char *local_url = LOCAL, *local_ws = "ws://" LOCAL_HOST ":8123/api/websocket";
+static int local_stack = WS_STACK;
+struct fake_ws { char uri[256]; int stack; bool bundle, started; esp_event_handler_t handler; };
+static struct fake_ws *ws_cur;
+static int ws_made, ws_destroyed, connects_local, connects_remote;
+static bool local_up, remote_up, connect_due;
+static struct { char text[1024]; uint32_t gen; } outbox[64];
+static int out_n;
+esp_websocket_client_handle_t esp_websocket_client_init(const esp_websocket_client_config_t *config) {
+    assert(!ws_cur);   /* never two clients */
+    struct fake_ws *c = calloc(1, sizeof(*c));
+    strcpy(c->uri, config->uri);
+    c->stack = config->task_stack;
+    c->bundle = config->crt_bundle_attach != NULL;
+    ws_made++;
+    return ws_cur = c;
+}
+esp_err_t esp_websocket_client_destroy(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur && !client->started);   /* its task is gone */
+    free(client);
+    ws_cur = NULL;
+    ws_destroyed++;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_set_uri(esp_websocket_client_handle_t client, const char *uri) {
+    (void)client; (void)uri;
+    abort();   /* it would keep the last URL's port */
+}
+esp_err_t esp_websocket_register_events(esp_websocket_client_handle_t client, esp_websocket_event_id_t event,
+                                        esp_event_handler_t handler, void *arg) {
+    (void)event; (void)arg;
+    client->handler = handler;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_start(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur && !client->started);
+    client->started = true;
+    connect_due = true;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_stop(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur && client->started);
+    client->started = false;
+    return ESP_OK;
+}
+int esp_websocket_client_send_text(esp_websocket_client_handle_t client, const char *data, int len,
+                                   TickType_t timeout) {
+    (void)timeout;
+    assert(client == ws_cur && client->started && len < 1024 && out_n < 64);
+    memcpy(outbox[out_n].text, data, (size_t)len);
+    outbox[out_n].text[len] = '\0';
+    outbox[out_n++].gen = s_gen;
+    return len;
+}
+static bool on_remote(void) { return ws_cur && strstr(ws_cur->uri, REMOTE_HOST); }
+static void deliver(int id, const char *text) {
+    esp_websocket_event_data_t d = { 0 };
+    if (text) {
+        d.data_ptr = text;
+        d.data_len = d.payload_len = (int)strlen(text);
+        d.op_code = 1;
+        d.fin = true;
+    }
+    ws_cur->handler(NULL, "WEBSOCKET_EVENTS", id, &d);
+}
+/* Home Assistant's answer to what the panel sent: a house with one area and nothing to show. */
+static void answer(const char *msg) {
+    char reply[256];
+    const char *p = strstr(msg, "\"id\":");
+    unsigned id = p ? (unsigned)strtoul(p + 5, NULL, 10) : 0;
+    if (strstr(msg, "\"type\":\"auth\"")) {
+        snprintf(reply, sizeof(reply), "%s", strstr(msg, "\"access_token\":\"" TOKEN "\"")
+                 ? "{\"type\":\"auth_ok\",\"ha_version\":\"2026.10.2\"}" : "{\"type\":\"auth_invalid\"}");
+    } else if (strstr(msg, "\"type\":\"get_config\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":{\"state\":\"RUNNING\",\"unit_system\":{\"temperature\":\"C\"}}}", id);
+    } else if (strstr(msg, "\"type\":\"config/area_registry/list\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":[{\"area_id\":\"reception\",\"name\":\"Reception\",\"floor_id\":null}]}", id);
+    } else if (strstr(msg, "\"type\":\"config/entity_registry/list_for_display\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":{\"entities\":[]}}", id);
+    } else if (strstr(msg, "\"type\":\"ping\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"pong\"}", id);
+    } else {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,\"result\":[]}", id);
+    }
+    deliver(WEBSOCKET_EVENT_DATA, reply);
+}
+/* What the client's task and Home Assistant do next, then the HA task's queue, until nothing's left. */
+static void pump(void) {
+    for (int round = 0; round < 1000; round++) {
+        bool busy = false;
+        if (connect_due && ws_cur && ws_cur->started) {
+            connect_due = false;
+            busy = true;
+            if (on_remote()) {
+                assert(!strncmp(ws_cur->uri, "wss://", 6) && ws_cur->stack == WS_STACK_TLS && ws_cur->bundle);
+                connects_remote++;
+            } else {
+                assert(!strcmp(ws_cur->uri, local_ws) && ws_cur->stack == local_stack);
+                connects_local++;
+            }
+            if (on_remote() ? remote_up : local_up) {
+                deliver(WEBSOCKET_EVENT_CONNECTED, NULL);
+                deliver(WEBSOCKET_EVENT_DATA, HELLO);
+            } else {
+                ws_cur->started = false;   /* refused: the client's task ends */
+                deliver(WEBSOCKET_EVENT_DISCONNECTED, NULL);
+            }
+        }
+        ev_t ev;
+        while (xQueueReceive(s_q, &ev, 0) == pdTRUE) {
+            handle(&ev);
+            busy = true;
+        }
+        for (int i = 0; i < out_n; i++) {
+            if (outbox[i].gen == s_gen && ws_cur && ws_cur->started) answer(outbox[i].text);
+            busy = true;
+        }
+        out_n = 0;
+        if (!busy) return;
+    }
+    abort();
+}
+/* The HA task's loop, on a virtual clock. */
+static void run_for(uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += HA_TICK_MS) {
+        fake_us += HA_TICK_MS * 1000;
+        pump();
+        if (probe_fn && !hold_probe) run_probe();
+        probe_collect();
+        ha_tick();
+        pump();
+    }
+}
+
+/* ---- the probe's transport: the LAN address answers while local_up, with probe_reply ---- */
+struct fake_transport {
+    bool tls, bundle;
+    struct fake_transport *parent;
+    char path[64];
+    ws_transport_opcodes_t opcode;
+};
+static int transports, transports_freed, probe_closes, probe_sends;
+static char probe_host[64], probe_path[64];
+static int probe_port;
+static bool probe_tls, probe_bundle;
+static const char *probe_reply = HELLO;
+esp_transport_handle_t esp_transport_tcp_init(void) { transports++; return calloc(1, sizeof(struct fake_transport)); }
+esp_transport_handle_t esp_transport_ssl_init(void) {
+    esp_transport_handle_t t = esp_transport_tcp_init();
+    t->tls = true;
+    return t;
+}
+void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t t, esp_err_t (*crt_bundle_attach)(void *conf)) {
+    t->bundle = crt_bundle_attach != NULL;
+}
+esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) {
+    esp_transport_handle_t t = esp_transport_tcp_init();
+    t->parent = parent;
+    return t;
+}
+void esp_transport_ws_set_path(esp_transport_handle_t t, const char *path) {
+    snprintf(t->path, sizeof(t->path), "%s", path);
+}
+int esp_transport_connect(esp_transport_handle_t t, const char *host, int port, int timeout_ms) {
+    assert(t->parent && timeout_ms <= 5000);
+    snprintf(probe_host, sizeof(probe_host), "%s", host);
+    snprintf(probe_path, sizeof(probe_path), "%s", t->path);
+    probe_port = port;
+    probe_tls = t->parent->tls;
+    probe_bundle = t->parent->bundle;
+    return local_up && !strcmp(host, LOCAL_HOST) && port == 8123 ? 0 : -1;
+}
+int esp_transport_read(esp_transport_handle_t t, char *buffer, int len, int timeout_ms) {
+    (void)timeout_ms;
+    int n = (int)strlen(probe_reply) < len ? (int)strlen(probe_reply) : len;
+    memcpy(buffer, probe_reply, (size_t)n);
+    t->opcode = WS_TRANSPORT_OPCODES_TEXT;
+    return n;
+}
+ws_transport_opcodes_t esp_transport_ws_get_read_opcode(esp_transport_handle_t t) { return t->opcode; }
+int esp_transport_ws_send_raw(esp_transport_handle_t t, ws_transport_opcodes_t opcode, const char *b, int len,
+                              int timeout_ms) {
+    (void)t; (void)b; (void)timeout_ms;
+    if (opcode == (WS_TRANSPORT_OPCODES_CLOSE | WS_TRANSPORT_OPCODES_FIN) && len == 0) probe_closes++;
+    else probe_sends++;
+    return 0;
+}
+int esp_transport_close(esp_transport_handle_t t) { (void)t; return 0; }
+esp_err_t esp_transport_destroy(esp_transport_handle_t t) { free(t); transports_freed++; return ESP_OK; }
+
+/* ---- the cases ---- */
+static const char *command(const char *cmd, const char *value) {
+    static char res[48];   /* muse_ble.c's room for it */
+    assert(muse_home_command(cmd, value, res, sizeof(res)));
+    assert(!strstr(res, "nabu") && !strstr(res, "example"));
+    return res;
+}
+static const char *status(void) {
+    static char json[384];
+    muse_home_ha_status_json(json, sizeof(json), true);
+    assert(!strstr(json, "nabu") && !strstr(json, "example"));
+    return json;
+}
+static void start(const char *remote) {
+    nvs_put("ha_url", local_url);
+    nvs_put("ha_token", TOKEN);
+    if (remote) nvs_put("ha_url_remote", remote);
+    ha_port_start();
+    apply_settings();
+}
+
+/* ha.remote takes only what ha.c would use, answers without it, and ha.forget erases it. */
+static void remote_command(void) {
+    static const char *const refused[] = {
+        "http://example.ui.nabu.casa", "ws://example.ui.nabu.casa", "example.ui.nabu.casa", "https://", "wss://",
+        "HTTPS://example.ui.nabu.casa", "ftp://example.ui.nabu.casa",
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        assert(!strcmp(command("ha.remote", refused[i]), "error: not an https or wss URL"));
+        assert(!nvs_value("ha_url_remote"));
+    }
+    char longest[URL_MAX + 1];
+    snprintf(longest, sizeof(longest), "%s/%0*d", REMOTE, (int)(URL_MAX - strlen(REMOTE) - 1), 0);
+    assert(strlen(longest) == URL_MAX && !strcmp(command("ha.remote", longest), "error: URL too long"));
+    longest[URL_MAX - 1] = '\0';
+    assert(!strcmp(command("ha.remote", longest), "ok: ha.connect applies it"));
+    assert(!strcmp(command("ha.remote", REMOTE), "ok: ha.connect applies it"));
+    assert(!strcmp(nvs_value("ha_url_remote"), REMOTE));
+    assert(!strcmp(command("ha.remote", "wss://example.ui.nabu.casa/api/websocket"), "ok: ha.connect applies it"));
+    assert(!strcmp(command("ha.remote", ""), "ok: ha.connect applies it") && !strcmp(nvs_value("ha_url_remote"), ""));
+    assert(!strcmp(command("ha.remote", NULL), "ok: ha.connect applies it"));
+    nvs_put("ha_url", LOCAL);
+    nvs_put("ha_token", TOKEN);
+    nvs_put("ha_room", "reception");
+    nvs_put("ha_url_remote", REMOTE);
+    s_q = xQueueCreateWithCaps(4, sizeof(ev_t), 0);
+    assert(!strcmp(command("ha.forget", ""), "ok"));
+    assert(!nvs_value("ha_url") && !nvs_value("ha_token") && !nvs_value("ha_room") && !nvs_value("ha_url_remote"));
+}
+
+/* No key: the Kconfig seed; a key wins, even empty; a plain http:// one is ignored. Host logs are quiet only while
+ * there's a remote. */
+static void remote_setting(void) {
+    esp_log_level_set("esp-tls", ESP_LOG_WARN);   /* someone else's level, put back after */
+    start(NULL);
+    assert(ha_has_remote() && hosts_quiet() && store_via == MODEL_VIA_LOCAL);
+    assert(strstr(status(), "\"remote\":true,\"via\":\"local\""));
+    nvs_put("ha_url_remote", "");
+    ha_stop();
+    apply_settings();
+    assert(!ha_has_remote() && store_via == MODEL_VIA_NONE && strstr(status(), "\"remote\":false,\"via\":\"local\""));
+    assert(esp_log_level_get("esp-tls") == ESP_LOG_WARN && esp_log_level_get("transport_ws") == ESP_LOG_INFO);
+    nvs_put("ha_url_remote", "http://example.ui.nabu.casa");
+    ha_stop();
+    apply_settings();
+    assert(!ha_has_remote() && !hosts_quiet() && seen("the remote URL is not https:// or wss://: no remote"));
+}
+
+/* Local refused twice: Home Assistant Cloud. Something else answering at the LAN address is no; Home Assistant is,
+ * and the panel goes back there. One client at a time. */
+static void failover(void) {
+    start(REMOTE);
+    remote_up = true;
+    net_up();
+    run_for(20000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_REMOTE && connects_local == 2 && connects_remote == 1);
+    assert(store_link == MODEL_LINK_ONLINE && store_via == MODEL_VIA_REMOTE && hosts_quiet());
+    assert(strstr(status(), "\"state\":\"online\"") && strstr(status(), "\"remote\":true,\"via\":\"remote\""));
+    assert(seen("auth ok (HA 2026.10.2) via remote") && ws_made == 2 && ws_destroyed == 1 && !probes_started);
+    local_up = true;
+    probe_reply = "{\"message\":\"not Home Assistant\"}";
+    run_for(80000);   /* the first round: 1 min (+-20 %) after going online */
+    assert(probes_started == 1 && probes_deleted == 1 && ha_endpoint() == HA_EP_REMOTE);
+    probe_reply = HELLO;
+    run_for(150000);   /* the next, 2 min (+-20 %) after it */
+    assert(probes_started == 2 && probes_deleted == 2);
+    assert(probe_stack == PROBE_STACK && (probe_caps & MALLOC_CAP_SPIRAM) && !probe_tls);
+    assert(!strcmp(probe_host, LOCAL_HOST) && probe_port == 8123 && !strcmp(probe_path, "/api/websocket"));
+    assert(probe_closes == 2 && !probe_sends && transports == transports_freed);   /* nothing sent: no token */
+    assert(seen("local answers again: back to local") && ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL);
+    assert(store_via == MODEL_VIA_LOCAL && strstr(status(), "\"via\":\"local\"") && ws_made == 3 && ws_destroyed == 2);
+}
+
+/* An https:// LAN address: the same scheme as the remote, a client of its own all the same; the probe over TLS. */
+static void failover_tls_local(void) {
+    local_url = "https://" LOCAL_HOST ":8123";
+    local_ws = "wss://" LOCAL_HOST ":8123/api/websocket";
+    local_stack = WS_STACK_TLS;
+    start(REMOTE);
+    remote_up = true;
+    net_up();
+    run_for(20000);
+    assert(ha_endpoint() == HA_EP_REMOTE && connects_local == 2 && connects_remote == 1 && ws_made == 2);
+    local_up = true;
+    run_for(80000);
+    assert(probes_started == 1 && probe_tls && probe_bundle && probe_stack == PROBE_STACK_TLS && probe_port == 8123);
+    assert(ha_endpoint() == HA_EP_LOCAL && connects_local == 3 && ws_made == 3 && ws_destroyed == 2);
+}
+
+/* A probe that outlives ha.c's 20 s holds the next one back, and its late answer changes nothing. */
+static void one_probe_at_a_time(void) {
+    start(REMOTE);
+    remote_up = true;
+    net_up();
+    run_for(20000);
+    assert(ha_endpoint() == HA_EP_REMOTE);
+    local_up = hold_probe = true;
+    run_for(100000);
+    assert(probes_started == 1 && probe_fn && seen("no answer from the probe"));
+    assert(ws_probe(NULL, "ws://" LOCAL_HOST ":8123/api/websocket") < 0);
+    run_probe();   /* "HA answered", too late */
+    run_for(10000);
+    assert(probes_deleted == 1 && ha_endpoint() == HA_EP_REMOTE && !seen("back to local"));
+    hold_probe = false;
+    run_for(150000);   /* the next round, 2 min (+-20 %) after that one */
+    assert(probes_started == 2 && probes_deleted == 2 && ha_endpoint() == HA_EP_LOCAL);
+}
+
+/* The console's @ha line at its longest. */
+static void longest_status(void) {
+    s_info.st = HA_AUTH_FAILED;
+    s_info.areas = HA_AREAS_MAX;
+    s_info.ents = HA_ENTITIES_MAX;
+    s_info.ep = HA_EP_TAILNET;
+    memset(s_info.version, '9', sizeof(s_info.version) - 1);
+    memset(s_info.room, 'r', sizeof(s_info.room) - 1);
+    memset(s_info.url, 'u', sizeof(s_info.url) - 1);
+    cards = MODEL_ENTITY_MAX;
+    char json[1024];
+    printf("%d\n", muse_home_ha_status_json(json, sizeof(json), true));
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    switch (atoi(argv[1])) {
+    case 0: remote_command(); break;
+    case 1: remote_setting(); break;
+    case 2: failover(); break;
+    case 3: one_probe_at_a_time(); break;
+    case 4: longest_status(); break;
+    case 5: failover_tls_local(); break;
+    default: return 2;
+    }
+    assert(!leaks);   /* neither the token nor the remote's host in any log line */
+    return 0;
+}
+"""
+
 
 def build(tmp, name, sources, includes, defines=(), extra=()):
     main = Path(tmp) / f"{name}.c"
@@ -954,11 +1723,39 @@ class HomeBuildRules(unittest.TestCase):
         # The URL, token and room seeds default to empty and belong only in a
         # build directory's sdkconfig.
         kconfig = (HOME / "Kconfig").read_text()
-        for seed in ("MUSE_HOME_HA_URL", "MUSE_HOME_HA_TOKEN", "MUSE_HOME_HA_ROOM"):
+        for seed in ("MUSE_HOME_HA_URL", "MUSE_HOME_HA_TOKEN", "MUSE_HOME_HA_ROOM", "MUSE_HOME_HA_URL_REMOTE"):
             block = kconfig[kconfig.index(f"config {seed}\n"):]
             self.assertIn('default ""', block[:block.index("help")])
         for overlay in (ROOT / "devices").glob("sdkconfig*"):
             self.assertNotIn("MUSE_HOME_HA", overlay.read_text(), overlay.name)
+
+    def test_home_assistant_nvs_keys_fit(self):
+        # NVS refuses key names over 15 characters (NVS_KEY_NAME_MAX_SIZE).
+        keys = set(re.findall(r'"(ha_[a-z0-9_]+)"', (HOME / "port" / "ha_port.c").read_text()))
+        self.assertIn("ha_url_remote", keys)
+        self.assertEqual([key for key in keys if len(key) > 15], [])
+
+    def test_no_private_home_assistant_endpoints_in_the_tree(self):
+        # The Home Assistant Cloud URL and the tailnet address are private:
+        # the tree has placeholders only (example or xxxx, and 100.64.0.1).
+        try:
+            listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True).stdout
+            files = [ROOT / name for name in listed.decode().split("\0") if name]
+        except (OSError, subprocess.CalledProcessError):
+            files = [f for f in ROOT.rglob("*") if f.is_file() and not any(
+                part.startswith("build") or part == "managed_components" for part in f.relative_to(ROOT).parts)]
+        cloud = re.compile(r"([A-Za-z0-9-]+)\.ui\.nabu\.casa")
+        tailnet = re.compile(r"(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])")
+        hits = []
+        for f in files:
+            if not f.is_file():
+                continue
+            text = f.read_bytes().decode("latin-1")
+            hits += [f"{f.relative_to(ROOT)}: {m.group(0)}" for m in cloud.finditer(text)
+                     if m.group(1) not in ("example", "xxxx")]
+            hits += [f"{f.relative_to(ROOT)}: {m.group(0)}" for m in tailnet.finditer(text)
+                     if m.group(0) != "100.64.0.1"]
+        self.assertEqual(hits, [])
 
     def test_home_build_starts_on_the_face_tile(self):
         # A tileview has no active tile until a scroll ends, and the pages open
@@ -998,6 +1795,72 @@ class TokenStaysOutOfLogs(unittest.TestCase):
             binary = build(tmp, "ha_log", [HA_LOG_TESTS, HOME / "src/ha.c", cjson], [HOME / "src", JSON],
                            extra=["-Wno-unused-parameter"])
             subprocess.run([str(binary)], check=True)
+
+
+
+class HomeAssistantFailover(unittest.TestCase):
+    """port/ha_port.c with src/ha.c (HA_SPEC 3.7, 4.2): Home Assistant Cloud
+    as the fallback, its setting and ha.remote, the fail-back probe, one
+    WebSocket client at a time, and neither the token nor the remote's host in
+    a log line, an answer or the status."""
+
+    @classmethod
+    def setUpClass(cls):
+        parser = Path(os.environ.get("IDF_PATH", "/nonexistent")) / "components/http_parser"
+        if not (JSON / "cJSON.c").exists() or not (parser / "http_parser.c").exists():
+            raise unittest.SkipTest("needs cJSON's sources (configuring a build fetches them) and IDF_PATH's "
+                                    "http_parser")
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        fakes = tmp / "fakes"
+        for name, text in PORT_FAKE_HEADERS.items():
+            (fakes / name).parent.mkdir(parents=True, exist_ok=True)
+            (fakes / name).write_text(text)
+        objects = []
+        for source, flags in ((JSON / "cJSON.c", ["-DCJSON_NESTING_LIMIT=16"]),
+                              (parser / "http_parser.c", [f"-I{parser}"])):
+            objects.append(tmp / f"{source.stem}.o")
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-w", *flags, "-c", str(source),
+                            "-o", str(objects[-1])], check=True, capture_output=True)
+        # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning.
+        cls.binary = build(tmp, "ha_port_test", [HA_PORT_TESTS, HOME / "src/ha.c", *objects],
+                           [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", parser, JSON],
+                           extra=["-Wno-unused-parameter"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case):
+        return subprocess.run([str(self.binary), str(case)], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+    def test_remote_command_takes_tls_urls_only_and_never_answers_with_one(self):
+        self.run_case(0)
+
+    def test_remote_setting_key_wins_even_empty_else_the_seed(self):
+        self.run_case(1)
+
+    def test_fails_over_to_the_remote_and_back_once_local_answers_a_probe(self):
+        self.run_case(2)
+
+    def test_one_probe_at_a_time_and_a_late_answer_changes_nothing(self):
+        self.run_case(3)
+
+    def test_an_https_lan_address_gets_its_own_client_and_a_tls_probe(self):
+        self.run_case(5)
+
+    def test_the_ha_task_hands_each_probe_answer_over(self):
+        # The cases above run the HA task's loop themselves; the real one has to call probe_collect() too.
+        port = (HOME / "port" / "ha_port.c").read_text()
+        loop = re.search(r"^static void ha_task\(void \*arg\)\n\{\n(.*?)^\}$", port, re.M | re.S)
+        self.assertIsNotNone(loop)
+        self.assertRegex(loop.group(1), r"handle\(&ev\);\n        \}\n        probe_collect\(\);")
+
+    def test_console_status_fits_its_buffer(self):
+        console = (MUSE / "muse_input.c").read_text()
+        cap = re.search(r'if \(!strcmp\(line, "ha\.status"\)\) \{\n\s*size_t cap = (\d+);', console)
+        self.assertIsNotNone(cap)
+        self.assertLess(int(self.run_case(4)), int(cap.group(1)))
 
 
 if __name__ == "__main__":
