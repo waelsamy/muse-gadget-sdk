@@ -193,6 +193,9 @@ class SessionDecisions(unittest.TestCase):
     def test_no_address_or_no_approval_isnt_joined(self):
         self.run_case(1)
 
+    def test_a_joined_panel_waiting_for_approval_isnt_switched(self):
+        self.run_case(16)
+
     def test_a_refused_first_key_waits_for_a_new_one(self):
         self.run_case(2)
 
@@ -1444,6 +1447,17 @@ class VendoredMicroLink(unittest.TestCase):
                         register.index("cJSON_Delete(root);"))
         internal = (ML / "include" / "microlink_internal.h").read_text()
         self.assertIn("volatile uint8_t muse_reg;", internal)
+        # An admin's approval comes in a map's self Node, in the first map and in the long poll's.
+        approval = function_body(coord, "static void muse_note_approval(microlink_t *ml, cJSON *node) {")
+        self.assertIn("ml->muse_reg == ML_REG_UNAPPROVED", approval)
+        self.assertIn('cJSON_IsTrue(cJSON_GetObjectItem(node, "MachineAuthorized"))', approval)
+        self.assertIn("ml->muse_reg = ML_REG_OK;", approval)
+        for handler in ("static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {",
+                        "static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {"):
+            with self.subTest(handler=handler):
+                self.assertRegex(function_body(coord, handler).replace("\r", ""),
+                                 r'cJSON \*node = cJSON_GetObjectItem\(\w+, "Node"\);\n\s*if \(node\) \{\n'
+                                 r"\s*muse_note_approval\(ml, node\);")
         # The handshake timestamps: never back, the app's floor in, the clock read outside the spinlock.
         platform = (WG / "wireguard-platform-esp32.c").read_text()
         tai = function_body(platform, "void wireguard_tai64n_now(uint8_t *output) {")

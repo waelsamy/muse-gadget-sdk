@@ -37,9 +37,10 @@
  * it no longer takes, isn't tried again until a setting changes or an hour has gone by: a joined panel
  * tries the other way if it has one, and otherwise the state says which key was refused (ts_next_way).
  * An expired node key gets its own state: MicroLink never makes a new one, so a new auth key may not
- * bring it back, and ts.forget does. A machine that waits for an admin's approval keeps its session. A
- * session is only taken as joined once it's connected with a tailnet address and a registration that
- * wasn't turned down.
+ * bring it back, and ts.forget does. A machine that waits for an admin's approval keeps its session, and
+ * isn't joined while it waits, connected with a tailnet address and all (the control server gives it both):
+ * MicroLink notes the approval when a map says so. A session is only taken as joined once it's connected
+ * with a tailnet address and a registration that was neither turned down nor left waiting.
  *
  * Home Assistant's tailnet endpoint (muse_ts_ha_tailnet_url(), ha.c's url_tailnet) is ts.ha's address, or
  * the one a ts.ha name last resolved to among the peers; the tunnel to it (muse_ts_ha_url()) counts as up
@@ -340,6 +341,9 @@ static const char *state_name(void)
     }
     if (s_ml) {
         microlink_state_t st = microlink_get_state(s_ml);
+        if (s_ml->muse_reg == ML_REG_UNAPPROVED) {
+            return "waiting for approval";   /* MicroLink says connected meanwhile */
+        }
         if (st != ML_STATE_CONNECTED) {
             switch (s_ml->muse_reg) {
             case ML_REG_REFUSED:
@@ -347,8 +351,6 @@ static const char *state_name(void)
                 return s_with_key ? "auth key refused" : "node key refused";
             case ML_REG_NODE_EXPIRED:
                 return "node key expired";
-            case ML_REG_UNAPPROVED:
-                return "waiting for approval";
             default:
                 break;
             }
@@ -763,6 +765,10 @@ static void reconcile(void)
     uint8_t reg = s_ml->muse_reg;
     if (reg == ML_REG_REFUSED || reg == ML_REG_NEEDS_LOGIN || reg == ML_REG_NODE_EXPIRED) {
         refused(reg == ML_REG_NODE_EXPIRED);
+        return;
+    }
+    if (reg == ML_REG_UNAPPROVED) {
+        s_down_since = 0;   /* an admin's to end, not the key's: it waits, session and all, and isn't joined */
         return;
     }
     if (microlink_get_state(s_ml) == ML_STATE_CONNECTED && microlink_get_vpn_ip(s_ml) != 0) {

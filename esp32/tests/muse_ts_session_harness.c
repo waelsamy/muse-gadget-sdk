@@ -726,7 +726,9 @@ static void first_join(void)
     CHECK(ml.starts == 2 && s_ml);
 }
 
-/* 1: connected with no tailnet address, or waiting for an admin's approval, isn't joined. */
+/* 1: connected with no tailnet address isn't joined; nor is a machine waiting for an admin's approval, which
+ * MicroLink reports connected with an address all the same: it waits, session and all, and joins once a map
+ * says it's approved. */
 static void not_joined_yet(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
@@ -742,12 +744,18 @@ static void not_joined_yet(void)
     ml.last->muse_reg = ML_REG_UNAPPROVED;
     step();
     CHECK_STR(state(), "waiting for approval");
+    ml.last->state = ML_STATE_CONNECTED;   /* its map came: connected, with its address */
+    ml.last->vpn_ip = 0x64400102u;
     run(30 * 60);                          /* it waits, session and all */
     CHECK(ml.starts == 1 && ml.destroys == 0);
     CHECK(stored_u8(TS_KEY_JOINED) == -1);
-    connect_session();                     /* approved */
+    CHECK_STR(state(), "waiting for approval 100.64.1.2 - 0 peers");
+    CHECK(!logged("on the tailnet"));
+    ml.last->muse_reg = ML_REG_OK;         /* approved: MicroLink read it in a map */
     step();
     CHECK(stored_u8(TS_KEY_JOINED) == 1);
+    CHECK(logged("on the tailnet: 100.64.1.2"));
+    CHECK_STR(state(), "connected 100.64.1.2 - 0 peers");
 }
 
 /* 2: a first join's key the server refuses isn't sent again until ts.authkey sets one. */
@@ -1223,6 +1231,23 @@ static void node_key_expired(void)
     CHECK_STR(state(), "node key expired");
 }
 
+/* 16: a joined panel whose session comes back waiting for approval (an admin took it back) waits, however
+ * long: it isn't switched to the other way after two minutes. */
+static void joined_waits_for_approval(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    wall = 1800000000;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1);
+    ml.last->muse_reg = ML_REG_UNAPPROVED;
+    run(60 * 60);
+    CHECK(ml.starts == 1 && ml.destroys == 0 && !logged("joining again"));
+    CHECK_STR(state(), "waiting for approval");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1245,6 +1270,7 @@ int main(int argc, char **argv)
     case 13: connected_session_kept(); break;
     case 14: node_key_expired(); break;
     case 15: home_assistant_name(); break;
+    case 16: joined_waits_for_approval(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

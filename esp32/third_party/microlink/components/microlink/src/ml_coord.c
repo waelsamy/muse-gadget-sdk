@@ -1664,6 +1664,14 @@ static int add_endpoints_to_json(microlink_t *ml, cJSON *root) {
     return count;
 }
 
+/* Muse: an admin's approval comes in a map (the self Node's MachineAuthorized, left out while false), not in a
+ * new registration: a machine that waited for it is authorized from then on. */
+static void muse_note_approval(microlink_t *ml, cJSON *node) {
+    if (ml->muse_reg == ML_REG_UNAPPROVED && cJSON_IsTrue(cJSON_GetObjectItem(node, "MachineAuthorized"))) {
+        ml->muse_reg = ML_REG_OK;
+    }
+}
+
 static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
     int64_t t_map_start = esp_timer_get_time();
 
@@ -1965,6 +1973,7 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
     {
         cJSON *node = cJSON_GetObjectItem(map_json, "Node");
         if (node) {
+            muse_note_approval(ml, node);   /* Muse */
             /* Extract VPN IP if not already set */
             if (ml->vpn_ip == 0) {
                 cJSON *addresses = cJSON_GetObjectItem(node, "Addresses");
@@ -2622,6 +2631,7 @@ static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {
         /* Update VPN IP if present */
         cJSON *node = cJSON_GetObjectItem(update_json, "Node");
         if (node) {
+            muse_note_approval(ml, node);   /* Muse */
             cJSON *addresses = cJSON_GetObjectItem(node, "Addresses");
             if (addresses && cJSON_GetArraySize(addresses) > 0) {
                 const char *addr = cJSON_GetArrayItem(addresses, 0)->valuestring;

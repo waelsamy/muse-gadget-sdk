@@ -250,8 +250,12 @@ The clock), the same in both builds.
   and `ts.forget` (a new machine) then `ts.authkey` does. Without this
   MicroLink would register again every 20 to 30 s, for ever, and the state
   would only say `registering`. A machine waiting for approval keeps its
-  session, so it connects once it's approved. The server's text is never
-  logged.
+  session, so it connects once it's approved, and isn't joined meanwhile:
+  the control server gives it an address and a map, and MicroLink says
+  connected, so `ts.status` says `waiting for approval` until a map says
+  the machine is approved (its self node's `MachineAuthorized`, which
+  MicroLink now reads, a Muse change), and a joined panel waiting so isn't
+  switched to the other key. The server's text is never logged.
 - **The node key must be kept.** MicroLink falls back, silently, to new keys
   at each start when it can't write them to NVS. A session whose node key
   isn't in NVS after MicroLink's start never registers (`node key not
@@ -422,9 +426,11 @@ None of this has run on a panel or against a tailnet yet:
   would keep the panel offline there);
 - what Tailscale's control server answers a refused, used or expired key, a
   joined node registering without its key, an expired node key with an auth
-  key, and a machine waiting for approval: the fields MicroLink now reads
-  (`Error`, `AuthURL`, `NodeKeyExpired`, `MachineAuthorized`) are Tailscale's
-  `RegisterResponse`'s, and the `:status` reader runs on the host against
+  key, and a machine waiting for approval, then approved: the fields
+  MicroLink now reads (`Error`, `AuthURL`, `NodeKeyExpired`,
+  `MachineAuthorized`) are Tailscale's `RegisterResponse`'s, and its map's
+  self node's `MachineAuthorized` (left out while false) is how tailscaled
+  learns of an approval, and the `:status` reader runs on the host against
   every status encoded the way Go's HTTP/2 server encodes it
   (`tests/ml_h2_status_harness.c`), but no answer has been captured;
 - Tailscale over the panel's ESP32-C6 and ESP-Hosted (ESP-KVM runs MicroLink
