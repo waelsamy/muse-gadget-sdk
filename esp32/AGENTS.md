@@ -445,9 +445,10 @@ the setup, the commands and what hasn't been verified.
   while the tunnel is down (it is while the panel joins, after a stop, and
   when WireGuard didn't start), so lwIP never sends a tailnet address by the
   default route. With no session that can run, both hooks leave 100.64.0.0/10
-  to lwIP, as in the stock build. Keep it: Home Assistant's plain `ws://` tailnet endpoint
-  carries its token. `tests/muse_ts_lwip_harness.c` runs the guard against a
-  fake netif list.
+  to lwIP, as in the stock build, so `ha.url` refuses a tailnet address in
+  that build and ignores one kept or seeded. Keep it: Home Assistant's plain
+  `ws://` tailnet endpoint carries its token. `tests/muse_ts_lwip_harness.c`
+  runs the guard against a fake netif list.
 - `muse_ts.c`'s session decisions (when to join, with which key, refusals,
   the switch between keys, stops, `ts.forget`, the time floor) run on the
   host in `tests/muse_ts_session_harness.c` against a fake MicroLink
@@ -459,7 +460,10 @@ the setup, the commands and what hasn't been verified.
   menuconfig (a value typed under its `# default:` line is printed in the
   build log), never in `devices/`. Never echo, log or commit an auth key,
   and never put one in MicroLink's own `CONFIG_ML_TAILSCALE_AUTH_KEY` (the
-  build stops). The setup the README gives is a one-off, pre-approved,
+  build stops). Home Assistant's tailnet address is private like the Cloud
+  URL: `ts.ha` is logged by its name alone and never answers with it, `@ts`
+  says only what the panel knows of it, and docs and tests use the
+  placeholders. The setup the README gives is a one-off, pre-approved,
   tagged key, cleared once the panel has joined.
 - Don't test against the user's tailnet unless asked: joining makes a new
   machine in their admin console.
