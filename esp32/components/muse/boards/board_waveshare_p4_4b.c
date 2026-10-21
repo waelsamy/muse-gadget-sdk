@@ -36,24 +36,24 @@
  * way.
  *
  * CONFIG_MUSE_BOARD_WAVESHARE_P4_86 builds the ESP32-P4-86-Panel-ETH-2RO
- * from this file: the 4B's board (same panel, codecs, C6 and pins, per its
- * wiki's GPIO and I2S tables) on a wall-box base with a DC input (6-30 V per
- * Waveshare, but its input TVS is rated 26 V: bench at 12-24 V), two relays
- * on GPIO32 and GPIO46, RS485 on UART1 (GPIO47/48) and an IP101GRI Ethernet
- * PHY over RMII (GPIO28-31, 34, 35, 49-52). Muse drives only the relays; the
- * RS485 and Ethernet pins are left alone. BOOT (GPIO35, also the PHY's TXD1)
- * still talks while Ethernet is off, but it's inside the wall box, so the
- * screen's microphone talks too. A high level closes a relay
- * (CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL): Waveshare's driver for the base
- * board says so (bsp_extra's bsp_board_peripherals.h, in
- * waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B), and its schematic
- * (86_Panel_Bottom_Board.pdf) has each pin drive an SS8050 through 4.7k,
- * with a 10k pull-down, then a PC817 optocoupler and a second SS8050 that
- * switches the coil of an HLS8L-DC5V-S-C relay. GPIO39-48 are on the P4's
- * VDD_IO_5 (Espressif's ESP32-P4 datasheet, pin table), which the 4B's
- * schematic feeds from LDO VO4. The BSP turns VO4 on only when it starts the
- * display or mounts the SD card (bsp_sdcard_mount(), which Muse doesn't
- * call), so the relays take it first, for GPIO46.
+ * from this file: the 4B's design (same panel, codecs, C6 and pins, per its
+ * wiki's GPIO and I2S tables) on a different main board, which sits on a
+ * wall-box base with a DC input (6-30 V per Waveshare, but its input TVS is
+ * rated 26 V: bench at 12-24 V), two relays on GPIO32 and GPIO46, RS485 on
+ * UART1 (GPIO47/48) and an IP101GRI Ethernet PHY over RMII (GPIO28-31, 34,
+ * 35, 49-52). Muse drives only the relays; the RS485 and Ethernet pins are
+ * left alone. BOOT (GPIO35, also the PHY's TXD1) still talks while Ethernet
+ * is off, but it's inside the wall box, so the screen's microphone talks
+ * too. A high level closes a relay (CONFIG_MUSE_P4_86_RELAY_ACTIVE_LEVEL):
+ * Waveshare's driver for the base board says so (bsp_extra's
+ * bsp_board_peripherals.h, in waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B),
+ * and its schematic (86_Panel_Bottom_Board.pdf) has each pin drive an SS8050
+ * through 4.7k, with a 10k pull-down, then a PC817 optocoupler and a second
+ * SS8050 that switches the coil of an HLS8L-DC5V-S-C relay. GPIO39-48 are on
+ * the P4's VDD_IO_5 (Espressif's ESP32-P4 datasheet, pin table), which the
+ * 4B's schematic feeds from LDO VO4. The BSP turns VO4 on only when it
+ * starts the display or mounts the SD card (bsp_sdcard_mount(), which Muse
+ * doesn't call), so the relays take it first, for GPIO46.
  */
 #include "bsp/display.h"
 #include "bsp/esp-bsp.h"

@@ -116,7 +116,7 @@ if(CONFIG_MUSE_ENABLED)
     elseif(CONFIG_MUSE_BOARD_AI_PASSPORT)
         list(APPEND srcs "boards/board_ai_passport.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B OR CONFIG_MUSE_BOARD_WAVESHARE_P4_86)
-        # One driver: the 86 panel is the 4B's board in a wall box, plus relays.
+        # One driver: the 86 panel has the 4B's design and pins, plus relays.
         list(APPEND srcs "boards/board_waveshare_p4_4b.c")
     endif()
     if(CONFIG_MUSE_VIDEO)

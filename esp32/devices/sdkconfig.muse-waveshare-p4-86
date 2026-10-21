@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Waveshare ESP32-P4-86-Panel-ETH-2RO: the 4B's ESP32-P4NRW32 board (32 MB
-# hex PSRAM, 32 MB flash, 4 inch 720x720 touch LCD, CH343P console UART)
-# on an 86 wall-box base with two relays, RS485, Ethernet and a DC input
-# (6-30 V per Waveshare; its input TVS is rated 26 V, so bench at 12-24 V).
+# Waveshare ESP32-P4-86-Panel-ETH-2RO: the 4B's ESP32-P4NRW32 design (32 MB
+# hex PSRAM, 32 MB flash, 4 inch 720x720 touch LCD, CH343P console UART) on
+# a different main board, which sits on an 86 wall-box base with two relays,
+# RS485, Ethernet and a DC input (6-30 V per Waveshare; its input TVS is
+# rated 26 V, so bench at 12-24 V).
 # Load last, after sdkconfig.muse. Its relays' and watchdog's lines come
 # first; everything after them is the same as in
 # devices/sdkconfig.muse-waveshare-p4-4b (tests/test_p4_panels.py).
