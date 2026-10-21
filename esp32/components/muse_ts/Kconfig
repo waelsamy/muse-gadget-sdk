@@ -67,9 +67,10 @@ menu "Tailscale on the 86 panel (experimental)"
         default ""
         help
             Home Assistant's address on the tailnet, used while NVS holds no
-            ts/ha: its 100.x address or MagicDNS name, with :port if it isn't
-            8123 (e.g. 100.101.102.103). Set it only in a build directory's
-            sdkconfig.
+            ts/ha: its 100.x address, with :port if it isn't 8123 (e.g.
+            100.101.102.103). A MagicDNS name works too, but resolves only
+            among the peers MicroLink holds (components/muse_ts/README.md).
+            Set it only in a build directory's sdkconfig.
 
     config MUSE_HOME_TS_HOSTNAME
         string "Tailnet name seed"

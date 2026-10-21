@@ -74,7 +74,8 @@ must set the same values.
 Home Assistant already has the Tailscale add-on. Then:
 
 1. In Tailscale's admin console (Machines), note Home Assistant's 100.x
-   address or MagicDNS name, and turn on "Disable key expiry" for it. From a
+   address (better than its MagicDNS name: Home Assistant, below), and turn
+   on "Disable key expiry" for it. From a
    phone on Tailscale with Wi-Fi off, check that `http://<that address>:8123`
    opens Home Assistant.
 2. In the tailnet's access controls, add a tag for the panel (`tag:panel`,
@@ -91,7 +92,7 @@ Home Assistant already has the Tailscale add-on. Then:
    characteristic takes the same text without it):
 
    ```
-   >ts.ha=100.101.102.103        # Home Assistant's tailnet address or name
+   >ts.ha=100.101.102.103        # Home Assistant's tailnet address
    >ts.authkey=tskey-auth-...    # never echoed
    >ts.status                    # until "connected"
    >ts.authkey=                  # once connected: the key isn't needed any more
@@ -128,7 +129,7 @@ key out of both the bin and the log.
 | Command | What it does | Answer |
 |---|---|---|
 | `ts.authkey=K` | saves the auth key (`tskey-`, letters, digits, `-`, `_`; 20 to 127 characters; not one of Tailscale's OAuth, API, SCIM or webhook secrets, which can't register a machine) and restarts the session with it, joined or not; empty clears it, and a panel that has joined stays on the tailnet with its node key | `ok: saved`, `ok: cleared`, `error: an OAuth or API secret, not an auth key`; never the key |
-| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none | `ok: http://A:8123`, or `ok: saved (ts.status shows it)` for a name too long to fit a BLE answer |
+| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address (better) or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none | `ok: http://A:8123`, or `ok: saved (ts.status shows it)` for a name too long to fit a BLE answer |
 | `ts.name=N` | the panel's tailnet name (one DNS label); empty: `muse-p4-86-` and the end of its MAC | `ok` |
 
 Every command but `ts.authkey`, `ts.*` or not, refuses a line whose name or
@@ -387,6 +388,13 @@ does) are its own.
   `websocket_client` tags log nothing (some of their errors name the host),
   as for Home Assistant Cloud. Only `ts.ha`'s answer, `ts.status` and `@ts`
   show it.
+- **Give `ts.ha` an address.** A MagicDNS name resolves only among the
+  peers MicroLink holds right then (`microlink_resolve()` looks at its active
+  WireGuard peers, `CONFIG_ML_MAX_PEERS` of them, 16 here, filled as the map
+  lists them), so on a bigger tailnet Home Assistant may never be among them,
+  and until it resolves there's no endpoint at all. An address is the
+  endpoint at once, and makes Home Assistant MicroLink's priority peer from
+  the first map, which keeps its WireGuard slot when the table is full.
 - The Settings row says "Connected via Tailscale" while the panel is on
   the tailnet, and `@ha`'s `via` is `tailnet`. Without `ts.ha` ha.c has no
   tailnet, and everything is as without Tailscale.
