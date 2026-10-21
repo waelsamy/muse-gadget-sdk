@@ -80,6 +80,7 @@ menu "Muse home panel"
             commands over USB serial or the Muse app's BLE command
             characteristic, then ha.connect; the settings are kept in NVS
             (namespace muse_home). The panel connects once it has an IP.
+            ha.remote adds Home Assistant Cloud as a fallback.
 
     config MUSE_HOME_HA_URL
         string "Home Assistant URL seed"
@@ -107,6 +108,18 @@ menu "Muse home panel"
         help
             The panel's room, as a Home Assistant area id ("reception"),
             used while NVS holds no ha_room. Empty: the first area.
+
+    config MUSE_HOME_HA_URL_REMOTE
+        string "Home Assistant Cloud URL seed (the fallback)"
+        depends on MUSE_HOME_HA
+        default ""
+        help
+            The Home Assistant Cloud remote URL (https://<id>.ui.nabu.casa),
+            which the panel uses when Home Assistant doesn't answer at its URL
+            and leaves once it does; used while NVS holds no ha_url_remote.
+            https:// or wss:// only. The URL is private: set it only in a
+            build directory's sdkconfig, never in a tracked overlay, and never
+            commit a real one.
 
     config MUSE_HOME_HA_DEBUG
         bool "Home Assistant test commands"

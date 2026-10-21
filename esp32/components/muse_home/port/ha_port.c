@@ -23,10 +23,15 @@
  * drains. Requests come the other way: the store's backend for the prefix ""
  * queues them for the HA task.
  *
- * Settings live in NVS (namespace muse_home: ha_url, ha_token, ha_room); a key
- * that is there wins, even empty, else the Kconfig seed is used. The token is
- * never logged or echoed. The catalogue (areas and entities, no states) is
- * cached in ha_cat so a reboot shows the rooms before Home Assistant answers.
+ * Settings live in NVS (namespace muse_home: ha_url, ha_token, ha_room,
+ * ha_url_remote); a key that is there wins, even empty, else the Kconfig seed
+ * is used. The token is never logged or echoed, nor is the remote URL: Home
+ * Assistant Cloud, which ha.c tries when the LAN address doesn't answer
+ * (HA_SPEC 3.7). Online there, ha.c has the transport probe the LAN address
+ * (on a short-lived task: the Upgrade and HA's auth_required, never the
+ * token) and switches back once it answers. The catalogue (areas and
+ * entities, no states) is cached in ha_cat so a reboot shows the rooms before
+ * Home Assistant answers.
  */
 #include "muse_home.h"
 #include "muse_home_priv.h"
@@ -42,10 +47,15 @@
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "esp_transport.h"
+#include "esp_transport_ssl.h"
+#include "esp_transport_tcp.h"
+#include "esp_transport_ws.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "http_parser.h"
 #include "nvs.h"
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 #include "esp_crt_bundle.h"
@@ -69,6 +79,11 @@ static const char *TAG = "muse_ha";
 #define WS_STACK_TLS 8192      /* wss://: the mbedTLS handshake */
 #define WS_SEND_MS 5000         /* the client holds its lock while a big frame streams in */
 #define WS_NET_TIMEOUT_MS 9500  /* below ha.c's 10 s connect timeout: a stop never waits on a connect */
+#define PROBE_TASK "muse_ha_probe"
+#define PROBE_STACK 4096        /* PSRAM: the probe never writes flash */
+#define PROBE_STACK_TLS 8192    /* a wss:// LAN address: the mbedTLS handshake */
+#define PROBE_IO_MS 5000        /* connect, Upgrade, first frame: done in 15 s, within ha.c's 20 s */
+#define PROBE_MSG 128           /* HA's auth_required is about 50 bytes */
 #define CHUNK_WAIT_MS 100       /* the client task holds its lock meanwhile: never longer */
 #define EVENT_WAIT_MS 1000      /* open and close must arrive */
 #define NET_POLL_MS 1000
@@ -97,6 +112,13 @@ static volatile bool s_exiting;     /* the client's task ends on its own (it rep
 static volatile bool s_broken;      /* a chunk was dropped: the message is lost, so is the connection */
 static bool s_running;
 static bool s_started, s_net;
+/* The fail-back probe: the HA task starts its task and deletes it once it has reported (probe_collect), so there's
+ * one at a time, as ha.h asks. */
+static struct {
+    TaskHandle_t task;              /* running, or done with its answer not yet handed to ha.c */
+    volatile bool done, answered;
+    char url[HA_URL_MAX + 32];
+} s_probe;
 static ha_state_t *s_over;          /* states the store's queue had no room for, newest per entity */
 static int s_over_n;
 static struct {
@@ -121,6 +143,8 @@ static struct {
     ha_status_t st;
     int detail;
     bool configured, token;
+    bool remote;                    /* ha.c took the remote URL */
+    ha_endpoint_t ep;               /* the connection's, or the next attempt's */
     int areas, ents;
     char version[16];
     char url[URL_MAX];
@@ -141,8 +165,8 @@ static void setting(nvs_handle_t h, const char *key, const char *seed, char *out
     }
 }
 
-/* The settings into url, token (TOKEN_MAX) and room; updates s_info. */
-static void load_settings(char *url, char *token, char *room)
+/* The settings into url, token (TOKEN_MAX), room and remote (URL_MAX); updates s_info. */
+static void load_settings(char *url, char *token, char *room, char *remote)
 {
     nvs_handle_t h = 0;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
@@ -151,6 +175,7 @@ static void load_settings(char *url, char *token, char *room)
     setting(h, "ha_url", CONFIG_MUSE_HOME_HA_URL, url, URL_MAX);
     setting(h, "ha_token", CONFIG_MUSE_HOME_HA_TOKEN, token, TOKEN_MAX);
     setting(h, "ha_room", CONFIG_MUSE_HOME_HA_ROOM, room, HA_ID_MAX);
+    setting(h, "ha_url_remote", CONFIG_MUSE_HOME_HA_URL_REMOTE, remote, URL_MAX);
     if (h) {
         nvs_close(h);
     }
@@ -467,13 +492,17 @@ static void ws_stop(void)
 static int ws_open(void *ctx, const char *url)
 {
     (void)ctx;
-    static bool client_tls;
+    static char client_url[HA_URL_MAX + 32];
     bool tls = strncmp(url, "wss://", 6) == 0;
     ws_stop();
     if (s_running) {
         return -1;
     }
-    if (s_client && tls != client_tls) {   /* its task's stack is set at init */
+    /* Another endpoint gets a client of its own, made once its task is gone. esp_websocket_client_set_uri() keeps
+     * the last URL's port (and user info) when the new one has none, so wss://<id>.ui.nabu.casa after ws://...:8123
+     * would go to port 8123, and the task's stack is set at init. Every start makes the task and the transport
+     * (TLS included) again anyway: a client kept across endpoints would save only its two buffers. */
+    if (s_client && strcmp(url, client_url) != 0) {
         esp_websocket_client_destroy(s_client);
         s_client = NULL;
     }
@@ -494,10 +523,8 @@ static int ws_open(void *ctx, const char *url)
         if (!s_client) {
             return -1;
         }
-        client_tls = tls;
+        strlcpy(client_url, url, sizeof(client_url));
         esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
-    } else if (esp_websocket_client_set_uri(s_client, url) != ESP_OK) {
-        return -1;
     }
     s_gen++;
     s_exiting = false;
@@ -579,6 +606,86 @@ static void ws_close(void *ctx)
     ws_stop();
 }
 
+/* HA answers at url if, after the Upgrade, its first message is auth_required. The Upgrade and a close frame are all
+ * this sends: never the token. */
+static bool probe_hello(const char *url)
+{
+    struct http_parser_url u;
+    http_parser_url_init(&u);
+    if (http_parser_parse_url(url, strlen(url), 0, &u) != 0 || !(u.field_set & (1 << UF_HOST))) {
+        return false;
+    }
+    bool tls = strncmp(url, "wss://", 6) == 0;
+    char host[HA_URL_MAX], path[HA_URL_MAX];
+    snprintf(host, sizeof(host), "%.*s", (int)u.field_data[UF_HOST].len, url + u.field_data[UF_HOST].off);
+    snprintf(path, sizeof(path), "%.*s", (int)u.field_data[UF_PATH].len, url + u.field_data[UF_PATH].off);
+    int port = (u.field_set & (1 << UF_PORT)) ? u.port : tls ? 443 : 80;
+    esp_transport_handle_t base = tls ? esp_transport_ssl_init() : esp_transport_tcp_init();
+    esp_transport_handle_t ws = base ? esp_transport_ws_init(base) : NULL;
+    bool answered = false;
+    if (ws) {
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+        if (tls) {
+            esp_transport_ssl_crt_bundle_attach(base, esp_crt_bundle_attach);
+        }
+#endif
+        esp_transport_ws_set_path(ws, path[0] ? path : "/");
+        if (esp_transport_connect(ws, host, port, PROBE_IO_MS) >= 0) {
+            char msg[PROBE_MSG];
+            int n = esp_transport_read(ws, msg, sizeof(msg) - 1, PROBE_IO_MS);
+            if (n > 0 && esp_transport_ws_get_read_opcode(ws) == WS_TRANSPORT_OPCODES_TEXT) {
+                msg[n] = '\0';
+                answered = strstr(msg, "\"auth_required\"") != NULL;
+            }
+            esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_CLOSE | WS_TRANSPORT_OPCODES_FIN, NULL, 0, PROBE_IO_MS);
+        }
+        esp_transport_close(ws);
+        esp_transport_destroy(ws);
+    }
+    if (base) {
+        esp_transport_destroy(base);
+    }
+    return answered;
+}
+
+static void probe_task(void *arg)
+{
+    (void)arg;
+    s_probe.answered = probe_hello(s_probe.url);
+    s_probe.done = true;
+    vTaskSuspend(NULL);   /* the HA task deletes it */
+}
+
+/* ha.h's probe op (the fail-back, HA_SPEC 3.7): on a task of its own, its stack in PSRAM, beside the connection. */
+static int ws_probe(void *ctx, const char *url)
+{
+    (void)ctx;
+    if (s_probe.task || strlen(url) >= sizeof(s_probe.url)) {
+        return -1;   /* one at a time: the last one hasn't reported */
+    }
+    strlcpy(s_probe.url, url, sizeof(s_probe.url));
+    s_probe.done = false;
+    bool tls = strncmp(url, "wss://", 6) == 0;
+    if (xTaskCreatePinnedToCoreWithCaps(probe_task, PROBE_TASK, tls ? PROBE_STACK_TLS : PROBE_STACK, NULL, TASK_PRIO,
+                                        &s_probe.task, TASK_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        s_probe.task = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* From the HA task: a probe that has reported is deleted and its answer goes to ha.c, which ignores one that came
+ * after its 20 s. Only then can the next one start. */
+static void probe_collect(void)
+{
+    if (!s_probe.task || !s_probe.done) {
+        return;
+    }
+    vTaskDeleteWithCaps(s_probe.task);
+    s_probe.task = NULL;
+    ha_on_probe(s_probe.answered);
+}
+
 /* ---- sink: to the store ---- */
 
 static int link_of(ha_status_t st)
@@ -604,13 +711,24 @@ static int link_of(ha_status_t st)
     }
 }
 
+/* The endpoint the Settings row names (HA_SPEC 7.4): none without a fallback. */
+static int via_of(ha_endpoint_t ep)
+{
+    if (!ha_has_remote() && !ha_has_tailnet()) {
+        return MODEL_VIA_NONE;
+    }
+    return ep == HA_EP_REMOTE ? MODEL_VIA_REMOTE : ep == HA_EP_TAILNET ? MODEL_VIA_TAILNET : MODEL_VIA_LOCAL;
+}
+
 static void sink_status(void *ctx, ha_status_t st, int detail)
 {
     (void)ctx;
+    ha_endpoint_t ep = ha_endpoint();
     portENTER_CRITICAL(&s_lock);
     bool changed = st != s_info.st;
     s_info.st = st;
     s_info.detail = detail;
+    s_info.ep = ep;
     portEXIT_CRITICAL(&s_lock);
     if (changed && st == HA_ONLINE) {
         ESP_LOGI(TAG, "online: %d entities; free internal %u, PSRAM %u, HA stack %u", detail,
@@ -619,7 +737,7 @@ static void sink_status(void *ctx, ha_status_t st, int detail)
     } else if (changed) {
         ESP_LOGI(TAG, "%s", ha_status_name(st));
     }
-    muse_home_store_link(link_of(st), detail);
+    muse_home_store_link(link_of(st), detail, via_of(ep));
 }
 
 static void sink_catalog(void *ctx, ha_catalog_t *cat)
@@ -719,21 +837,41 @@ static void *psram_alloc(size_t n)
     return p ? p : malloc(n);
 }
 
+/* esp-tls, the WebSocket transport and its client name the host they connect to in some error lines (esp-tls on a
+ * DNS failure). The remote's host is private (HA_SPEC 4.2): while one is set, those three log nothing. */
+static void quiet_host_logs(bool quiet)
+{
+    static const char *const tags[] = { "esp-tls", "transport_ws", "websocket_client" };
+    static esp_log_level_t saved[sizeof(tags) / sizeof(tags[0])];
+    static bool quieted;
+    if (quiet == quieted) {
+        return;
+    }
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (quiet) {
+            saved[i] = esp_log_level_get(tags[i]);
+        }
+        esp_log_level_set(tags[i], quiet ? ESP_LOG_NONE : saved[i]);
+    }
+    quieted = quiet;
+}
+
 /* ha_init with the settings as they are now (the token is copied there and wiped here). */
 static void apply_settings(void)
 {
-    static const ha_transport_t transport = { .open = ws_open, .send = ws_send, .close = ws_close };
+    static const ha_transport_t transport = { .open = ws_open, .send = ws_send, .close = ws_close, .probe = ws_probe };
     static const ha_sink_t sink = {
         .status = sink_status, .catalog = sink_catalog, .state = sink_state, .result = sink_result,
     };
-    char url[URL_MAX], room[HA_ID_MAX];
+    char url[URL_MAX], room[HA_ID_MAX], remote[URL_MAX];
     char *token = heap_caps_malloc(TOKEN_MAX, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!token) {
         return;
     }
-    load_settings(url, token, room);
+    load_settings(url, token, room, remote);
     ha_config_t cfg = {
         .url = url,
+        .url_remote = remote,
         .token = token,
         .home_area = room,
         .now_ms = now_ms,
@@ -745,6 +883,11 @@ static void apply_settings(void)
     ha_init(&cfg, &transport, &sink);
     memset(token, 0, TOKEN_MAX);
     free(token);
+    bool has_remote = ha_has_remote();
+    quiet_host_logs(has_remote);
+    portENTER_CRITICAL(&s_lock);
+    s_info.remote = has_remote;
+    portEXIT_CRITICAL(&s_lock);
     s_started = false;
     if (!ha_port_configured()) {
         ESP_LOGI(TAG, "not set up: send ha.url and ha.token, then ha.connect");
@@ -878,6 +1021,7 @@ static void ha_task(void *arg)
         if (xQueueReceive(s_q, &ev, pdMS_TO_TICKS(HA_TICK_MS)) == pdTRUE) {
             handle(&ev);
         }
+        probe_collect();
         TickType_t now = xTaskGetTickCount();
         if (!s_net && now - net_check >= pdMS_TO_TICKS(NET_POLL_MS)) {
             net_check = now;
@@ -965,12 +1109,12 @@ void ha_port_retry(void)
 
 void ha_port_start(void)
 {
-    char url[URL_MAX], room[HA_ID_MAX];
+    char url[URL_MAX], room[HA_ID_MAX], remote[URL_MAX];
     char *token = heap_caps_malloc(TOKEN_MAX, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!token) {
         return;
     }
-    load_settings(url, token, room);   /* what the store's init reads */
+    load_settings(url, token, room, remote);   /* what the store's init reads */
     memset(token, 0, TOKEN_MAX);
     free(token);
     s_q = xQueueCreateWithCaps(QUEUE_LEN, sizeof(ev_t), MALLOC_CAP_SPIRAM);
@@ -1080,11 +1224,23 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
         } else {
             muse_home_store_room(v);   /* resolved to an area id on the LVGL task, then saved */
         }
+    } else if (!strcmp(c, "remote")) {   /* Home Assistant Cloud: TLS only, like ha.c; "" clears it */
+        char ws[URL_MAX + 32];
+        bool tls = !strncmp(v, "https://", 8) || !strncmp(v, "wss://", 6);
+        if (strlen(v) >= URL_MAX) {
+            out = "error: URL too long";
+        } else if (*v && (!tls || !ha_ws_url(v, ws, sizeof(ws)))) {
+            out = "error: not an https or wss URL";
+        } else if (save_str("ha_url_remote", v) != ESP_OK) {
+            out = "error: not saved";
+        } else {
+            out = "ok: ha.connect applies it";
+        }
     } else if (!strcmp(c, "connect")) {
         post(EV_CONNECT);
     } else if (!strcmp(c, "forget")) {
         if (save_str("ha_url", NULL) != ESP_OK || save_str("ha_token", NULL) != ESP_OK
-            || save_str("ha_room", NULL) != ESP_OK) {
+            || save_str("ha_room", NULL) != ESP_OK || save_str("ha_url_remote", NULL) != ESP_OK) {
             out = "error: not erased";
         }
         post(EV_CONNECT);   /* back to the seeds, if any */
@@ -1142,7 +1298,8 @@ int muse_home_ha_status_json(char *out, size_t len, bool full)
     portENTER_CRITICAL(&s_lock);
     ha_status_t st = s_info.st;
     int areas = s_info.areas, ents = s_info.ents;
-    bool token = s_info.token;
+    bool token = s_info.token, remote = s_info.remote;
+    ha_endpoint_t ep = s_info.ep;
     char version[sizeof(s_info.version)], url[sizeof(s_info.url)], room[sizeof(s_info.room)];
     memcpy(version, s_info.version, sizeof(version));
     memcpy(url, s_info.url, sizeof(url));
@@ -1156,9 +1313,10 @@ int muse_home_ha_status_json(char *out, size_t len, bool full)
         return snprintf(out, len, "{\"state\":\"%s\",\"entities\":%d,\"room\":\"%s\"}", ha_status_name(st), ents,
                         room);
     }
+    /* The remote URL never: only whether there is one and which endpoint the link uses. */
     return snprintf(out, len,
                     "{\"state\":\"%s\",\"version\":\"%s\",\"areas\":%d,\"entities\":%d,\"room\":\"%s\","
-                    "\"cards\":%d,\"token\":%s,\"url\":\"%s\"}",
+                    "\"cards\":%d,\"token\":%s,\"url\":\"%s\",\"remote\":%s,\"via\":\"%s\"}",
                     ha_status_name(st), version, areas, ents, room, muse_home_store_room_cards(),
-                    token ? "true" : "false", url);
+                    token ? "true" : "false", url, remote ? "true" : "false", ha_endpoint_name(ep));
 }

@@ -190,8 +190,9 @@ static void run_command(char *cmd)
         res = "error: unknown command or bad value";
     }
 
-    /* Never echo secrets back. */
-    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11) || !strncmp(cmd, "ha.token", 8);
+    /* Never echo secrets back, nor the Home Assistant Cloud URL (private). */
+    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11) || !strncmp(cmd, "ha.token", 8)
+                  || !strncmp(cmd, "ha.remote", 9);
     snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
     ESP_LOGI(TAG, "cmd %s%s%s -> %s", cmd, secret ? "" : "=", secret ? "" : v, res);
     muse_state_poke();

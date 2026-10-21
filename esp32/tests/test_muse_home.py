@@ -458,8 +458,14 @@ static void sync(void) {
     cat->ents[2].st.on = 1;
     on_lvgl_task = false;
     muse_home_store_catalog(cat);
-    muse_home_store_link(MODEL_LINK_ONLINE, 3);
+    muse_home_store_link(MODEL_LINK_ONLINE, 3, MODEL_VIA_REMOTE);
     online = true;
+}
+
+static int32_t via_at_link = -1;
+static void link_seen(lv_observer_t *o, lv_subject_t *s) {
+    (void)o; (void)s;
+    via_at_link = lv_subject_get_int(model_link_via);
 }
 
 /* The catalogue arrives in order with the states, the rooms follow it, the relays stay in the panel's room. */
@@ -467,6 +473,7 @@ static void catalogue_and_rooms(void) {
     start();
     assert(muse_home_add_backend("", ha_backend) == ESP_OK);
     assert(muse_home_count() == 2 && model_area_count() == 0);
+    lv_subject_add_observer(model_link, link_seen, NULL);
     sync();
     ha_state_t st = state("light.storage_spot", 1, 100);
     assert(muse_home_store_state(&st, 50));   /* after the catalogue: wins */
@@ -475,6 +482,7 @@ static void catalogue_and_rooms(void) {
     assert(model_area_count() == 2 && model_entity_count() == 5 && muse_home_count() == 5);
     assert(model_default_room() == 1 && lv_subject_get_int(model_room) == 1);
     assert(lv_subject_get_int(model_link) == MODEL_LINK_ONLINE && lv_subject_get_int(model_link_count) == 3);
+    assert(via_at_link == MODEL_VIA_REMOTE);   /* the Settings row reads the endpoint when the link changes */
     assert(muse_home_store_room_cards() == 3);   /* the light and the two relays */
     muse_home_entity_t got;
     assert(muse_home_get("light.storage_spot", &got) && got.on && got.level == 100 && got.kind == MUSE_HOME_LIGHT);
@@ -517,8 +525,9 @@ static void offline_refused(void) {
     sync();
     drain();
     online = false;
-    muse_home_store_link(MODEL_LINK_OFFLINE, 4);
+    muse_home_store_link(MODEL_LINK_OFFLINE, 4, MODEL_VIA_LOCAL);
     drain();
+    assert(lv_subject_get_int(model_link_via) == MODEL_VIA_LOCAL);
     entity_t *e = model_find("light.storage_spot");
     model_toggle(e);
     assert(ha_calls == 1 && lv_subject_get_int(e->on) == 0 && lv_subject_get_int(e->note) == MODEL_NOTE_OFFLINE);
@@ -719,7 +728,8 @@ static void log_command(const char *cmd, const char *v, const char *res) {
 }
 
 int main(void) {
-    static const char *const secrets[] = { "ha.token", "ha.token+", "wifi.pass", "hatch.token", "hatch.token+" };
+    static const char *const secrets[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token",
+                                           "hatch.token+" };
     for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
         log_command(secrets[i], "s3cr3t", "ok");
         assert(strstr(logged, secrets[i]) && !strstr(logged, "s3cr3t"));
@@ -962,8 +972,8 @@ class HomeBuildRules(unittest.TestCase):
 
 class TokenStaysOutOfLogs(unittest.TestCase):
     """Home Assistant's token never reaches the log: muse_ble.c leaves a
-    secret command's value out of its log line, and src/ha.c logs what it
-    sends but not the auth message."""
+    secret command's value out of its log line (ha.remote's URL too), and
+    src/ha.c logs what it sends but not the auth message."""
 
     def test_command_log_leaves_the_token_out(self):
         ble = (MUSE / "muse_ble.c").read_text()

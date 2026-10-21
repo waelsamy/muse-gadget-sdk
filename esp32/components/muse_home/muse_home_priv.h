@@ -29,8 +29,9 @@ void muse_home_store_init(void);
 
 /* ---- Home Assistant's hand-off to the store (from the HA task) ---- */
 
-/* The link's state (model_link_t) and its count, applied by the next drain. */
-void muse_home_store_link(int link, int count);
+/* The link's state (model_link_t), its count and its endpoint (model_via_t),
+ * applied by the next drain. */
+void muse_home_store_link(int link, int count, int via);
 /* A new catalogue, in order with the states around it: the store frees it
  * (cfg.free: heap_caps_free) once applied. Waits for room in the queue. */
 void muse_home_store_catalog(ha_catalog_t *cat);

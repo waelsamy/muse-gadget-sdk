@@ -80,7 +80,7 @@ static bool s_demo;                   /* the demo house: requests are taken at o
 static muse_home_src_t s_src = MUSE_HOME_SRC_UI;   /* of the request model_request() passes on */
 static struct {
     bool dirty;
-    int link, count;
+    int link, count, via;
 } s_link;
 static struct {
     bool dirty;
@@ -471,11 +471,12 @@ static void drain(lv_timer_t *t)
     char room_id[MUSE_HOME_ID_MAX];
     portENTER_CRITICAL(&s_lock);
     bool link = s_link.dirty, room = s_room.dirty;
-    int link_state = s_link.link, link_count = s_link.count;
+    int link_state = s_link.link, link_count = s_link.count, link_via = s_link.via;
     memcpy(room_id, s_room.id, sizeof(room_id));
     s_link.dirty = s_room.dirty = false;
     portEXIT_CRITICAL(&s_lock);
     if (link) {
+        model_set_link_via((model_via_t)link_via);   /* first: the Settings row reads it when the link changes */
         model_set_link((model_link_t)link_state, link_count);
     }
     if (room) {
@@ -506,11 +507,12 @@ static void drain(lv_timer_t *t)
 
 /* ---- Home Assistant's hand-off ---- */
 
-void muse_home_store_link(int link, int count)
+void muse_home_store_link(int link, int count, int via)
 {
     portENTER_CRITICAL(&s_lock);
     s_link.link = link;
     s_link.count = count;
+    s_link.via = via;
     s_link.dirty = true;
     portEXIT_CRITICAL(&s_lock);
 }
