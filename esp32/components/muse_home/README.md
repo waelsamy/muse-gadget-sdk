@@ -363,11 +363,14 @@ confirmation path, not just a new command.
 
 The pages and their Home Assistant connection have run on one 86 panel,
 against a real Home Assistant with 15 areas and 93 entities. Each check
-says which build it ran on: a commit of this branch, or of its first
-version, 2c31e07 and 8fa4278, from before the branch and the board branch
-under it were rebased onto a newer upstream (those two commits are b6d2514
-and 2778314 here). "Debug" means `CONFIG_MUSE_HOME_HA_DEBUG` was on, for
-the test commands.
+says which build it ran on: a commit of this branch from before the board
+branch's Bluetooth change (708cfb3, 279eab2) went under it, or of the
+branch's first version, 2c31e07 and 8fa4278, from before both branches
+were rebased onto a newer upstream. Here, with that change under them,
+those commits are 2c31e07 b1cde4c, 8fa4278 524ad62, 3d63886 d0635cf,
+09141ef dcccdaa, d0d7172 fd5f22b, 84c7d23 dc38b4f, 5382a9e 8a702fb,
+d5073a0 2a283ef and 7260fb6 5577ada. "Debug" means
+`CONFIG_MUSE_HOME_HA_DEBUG` was on, for the test commands.
 
 - Start-up (2c31e07, debug, 2026-10-20): `auth ok` 8 s after boot, then the
   sync (`online: 93 entities`) and the panel's room, Reception, with its 14
@@ -424,6 +427,16 @@ the test commands.
   reached the panel within 0.75 s. `>ha.remote URL` (a space, not '=') was
   logged as `cmd ha.remote -> error: unknown ha command`, saved nothing, and
   `>ha.connect` was back online via the LAN 3.9 s later.
+- The assistant, the clock and the setup log (7260fb6, 2026-10-22): after a
+  voice turn started from the serial console's talk key, the voice sheet
+  was up over the Home page with the orb and its title, Assistant (the
+  name it shows between turns); then the sheet went and the orb was back in
+  the Home header. The header's clock showed the local time. SNTP's first
+  sync came 1.5-2.0 s after the station had an address, and the panel's
+  time was within 0.19 s of the Mac's. Setup lines holding dummy secrets
+  kept them out of the log, and a light made the round trip through Home
+  Assistant. The free internal RAM's floor was 105-108 KiB, against
+  113-115 KiB on 84c7d23, from before the orb and the voice sheet.
 
 Not verified yet:
 
@@ -444,14 +457,17 @@ Not verified yet:
   switch, and a Home Assistant restart or a Wi-Fi loss while on the cloud.
   Host tests cover the logic against fakes (`tests/test_muse_home.py`).
 - An NTP server from DHCP (this network's offers none, so the panel used
-  `pool.ntp.org`), a software restart keeping the time, and the time in the
-  Home header itself (read through `>status` only).
-- The assistant on the home pages: the orb's hold to talk, the voice sheet,
-  and the orb's frame times and memory on the P4 have run only in the
-  simulators and host tests.
-- Anything after 84c7d23: the setup commands' allowlisted log (5382a9e), the
-  clock's second server, first step and named server (d5073a0), and since
-  then the serial console's lines ending at a CR, the log's redaction
+  `pool.ntp.org`) and a software restart keeping the time.
+- The assistant on the home pages beyond what 7260fb6 showed: holding the
+  orb by touch to talk, a barge-in, and sending the sheet away (a tap
+  outside it or a drag down) have run only in the simulators and host
+  tests, and so have the orb's frame times on the P4.
+- Of the changes between 84c7d23 and 7260fb6, besides what that run shows:
+  the clock's second server, first step and named server (d5073a0), the
+  serial console's lines ending at a CR, the log's redaction
   (`muse_home_redact.c`), `ha.url`'s refusals and the clock's one name at a
-  time have run only in host tests; the orb's barge-in only in the
-  simulators.
+  time have run only in host tests. After 7260fb6, the setup values' own
+  forms (a VM's id, an area id, a URL without `user:password@`, nothing
+  like a secret), a mistyped line shown by its namespace, and STATUS
+  notified only to a subscribed phone on a paired link have run only in
+  host tests too.
