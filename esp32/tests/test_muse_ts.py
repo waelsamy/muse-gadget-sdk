@@ -326,11 +326,18 @@ class RouteGuard(unittest.TestCase):
     def setUpClass(cls):
         cc = compiler()
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.binary = Path(cls.tmp.name) / "muse_ts_lwip_harness"
+        tmp = Path(cls.tmp.name)
+        cls.binary = tmp / "muse_ts_lwip_harness"
+        # wg_init_interface()'s numbering of its netif, from the vendored source, for case 7.
+        init = function_body((ML / "src" / "ml_wg_mgr.c").read_text(), "static esp_err_t wg_init_interface(microlink_t *ml) {")
+        numbering = re.search(r"\n(    netif->num = 0;\n    for \(struct netif \*n = netif_list; n != NULL;\) \{\n.*?\n    \}\n)",
+                              init, re.S)
+        assert numbering, "wg_init_interface() doesn't number its netif"
+        (tmp / "wg_number.h").write_text(f"static void wg_number(struct netif *netif)\n{{\n{numbering.group(1)}}}\n")
         subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         '-DESP_IDF_LWIP_HOOK_FILENAME="muse_ts_lwip_hooks.h"',
                         "-DLWIP_HOOK_IP4_ROUTE_SRC=ip4_route_src_hook",   # as lwipopts.h sets it
-                        f"-I{HERE / 'muse_ts_fakes'}", f"-I{TS / 'lwip'}", str(HERE / "muse_ts_lwip_harness.c"),
+                        f"-I{HERE / 'muse_ts_fakes'}", f"-I{TS / 'lwip'}", f"-I{tmp}", str(HERE / "muse_ts_lwip_harness.c"),
                         str(TS / "lwip" / "muse_ts_lwip_hooks.c"), "-o", str(cls.binary)],
                        check=True, capture_output=True)
 
@@ -362,6 +369,9 @@ class RouteGuard(unittest.TestCase):
 
     def test_without_a_session_that_can_run_the_tailnet_is_routed_normally(self):
         self.run_case(6)
+
+    def test_microlinks_netif_has_a_number_of_its_own_so_a_bound_socket_never_finds_another(self):
+        self.run_case(7)
 
 
 # Home Assistant's port (components/muse_home/port/ha_port.c) in the Tailscale build, with src/ha.c, in the
@@ -1473,6 +1483,11 @@ class VendoredMicroLink(unittest.TestCase):
         self.assertEqual(len(re.findall(r"wireguardif_update_endpoint\(", wg_mgr)), 3)
         self.assertEqual(len(re.findall(r"ml_lwip_lock\(\);   /\* Muse: the peer is lwIP's too \*/\s*"
                                         r"wireguardif_update_endpoint\(", wg_mgr)), 3)
+        # Its netif gets a number of its own under the core lock, before it goes into lwIP's list (RouteGuard runs it).
+        init = function_body(wg_mgr, "static esp_err_t wg_init_interface(microlink_t *ml) {")
+        self.assertLess(init.index("bool _l = ml_lwip_lock();"), init.index("netif->num = 0;"))
+        self.assertLess(init.index("netif->num = 0;"), init.index("netif_list = netif;"))
+        self.assertLess(init.index("netif_list = netif;"), init.rindex("ml_lwip_unlock(_l);"))
         vpn_ip = function_body(wg_mgr, "static void wg_update_vpn_ip(microlink_t *ml) {")
         self.assertLess(vpn_ip.index("ml_lwip_lock();"), vpn_ip.index("IP4_ADDR(&netif->ip_addr.u_addr.ip4"))
         derp_cb = function_body(wg_mgr, "static err_t wg_derp_output_cb(")

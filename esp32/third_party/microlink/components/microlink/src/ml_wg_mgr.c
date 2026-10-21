@@ -282,6 +282,19 @@ static esp_err_t wg_init_interface(microlink_t *ml) {
      * callback uses raw udp_sendto (not BSD sendto) to avoid deadlock. */
     netif->input = tcpip_input;
 
+    /* Muse: a number no other netif has, as netif_add() gives one. SO_BINDTODEVICE keeps a netif's index (its
+     * number + 1), and number 0 made this one's index lwIP's loopback's too: once this netif was gone, a socket
+     * still bound to it went out by the loopback. */
+    netif->num = 0;
+    for (struct netif *n = netif_list; n != NULL;) {
+        if (n->num == netif->num) {
+            netif->num++;
+            n = netif_list;
+        } else {
+            n = n->next;
+        }
+    }
+
     /* Add to lwIP netif list (bypass netif_add which wants init callback) */
     netif->next = netif_list;
     netif_list = netif;

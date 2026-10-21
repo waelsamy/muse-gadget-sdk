@@ -385,12 +385,15 @@ does) are its own.
   its number, which `esp_websocket_client`'s `if_name`, version 1.2.3, and
   esp-tls's, through `esp_transport_tcp_set_interface_name()`, give to
   `SO_BINDTODEVICE`), so their packets take no other route whatever lwIP's
-  routing says; the transport opens or probes the tailnet only while that
-  netif exists (`not connecting to the tailnet: its tunnel is down`). When
-  the tunnel goes down, the connection there is aborted with an RST rather
-  than closed (`muse_ts_abort()`, from the transport's close: lwIP would go
-  on retransmitting what wasn't acknowledged, the token included), and so is
-  a tailnet probe in flight. lwIP aborting the tunnel's connections when its
+  routing says: a socket keeps the netif's index, its number plus one, and
+  MicroLink gives its netif a number no other has (a Muse change: it kept 0,
+  the loopback's, so a socket bound to a tunnel that had gone went out by
+  the loopback); once it's gone the index finds nothing. The transport opens
+  or probes the tailnet only while that netif exists (`not connecting to the
+  tailnet: its tunnel is down`). When the tunnel goes down, the connection
+  there is aborted with an RST rather than closed (`muse_ts_abort()`, from
+  the transport's close: lwIP would go on retransmitting what wasn't
+  acknowledged, the token included), and so is a tailnet probe in flight. lwIP aborting the tunnel's connections when its
   netif goes, and the route guard, stay as the last lines.
 - **The address stays private.** Nothing logs or shows it: `ts.ha` is
   logged and kept in the BLE status by its name alone, whatever follows it,

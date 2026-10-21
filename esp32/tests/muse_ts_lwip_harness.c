@@ -28,6 +28,7 @@
 
 #include "lwip/priv/tcp_priv.h"
 #include "lwip_default_hooks.h"   /* and through it muse_ts_lwip_hooks.h, as in lwIP's ip4.c */
+#include "wg_number.h"            /* wg_number(): ml_wg_mgr.c's numbering of its netif, as test_muse_ts.py takes it out */
 
 #define CHECK(cond)                                                                 \
     do {                                                                            \
@@ -296,6 +297,54 @@ static void disarmed(void)
     CHECK(LWIP_HOOK_IP4_CANFORWARD(NULL, 0x64656667u) == 0);
 }
 
+/* lwIP's netif_get_by_index(): what a socket bound with SO_BINDTODEVICE sends through, by the index it kept. */
+static struct netif *by_index(unsigned idx)
+{
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if (idx == (unsigned)n->num + 1) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
+/* 7: MicroLink numbers its netif as netif_add() would (ml_wg_mgr.c), so the index a bound socket keeps is the
+ * tunnel's alone: with lwIP's loopback at 0 it never takes 0, and once the tunnel is gone the index finds nothing,
+ * never the loopback, as upstream's number 0 did. */
+static void numbered_like_netif_add(void)
+{
+    static struct netif lo;
+    char name[6];
+    netifs(0xC0A80114u, 0xFFFFFF00u, false, 0, 0);
+    lo = (struct netif){ .ip_addr = addr(0x7F000001u), .netmask = addr(0xFF000000u), .output = sent, .mtu = 16384,
+                         .flags = UP_LINK, .name = { 'l', 'o' }, .num = 0 };
+    wifi.num = 2;
+    tn.num = 3;
+    tn.next = &lo;   /* lwIP adds the loopback first, and netif_add() puts each new netif in front */
+    wg = (struct netif){ .ip_addr = addr(0x64400102u), .netmask = addr(0xFFC00000u), .output = sent, .mtu = 1420,
+                         .flags = UP_LINK, .name = { 'w', 'g' } };
+    wg_number(&wg);
+    CHECK(wg.num == 1);   /* the lowest free */
+    wg.next = netif_list;
+    netif_list = &wg;   /* spliced in front, as wg_init_interface() does */
+    CHECK(muse_ts_lwip_tunnel_name(name, sizeof(name)) && !strcmp(name, "wg1"));
+    unsigned bound = (unsigned)wg.num + 1;
+    CHECK(by_index(bound) == &wg && by_index(1) == &lo);
+    netif_list = wg.next;   /* netif_remove() */
+    CHECK(by_index(bound) == NULL);
+    wifi.num = 1;           /* 0 to 2 taken, in no order: 3 */
+    tn.num = 2;
+    wg_number(&wg);
+    CHECK(wg.num == 3);
+    wg.num = 0;             /* upstream's: the loopback's index, once the tunnel is gone */
+    wg.next = netif_list;
+    netif_list = &wg;
+    CHECK(by_index(1) == &wg);
+    netif_list = wg.next;
+    CHECK(by_index(1) == &lo);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -309,6 +358,7 @@ int main(int argc, char **argv)
     case 4: tunnel_name(); break;
     case 5: abort_connections(); break;
     case 6: disarmed(); break;
+    case 7: numbered_like_netif_add(); break;
     default: return 2;
     }
     return 0;
