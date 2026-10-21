@@ -1210,6 +1210,45 @@ static const char *request(char *v)
 }
 #endif
 
+/* ha.url past its scheme, which the caller has checked: a host (a name, an IPv4 address, or an IPv6 one in brackets),
+ * maybe a port and a path, and nothing else: no user:password@, query or fragment, and nothing like a secret
+ * (muse_home_looks_secret()). */
+static bool plain_url(const char *url)
+{
+    static const char path_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/%";
+    const char *host = strstr(url, "://") + 3;
+    const char *path = host + strcspn(host, "/");
+    const char *port;
+    if (*host == '[') {
+        const char *close = memchr(host, ']', (size_t)(path - host));
+        if (!close || !memchr(host, ':', (size_t)(close - host)) ||
+            !muse_home_host_ok(host + 1, (size_t)(close - host - 1))) {
+            return false;
+        }
+        port = close + 1;
+        if (port < path && *port != ':') {
+            return false;
+        }
+    } else {
+        port = memchr(host, ':', (size_t)(path - host));
+        port = port ? port : path;
+        if (!muse_home_host_ok(host, (size_t)(port - host))) {
+            return false;
+        }
+    }
+    if (port < path) {
+        size_t digits = (size_t)(path - port - 1);
+        long n = strtol(port + 1, NULL, 10);
+        if (!digits || digits > 5 || strspn(port + 1, "0123456789") < digits || n < 1 || n > 65535) {
+            return false;
+        }
+    }
+    return strspn(path, path_chars) == strlen(path) && !muse_home_looks_secret(url);
+}
+
+/* Home Assistant's area ids: slugify()'s small letters, digits and '_' (an area of old has 32 hex digits). */
+#define AREA_ID_CHARS "abcdefghijklmnopqrstuvwxyz0123456789_"
+
 bool muse_home_command(const char *cmd, const char *value, char *res, size_t len)
 {
     if (strncmp(cmd, "ha.", 3) != 0) {
@@ -1228,6 +1267,8 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
             out = "error: not an http(s) or ws(s) URL";
         } else if (cloud_host(v)) {
             out = "error: Home Assistant Cloud: use ha.remote";
+        } else if (*v && !plain_url(v)) {
+            out = "error: not an http(s) or ws(s) URL";
         } else if (save_str("ha_url", v) != ESP_OK) {
             out = "error: not saved";
         } else {
@@ -1258,10 +1299,10 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
     } else if (!strcmp(c, "room")) {
         if (strlen(v) >= HA_ID_MAX) {
             out = "error: too long";
-        } else if (strchr(v, '=')) {
-            out = "error: not a room";   /* a second command on the line, say: never kept for the status to show */
+        } else if (strspn(v, AREA_ID_CHARS) < strlen(v)) {
+            out = "error: not an area id";   /* never kept for the status to show */
         } else {
-            muse_home_store_room(v);   /* resolved to an area id on the LVGL task, then saved */
+            muse_home_store_room(v);   /* the room's area on the LVGL task, then saved */
         }
     } else if (!strcmp(c, "remote")) {   /* Home Assistant Cloud: TLS only, like ha.c; "" clears it */
         char ws[URL_MAX + 32];

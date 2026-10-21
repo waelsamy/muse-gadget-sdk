@@ -264,7 +264,10 @@ esp_err_t muse_home_add_listener(muse_home_listener_t fn, void *arg);
  * "ha.req", "ha.test" and "ha.drop" (HA_SPEC 9.2), from the serial console or
  * the BLE CMD characteristic: false when `cmd` doesn't start with "ha.", and
  * "error: unknown ha command" for any other name that does. `res` gets "ok"
- * or "error: ...". Neither the token nor the remote URL is echoed or logged.
+ * or "error: ...". "ha.url" takes an http(s) or ws(s) URL without
+ * user:password@, query, fragment or anything muse_home_looks_secret() flags,
+ * "ha.room" an area id. Neither the token nor the remote URL is echoed or
+ * logged.
  */
 bool muse_home_command(const char *cmd, const char *value, char *res, size_t len);
 /* full: {"state":"online","version":...,"areas":15,"entities":93,

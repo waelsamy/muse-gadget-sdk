@@ -359,16 +359,24 @@ takes `status` or `sdk_token=`), goes through `run_command()` in
 `components/muse/muse_ble.c`. That logs a value only for the commands in its
 `VALUE_LOGGED` list (`ha.url` and `ha.room`, never `ha.token` or
 `ha.remote`), once the command has taken it, only if it holds no `=` or
-command name (a second command on the line), and through
-`muse_home_redact()` in `components/muse_home`: no URL's `user:password@`,
-any tailnet address as `100.x.y.z`, and Tailscale's IPv6 range, `*.ts.net`
-and `*.nabu.casa` hosts masked. Any other line, secret, misspelled or
-unknown, is logged by a name that looks like a command (a namespace and the
-lowercase letters after it), or `?`; the STATUS result holds only that name
-and the result, and every line is wiped. A serial line ends at a CR or an
-LF, so a terminal that sends CR alone never joins two. A new setup command's name goes in `COMMANDS` (or
-`NAMES`), and in `VALUE_LOGGED` only if its value is never a secret:
-`tests/test_muse_home.py` checks both against the dispatchers. Docs and
+command name (a second command on the line) and nothing
+`muse_home_looks_secret()` flags (`mgst_`, `tskey-`, a long base64url
+run), and through `muse_home_redact()` in `components/muse_home`: any
+tailnet address as `100.x.y.z`, and Tailscale's IPv6 range, `*.ts.net` and
+`*.nabu.casa` hosts masked. Each of those commands takes only values of its
+own form and refuses the rest: `hatch.host` a host name or address,
+`hatch.vm` a VM's id (a UUID), `ha.url` an http(s) or ws(s) URL without
+`user:password@`, query or fragment, `ha.room` an area id; `hatch.host` and
+`ha.url` refuse anything like a secret too, so a token pasted into the
+phone page's VM ID or Server field is never kept for STATUS to show.
+Any other line, secret, misspelled, unknown or refused, is logged by a name
+that looks like a command (a namespace and the lowercase letters after it),
+or `?`; the STATUS result holds only that name and the result, and every
+line is wiped. A serial line ends at a CR or an LF, so a terminal that
+sends CR alone never joins two. A new setup command's name goes in
+`COMMANDS` (or `NAMES`), and in `VALUE_LOGGED` only if its value is never a
+secret and the command checks its form: `tests/test_muse_home.py` checks
+the lists against the dispatchers. Docs and
 tests use placeholders: `https://example.ui.nabu.casa`, and for tailnet
 addresses `100.64.0.0/10`, `100.64.0.1`, `100.64.1.2`, `100.101.102.103` or
 `100.x.y.z`. `tests/test_muse_home.py` fails on any other Home Assistant

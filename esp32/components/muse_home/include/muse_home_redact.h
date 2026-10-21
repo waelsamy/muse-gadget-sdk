@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +37,27 @@ extern "C" {
  * commands' log (muse_ble.c) and the console's @ha line use it.
  */
 void muse_home_redact(char *text, bool url);
+
+/*
+ * Whether a setup command's value looks like a credential: an SDK token's
+ * "mgst_" or a Tailscale key's "tskey-" anywhere in it, in any case, or a run
+ * no name or id makes: 40 base64url characters (letters, digits, '-' and
+ * '_') in a row, or 20 letters and digits in a row with capitals, small
+ * letters and digits among them. A UUID, Home Assistant's area ids and
+ * hyphenated names ("Network-name-that-is-32-bytes-ok") are none of these.
+ * The setup commands refuse such a value where one is never right
+ * (hatch.host, ha.url) and never log it (muse_ble.c).
+ */
+bool muse_home_looks_secret(const char *text);
+
+/*
+ * Whether host[0, n) is a host name, dot-separated labels of up to 63
+ * letters, digits and '-', none starting or ending with '-', maybe with a
+ * trailing dot (an IPv4 address is one), or, holding a ':', an IPv6 address
+ * (hex digits, ':' and '.', two ':' at least): hatch.host's value, and
+ * ha.url's host (an IPv6 one in its brackets).
+ */
+bool muse_home_host_ok(const char *host, size_t n);
 
 #ifdef __cplusplus
 }

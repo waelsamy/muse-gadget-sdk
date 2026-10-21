@@ -1068,6 +1068,7 @@ static int nvs_slot(const char *key, bool make) {
 }
 static void nvs_put(const char *key, const char *value) { strcpy(nvs[nvs_slot(key, true)].value, value); }
 static const char *nvs_value(const char *key) { int i = nvs_slot(key, false); return i < 0 ? NULL : nvs[i].value; }
+const char *nvs_peek(const char *key) { return nvs_value(key); }
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
     (void)mode;
     assert(!strcmp(ns, "muse_home"));
@@ -1193,7 +1194,8 @@ void muse_home_store_link(int link, int count, int via) { (void)count; store_lin
 void muse_home_store_catalog(ha_catalog_t *cat) { free(cat); }
 bool muse_home_store_state(const ha_state_t *st, TickType_t wait) { (void)st; (void)wait; return true; }
 void muse_home_store_result(uint32_t tag, bool ok) { (void)tag; (void)ok; }
-void muse_home_store_room(const char *id_or_name) { (void)id_or_name; }
+char store_room[64] = "-";   /* what ha.room handed over last */
+void muse_home_store_room(const char *id_or_name) { snprintf(store_room, sizeof(store_room), "%s", id_or_name); }
 int muse_home_store_room_cards(void) { return cards; }
 esp_err_t muse_home_add_backend(const char *prefix, muse_home_backend_t fn) { (void)prefix; (void)fn; return ESP_OK; }
 
@@ -1551,7 +1553,8 @@ static void each_probe_answers_for_itself(void) {
 static void local_url_command(void) {
     static const char *const refused[] = {
         "192.0.2.10:8123", "DUMMYwifiPW99", "u:Passw0rd@192.0.2.10:8123", "ftp://192.0.2.10", "http://", "wss://",
-        "HTTP://192.0.2.10:8123",
+        "HTTP://192.0.2.10:8123", "http://u:Passw0rd@192.0.2.10:8123", "http://192.0.2.10:8123/?token=x",
+        "http://192.0.2.10:8123/mgst_DUMMYSECRET0123456789", "http://192.0.2.10:99999", "http://192.0.2.10:8123 x",
     };
     for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         assert(!strcmp(command("ha.url", refused[i]), "error: not an http(s) or ws(s) URL"));
@@ -1762,6 +1765,11 @@ static void fake_free(void *p);
 #define TOKEN "fake-token-0123"                 /* HA_PORT_FAKES' fake_log counts the lines holding it */
 #define REMOTE "https://example.ui.nabu.casa"   /* or this host */
 #define SDK "mgst_DUMMYSECRET0123456789"
+#define SDK48 "mgst_DUMMYdummyDUMMYdummy0123456789-_DUMMYdummy0"   /* an SDK token's length */
+#define TSKEY "tskey-auth-kDUMMY1CNTRL-DUMMYdummy0123456789DUMMY"
+#define HA_JWT "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJEVU1NWSJ9.DUMMYsignatureDUMMYsignature012345678"
+#define BARE "DUMMYa1b2C3d4E5f6G7h8I9j0"                  /* a token with no prefix: 25, capitals, small, digits */
+#define HEX40 "0123456789abcdef0123456789abcdef01234567"
 #define PASS "Sunset2024!beach"
 #define UNKNOWN "error: unknown command or bad value"
 #define UNKNOWN_HA "error: unknown ha command"
@@ -1770,6 +1778,8 @@ static void fake_free(void *p);
 extern char logs[];
 extern size_t logs_len;
 extern int leaks;
+extern char store_room[];
+const char *nvs_peek(const char *key);
 
 static void *alloc_at;
 static size_t alloc_len;
@@ -1796,6 +1806,7 @@ static void fake_free(void *p) {
 
 /* ---- what the dispatchers never touch ---- */
 static char ssid_set[MUSE_SSID_MAX + 1] = "-", forgot[MUSE_SSID_MAX + 1], host_set[MUSE_HOST_MAX + 1];
+static char vm_set[MUSE_VM_MAX + 1];
 static int volume_set = -1;
 void muse_settings_set_wifi_on(bool on) { (void)on; }
 void muse_settings_set_wifi(const char *ssid, const char *pass) {
@@ -1804,7 +1815,7 @@ void muse_settings_set_wifi(const char *ssid, const char *pass) {
 }
 void muse_wifi_forget(const char *ssid) { snprintf(forgot, sizeof(forgot), "%s", ssid); }
 void muse_settings_set_hatch_host(const char *host) { snprintf(host_set, sizeof(host_set), "%s", host); }
-void muse_settings_set_hatch_vm(const char *vm) { (void)vm; }
+void muse_settings_set_hatch_vm(const char *vm) { snprintf(vm_set, sizeof(vm_set), "%s", vm); }
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
 void muse_hatch_test(void) {}
 void muse_voice_request_loopback(void) {}
@@ -1818,7 +1829,7 @@ void muse_wifi_status(muse_wifi_status_t *out) { memset(out, 0, sizeof(*out)); }
 void muse_hatch_status(muse_hatch_status_t *out) { memset(out, 0, sizeof(*out)); }
 muse_power_t muse_state_power(void) { return (muse_power_t){ .battery_pct = -1 }; }
 void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { snprintf(out, MUSE_HOST_MAX + 1, "%s", host_set); }
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { snprintf(out, MUSE_VM_MAX + 1, "%s", vm_set); }
 bool muse_settings_wifi_on(void) { return true; }
 size_t muse_settings_hatch_token_len(void) { return 0; }
 const char *muse_hatch_state_name(muse_hatch_state_t state) { (void)state; return "not_set"; }
@@ -1882,7 +1893,7 @@ int ble_gatts_notify_custom(uint16_t conn_handle, uint16_t att_handle, struct os
 /* Any piece of a secret a line held. */
 static const char *const LEFT[] = {
     "fake-token", "token-0123", "example", "DUMMYSECRET", "Sunset", "beach", "abcd1234", "hunter2", "Passw0rd",
-    "DUMMYwifiPW", "pa/ss", "tskey",
+    "DUMMYwifiPW", "pa/ss", "tskey", "DUMMYdummy", "CNTRL", "eyJ", "a1b2C3", "89abcdef01", "DUMMYpass",
 };
 static void nothing_left(const char *what) {
     char status[512];
@@ -1938,7 +1949,8 @@ static void by_name(const char *text, const char *name) {
         "ok", "ok: ha.connect applies it", UNKNOWN, UNKNOWN_HA, "error: token too long", "error: URL too long",
         "error: not an https or wss URL", "error: not an http(s) or ws(s) URL", "error: not a POSIX TZ (e.g. <+04>-4)",
         "error: too long", "error: SSID too long", "error: host too long", "error: VM too long",
-        "error: Home Assistant Cloud: use ha.remote", "error: not a host name", "error: not a room",
+        "error: Home Assistant Cloud: use ha.remote", "error: not a host name", "error: not an area id",
+        "error: not a VM id",
     };
     const char *got = run(text);
     size_t n = strlen(name);
@@ -2047,8 +2059,9 @@ static void value_lines(void) {
     expect("wifi.forget=Home Net", "cmd wifi.forget=Home Net -> ok", "wifi.forget: ok");
     assert(!strcmp(forgot, "Home Net"));
     expect("wifi.forget", "cmd wifi.forget -> ok", "wifi.forget: ok");
-    expect("hatch.host=hatch.local:8000", "cmd hatch.host=hatch.local:8000 -> ok", "hatch.host: ok");
-    expect("hatch.vm=vm-1", "cmd hatch.vm=vm-1 -> ok", "hatch.vm: ok");
+    expect("hatch.host=hatch.local", "cmd hatch.host=hatch.local -> ok", "hatch.host: ok");
+    expect("hatch.vm=0F5A1C2E-3B4D-4E6F-8A9B-0C1D2E3F4A5B", "cmd hatch.vm=0F5A1C2E-3B4D-4E6F-8A9B-0C1D2E3F4A5B -> ok",
+           "hatch.vm: ok");
     expect("volume=40", "cmd volume=40 -> ok", "volume: ok");
     assert(volume_set == 40);
     expect("speaker=0", "cmd speaker=0 -> ok", "speaker: ok");
@@ -2089,10 +2102,12 @@ static void value_lines(void) {
            "hatch.host: error: not a host name");
     expect("hatch.host=hatch.local;" PASS, "cmd hatch.host -> error: not a host name",
            "hatch.host: error: not a host name");
-    expect("ha.room=reception ha.token=" TOKEN, "cmd ha.room -> error: not a room", "ha.room: error: not a room");
-    expect("ha.room=reception ha.token " TOKEN, "cmd ha.room -> ok", "ha.room: ok");
-    expect("ha.url=http://192.0.2.10:8123 ha.remote=" REMOTE, "cmd ha.url -> ok: ha.connect applies it",
-           "ha.url: ok: ha.connect applies it");
+    expect("ha.room=reception ha.token=" TOKEN, "cmd ha.room -> error: not an area id",
+           "ha.room: error: not an area id");
+    expect("ha.room=reception ha.token " TOKEN, "cmd ha.room -> error: not an area id",
+           "ha.room: error: not an area id");
+    expect("ha.url=http://192.0.2.10:8123 ha.remote=" REMOTE, "cmd ha.url -> error: not an http(s) or ws(s) URL",
+           "ha.url: error: not an http(s) or ws(s) URL");
     expect("wifi.forget=Home;ha.token+" TOKEN, "cmd wifi.forget -> ok", "wifi.forget: ok");
     /* Refused, so neither kept nor logged: more than the setting holds, or a URL ha.url doesn't take. */
     char longer[160], pending[sizeof(s_pending_ssid)];
@@ -2124,21 +2139,20 @@ static void value_lines(void) {
 
 /* In a logged value a URL's user:password@ goes, and a tailnet address (100.64.0.0/10) shows as 100.x.y.z. */
 static void redacted_values(void) {
-    expect("ha.url=http://user:Passw0rd@192.0.2.10:8123",
-           "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it", "ha.url: ok: ha.connect applies it");
     expect("ha.url=http://100.64.0.1:8123", "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
-    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x/100.101.102.103",
+    expect("ha.url=https://100.64.1.2:8123/x/100.101.102.103",
            "cmd ha.url=https://100.x.y.z:8123/x/100.x.y.z -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
-    expect("ha.url=https://u:Passw0rd@100.64.1.2:8123/x?y=100.101.102.103", "cmd ha.url -> ok: ha.connect applies it",
-           "ha.url: ok: ha.connect applies it");   /* an '=': taken, not logged */
     expect("hatch.host=100.101.102.103", "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
     assert(!strcmp(host_set, "100.101.102.103"));
     char line[96];
     for (int b = 64; b <= 127; b++) {   /* the range's every second octet, written only here */
-        snprintf(line, sizeof(line), "hatch.host=100.%d.%d.%d:8000", b, 255 - b, b - 64);
-        expect(line, "cmd hatch.host=100.x.y.z:8000 -> ok", "hatch.host: ok");
+        snprintf(line, sizeof(line), "hatch.host=100.%d.%d.%d", b, 255 - b, b - 64);
+        expect(line, "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
+        snprintf(line, sizeof(line), "ha.url=http://100.%d.%d.%d:8123", b, 255 - b, b - 64);
+        expect(line, "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
+               "ha.url: ok: ha.connect applies it");
     }
     static const char *const outside[] = { "100.63.255.255", "100.128.0.1", "192.0.2.10", "0.0.0.0" };
     char want[96];
@@ -2152,8 +2166,8 @@ static void redacted_values(void) {
         "100.64.1", "1681915905", "0x64.0x40.0.1", "100.0100.0.1", "0144.0100.0.1", "2100.65.0.1", "100.64.0.1000",
     };
     for (size_t i = 0; i < sizeof(numeric) / sizeof(numeric[0]); i++) {
-        snprintf(line, sizeof(line), "hatch.host=%s:8000", numeric[i]);
-        expect(line, "cmd hatch.host=x.x.x.x:8000 -> ok", "hatch.host: ok");
+        snprintf(line, sizeof(line), "hatch.host=%s", numeric[i]);
+        expect(line, "cmd hatch.host=x.x.x.x -> ok", "hatch.host: ok");
         snprintf(line, sizeof(line), "ha.url=http://%s:8123", numeric[i]);
         expect(line, "cmd ha.url=http://x.x.x.x:8123 -> ok: ha.connect applies it",
                "ha.url: ok: ha.connect applies it");
@@ -2165,18 +2179,133 @@ static void redacted_values(void) {
     expect("ha.url=http://[fd7a:115c:a1e0:beef:cafe::1]:8123", "cmd ha.url=http://[fd7a:115c:a1e0:x]:8123 -> ok: "
            "ha.connect applies it", "ha.url: ok: ha.connect applies it");
     expect("hatch.host=FD7A:115C:A1E0::beef", "cmd hatch.host=FD7A:115C:A1E0:x -> ok", "hatch.host: ok");
-    expect("hatch.host=panel.tailnet-abc.ts.net:8000", "cmd hatch.host=x.ts.net:8000 -> ok", "hatch.host: ok");
+    expect("hatch.host=panel.tailnet-abc.ts.net", "cmd hatch.host=x.ts.net -> ok", "hatch.host: ok");
     expect("ha.url=https://panel.tailnet-abc.TS.NET.:8123", "cmd ha.url=https://x.TS.NET.:8123 -> ok: ha.connect "
            "applies it", "ha.url: ok: ha.connect applies it");
     expect("wifi.ssid=example.ui.nabu.casa", "cmd wifi.ssid=x.nabu.casa -> ok", "wifi.ssid: ok");
-    expect("ha.room=a.b.ts.net", "cmd ha.room=x.ts.net -> ok", "ha.room: ok");
-    /* A URL's user:password@ up to its last '@', a '/' in it too; without a scheme only a user:password@. */
-    expect("ha.url=http://u:pa/ss@192.0.2.10:8123", "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect applies it",
-           "ha.url: ok: ha.connect applies it");
-    expect("ha.url=http://u:Pass@w0rd@192.0.2.10:8123", "cmd ha.url=http://192.0.2.10:8123 -> ok: ha.connect "
+    expect("wifi.ssid=a.b.ts.net", "cmd wifi.ssid=x.ts.net -> ok", "wifi.ssid: ok");
+}
+
+/* A line its command refuses: logged and kept by the name and the error alone, and no setting changed. */
+static void refused(const char *text, const char *name) {
+    char host[sizeof(host_set)], vm[sizeof(vm_set)], room[64], url[256];
+    snprintf(host, sizeof(host), "%s", host_set);
+    snprintf(vm, sizeof(vm), "%s", vm_set);
+    snprintf(room, sizeof(room), "%s", store_room);
+    snprintf(url, sizeof(url), "%s", nvs_peek("ha_url") ? nvs_peek("ha_url") : "(none)");
+    const char *got = run(text);
+    size_t n = strlen(name);
+    if (strncmp(got, "cmd ", 4) || strncmp(got + 4, name, n) || strncmp(got + 4 + n, " -> error: ", 11) ||
+        strncmp(s_last, name, n) || strncmp(s_last + n, ": error: ", 9) || strcmp(got + 4 + n + 4, s_last + n + 2)) {
+        printf("\"%s\": logged \"%s\" and kept \"%s\", not refused by %s\n", text, got, s_last, name);
+        abort();
+    }
+    assert(!strcmp(host, host_set) && !strcmp(vm, vm_set) && !strcmp(room, store_room));
+    assert(!strcmp(url, nvs_peek("ha_url") ? nvs_peek("ha_url") : "(none)"));
+}
+
+/* Each allowlisted command takes a value of its own form only: a secret pasted into hatch.host, hatch.vm (the phone
+ * page's VM ID field, above Device token), ha.room or ha.url, alone or in a URL or a host name, is refused and logged
+ * by the name; a value like a secret that a command does take (an SSID, a long area id) is taken but not logged. */
+static void value_forms(void) {
+    static const char *const secrets[] = { SDK, SDK48, TSKEY, HA_JWT, BARE };
+    static const char *const fields[] = { "hatch.host", "hatch.vm", "ha.room", "ha.url" };
+    static const char *const forms[] = { "%s", "x-%s", "%s.local", "http://%s", "http://%s.local:8123",
+                                         "http://192.0.2.10:8123/%s" };
+    char line[256], value[200];
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        for (size_t j = 0; j < sizeof(secrets) / sizeof(secrets[0]); j++) {
+            for (size_t k = 0; k < sizeof(forms) / sizeof(forms[0]); k++) {
+                snprintf(value, sizeof(value), forms[k], secrets[j]);
+                snprintf(line, sizeof(line), "%s=%s", fields[i], value);
+                refused(line, fields[i]);
+            }
+        }
+    }
+    /* hatch.host: a host name or an address, as Muse's TLS connection to port 443 takes it. */
+    expect("hatch.host=hatch.metaaivm.com", "cmd hatch.host=hatch.metaaivm.com -> ok", "hatch.host: ok");
+    expect("hatch.host=192.0.2.10", "cmd hatch.host=192.0.2.10 -> ok", "hatch.host: ok");
+    expect("hatch.host=fd00::10", "cmd hatch.host=fd00::10 -> ok", "hatch.host: ok");
+    expect("hatch.host=HATCH.LOCAL.", "cmd hatch.host=HATCH.LOCAL. -> ok", "hatch.host: ok");
+    assert(!strcmp(host_set, "HATCH.LOCAL."));
+    static const char *const not_hosts[] = {
+        "hatch.local:443", "https://hatch.local", "u:DUMMYpass@hatch.local", "hatch@home.local", "hatch_local",
+        "-hatch.local", "hatch-.local", "hatch..local", ".hatch.local", "hatch.local..", "hatch.local/x", "hatch local",
+        "[fd00::10]", "fd00:10", HEX40,
+    };
+    for (size_t i = 0; i < sizeof(not_hosts) / sizeof(not_hosts[0]); i++) {
+        snprintf(line, sizeof(line), "hatch.host=%s", not_hosts[i]);
+        refused(line, "hatch.host");
+    }
+    expect("hatch.host=", "cmd hatch.host= -> ok", "hatch.host: ok");   /* back to the default */
+    /* hatch.vm: a VM's id as fetch_vms names it, a UUID; empty for the default VM. */
+    expect("hatch.vm=4e024627-69ec-4c83-a7fa-9ff8b8d73c61", "cmd hatch.vm=4e024627-69ec-4c83-a7fa-9ff8b8d73c61 -> ok",
+           "hatch.vm: ok");
+    assert(!strcmp(vm_set, "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"));
+    static const char *const not_vms[] = {
+        "vm-1", "vm 1", "vm_1", HEX40, "4e02462769ec4c83a7fa9ff8b8d73c61", "4e024627-69ec-4c83-a7fa-9ff8b8d73c6",
+        "4e024627-69ec-4c83-a7fa-9ff8b8d73c612", "4e024627-69ec-4c83-a7fa-9ff8b8d73c6g",
+        "4e024627-69ec4-c83-a7fa-9ff8b8d73c61", "-4e024627-69ec-4c83-a7fa-9ff8b8d73c6", "4e024627-69ec-4c83-a7fa-",
+        "4e024627-69ec-4c83-a7fa-9ff8b8d73c61x", "4e024627-69ec-4c83-a7fa-9ff8b8d73c61-",
+    };
+    for (size_t i = 0; i < sizeof(not_vms) / sizeof(not_vms[0]); i++) {
+        snprintf(line, sizeof(line), "hatch.vm=%s", not_vms[i]);
+        refused(line, "hatch.vm");
+    }
+    expect("hatch.vm=", "cmd hatch.vm= -> ok", "hatch.vm: ok");
+    assert(!vm_set[0]);
+    /* ha.room: an area id, slugify()'s or an old area's 32 hex digits. */
+    expect("ha.room=living_room", "cmd ha.room=living_room -> ok", "ha.room: ok");
+    assert(!strcmp(store_room, "living_room"));
+    expect("ha.room=8d6ad6d5e4f84c0d9c7a5b0b6e4d3c2a", "cmd ha.room=8d6ad6d5e4f84c0d9c7a5b0b6e4d3c2a -> ok",
+           "ha.room: ok");
+    static const char *const not_rooms[] = { "Reception", "living room", "living-room", "a.b.ts.net", "room;x" };
+    for (size_t i = 0; i < sizeof(not_rooms) / sizeof(not_rooms[0]); i++) {
+        snprintf(line, sizeof(line), "ha.room=%s", not_rooms[i]);
+        refused(line, "ha.room");
+    }
+    expect("ha.room=guest_bedroom_with_an_ensuite_upstairs_2", "cmd ha.room -> ok", "ha.room: ok");
+    assert(!strcmp(store_room, "guest_bedroom_with_an_ensuite_upstairs_2"));
+    expect("ha.room=" HEX40, "cmd ha.room -> ok", "ha.room: ok");
+    /* ha.url: an http(s) or ws(s) URL, a host, a port and a path, without user:password@, query or fragment. */
+    expect("ha.url=http://homeassistant.local:8123", "cmd ha.url=http://homeassistant.local:8123 -> ok: ha.connect "
            "applies it", "ha.url: ok: ha.connect applies it");
-    expect("hatch.host=u:DUMMYpass@hatch.local", "cmd hatch.host=hatch.local -> ok", "hatch.host: ok");
-    expect("hatch.host=hatch@home.local", "cmd hatch.host=hatch@home.local -> ok", "hatch.host: ok");
+    expect("ha.url=https://ha.home.arpa/", "cmd ha.url=https://ha.home.arpa/ -> ok: ha.connect applies it",
+           "ha.url: ok: ha.connect applies it");
+    expect("ha.url=ws://[fd00::10]:8123/api/websocket", "cmd ha.url=ws://[fd00::10]:8123/api/websocket -> ok: "
+           "ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    static const char *const not_plain[] = {
+        "http://user:DUMMYpass1@192.0.2.10:8123", "http://u:pa/ss@192.0.2.10:8123",
+        "http://u:Pass@w0rd@192.0.2.10:8123",
+        "http://@192.0.2.10:8123", ("http://192.0.2.10:8123/?access_token=" HA_JWT), "http://192.0.2.10:8123/#x",
+        "http://192.0.2.10:8123?x", "http://192.0.2.10:0", "http://192.0.2.10:65536", "http://192.0.2.10:8123x",
+        "http://192.0.2.10:", "http://[192.0.2.10]:8123", "http://[fd00::10]x", "http://ha.local:8123/a b",
+        "http://-ha.local:8123", "http://ha..local:8123", "http://ha_local:8123", "http://ha.local:8123/x\"y",
+    };
+    for (size_t i = 0; i < sizeof(not_plain) / sizeof(not_plain[0]); i++) {
+        snprintf(line, sizeof(line), "ha.url=%s", not_plain[i]);
+        refused(line, "ha.url");
+    }
+    /* wifi.ssid takes any SSID, but one like a secret isn't logged. */
+    expect("wifi.ssid=" BARE, "cmd wifi.ssid -> ok", "wifi.ssid: ok");
+    expect("wifi.ssid=tskey-DUMMY", "cmd wifi.ssid -> ok", "wifi.ssid: ok");
+    /* What looks like a secret: the prefixes in any case, 40 base64url characters in a row, or 20 letters and digits
+     * mixing capitals, small letters and digits; not a UUID, an old area id, 39 in a row, 19 mixed or a hyphenated
+     * name. */
+    static const char *const secret_like[] = {
+        "x MGST_x", "Tskey-x", HEX40, "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d-", "x.aB3aB3aB3aB3aB3aB3aB.x",
+    };
+    static const char *const plain[] = {
+        "4e024627-69ec-4c83-a7fa-9ff8b8d73c61", "8d6ad6d5e4f84c0d9c7a5b0b6e4d3c2a", "living_room_upstairs_with_a_view",
+        "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d", "aB3aB3aB3aB3aB3aB3a", "aB3aB3aB3a-aB3aB3aB3a",
+        "Network-name-that-is-32-bytes-ok", "tskey", "mgst",
+    };
+    for (size_t i = 0; i < sizeof(secret_like) / sizeof(secret_like[0]); i++) {
+        assert(muse_home_looks_secret(secret_like[i]));
+    }
+    for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
+        assert(!muse_home_looks_secret(plain[i]));
+    }
 }
 
 /* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */
@@ -2289,6 +2418,7 @@ int main(int argc, char **argv) {
     case 4: redacted_values(); break;
     case 5: ble_writes(); break;
     case 6: serial_lines(); break;
+    case 7: value_forms(); break;
     default: return 2;
     }
     return 0;
@@ -3962,6 +4092,12 @@ class SetupCommandLog(unittest.TestCase):
 
     def test_a_ble_write_runs_as_one_line_and_its_buffer_is_wiped_whatever_happens(self):
         self.run_case(5)
+
+    def test_each_allowlisted_command_takes_its_own_form_and_never_logs_a_secret(self):
+        # hatch.host a host name or address, hatch.vm a VM's id, ha.room an area id, ha.url a URL without
+        # user:password@: an SDK token, a Tailscale key or a Home Assistant token pasted into one is refused and
+        # logged by the name alone.
+        self.run_case(7)
 
     def test_a_serial_line_ends_at_a_cr_or_an_lf_whatever_the_terminal_sends(self):
         # muse_input.c's read_line() as it is: a terminal whose Enter sends CR alone (screen, minicom, PuTTY) mustn't

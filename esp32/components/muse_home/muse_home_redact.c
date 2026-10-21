@@ -24,6 +24,10 @@
 #define TAILNET_MASK "100.x.y.z"
 #define TAILNET6 "fd7a:115c:a1e0:"
 #define NUMERIC_MASK "x.x.x.x"
+#define ALNUM "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+#define SECRET_RUN 40         /* base64url characters in a row: more than a UUID (36) or an area id of old (32) */
+#define SECRET_MIXED_RUN 20   /* letters and digits in a row, capitals, small letters and digits among them */
+#define LABEL_MAX 63
 
 /* text[at, at + n) becomes mask, which is no longer than n. */
 static void put(char *text, size_t at, size_t n, const char *mask)
@@ -158,4 +162,73 @@ void muse_home_redact(char *text, bool url)
     mask_tailnet6(text);
     mask_suffix(text, ".ts.net");
     mask_suffix(text, ".nabu.casa");
+}
+
+/* Whether a run of characters from set in text is at least min long and, with mixed, holds capitals, small letters
+ * and digits. */
+static bool long_run(const char *text, const char *set, size_t min, bool mixed)
+{
+    for (const char *s = text; *s; s++) {
+        size_t n = strspn(s, set);
+        bool upper = false, lower = false, digits = false;
+        for (size_t i = 0; i < n; i++) {
+            upper = upper || isupper((unsigned char)s[i]);
+            lower = lower || islower((unsigned char)s[i]);
+            digits = digits || digit(s[i]);
+        }
+        if (n >= min && (!mixed || (upper && lower && digits))) {
+            return true;
+        }
+        s += n;
+        if (!*s) {
+            break;
+        }
+    }
+    return false;
+}
+
+bool muse_home_looks_secret(const char *text)
+{
+    static const char *const prefixes[] = { "mgst_", "tskey-" };
+    for (const char *s = text; *s; s++) {
+        for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+            if (!strncasecmp(s, prefixes[i], strlen(prefixes[i]))) {
+                return true;
+            }
+        }
+    }
+    return long_run(text, ALNUM "-_", SECRET_RUN, false) || long_run(text, ALNUM, SECRET_MIXED_RUN, true);
+}
+
+bool muse_home_host_ok(const char *host, size_t n)
+{
+    if (memchr(host, ':', n)) {
+        size_t colons = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!isxdigit((unsigned char)host[i]) && host[i] != ':' && host[i] != '.') {
+                return false;
+            }
+            colons += host[i] == ':';
+        }
+        return colons >= 2;
+    }
+    if (n && host[n - 1] == '.') {
+        n--;
+    }
+    for (size_t i = 0;; i++) {
+        size_t k = 0;
+        while (i + k < n && (isalnum((unsigned char)host[i + k]) || host[i + k] == '-')) {
+            k++;
+        }
+        if (!k || k > LABEL_MAX || host[i] == '-' || host[i + k - 1] == '-') {
+            return false;
+        }
+        i += k;
+        if (i == n) {
+            return true;
+        }
+        if (host[i] != '.') {
+            return false;
+        }
+    }
 }

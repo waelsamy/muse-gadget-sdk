@@ -268,14 +268,18 @@ else the Kconfig seed):
 |---|---|---|
 | `ha_url` | `CONFIG_MUSE_HOME_HA_URL` | `>ha.url=http://192.168.1.10:8123` |
 | `ha_token` | `CONFIG_MUSE_HOME_HA_TOKEN` | `>ha.token=...`, `>ha.token+=...` (chunks, for BLE) |
-| `ha_room` | `CONFIG_MUSE_HOME_HA_ROOM` | `>ha.room=reception` (area id or name), or Settings > Room |
+| `ha_room` | `CONFIG_MUSE_HOME_HA_ROOM` | `>ha.room=reception` (an area id), or Settings > Room |
 | `ha_url_remote` | `CONFIG_MUSE_HOME_HA_URL_REMOTE` | `>ha.remote=https://<id>.ui.nabu.casa` (Home Assistant Cloud, below) |
 | `ha_cat` | | the catalogue cache: rooms and names show at boot, states "unknown" until the sync |
 
 The commands work over USB serial and the BLE CMD characteristic.
-`ha.url` takes only an `http://`, `https://`, `ws://` or `wss://` URL, and
-refuses a Home Assistant Cloud one (`error: Home Assistant Cloud: use
-ha.remote`). `>ha.connect` applies a new URL, token or remote URL,
+`ha.url` takes only an `http://`, `https://`, `ws://` or `wss://` URL with
+a host (an IPv6 one in brackets), maybe a port and a path: no
+`user:password@`, query or fragment, and nothing like a secret (an SDK
+token, a Tailscale key, a long token). It refuses a Home Assistant Cloud
+URL (`error: Home Assistant Cloud: use ha.remote`). `ha.room` takes an area
+id, as Home Assistant makes them: small letters, digits and `_`.
+`>ha.connect` applies a new URL, token or remote URL,
 `>ha.forget` erases the four settings, `>ha.status` prints `@ha {...}` with
 the URL redacted as the command log shows it (never the token or the remote
 URL). The token and the remote URL are never echoed or logged.

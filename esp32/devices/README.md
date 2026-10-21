@@ -639,7 +639,7 @@ The 4B port hasn't been tried on a 4B.
   once it's paired (`CONFIG_MUSE_HOME_BOOT_TO_HOME`); unpaired, it stays on
   the face, which shows the name to pick in the Muse app. The pages show
   your Home Assistant's rooms and entities once it's set up with the setup
-  commands `ha.url=http://HOST:8123`, `ha.token=TOKEN` and `ha.room=AREA`,
+  commands `ha.url=http://HOST:8123`, `ha.token=TOKEN` and `ha.room=AREA_ID`,
   then `ha.connect` (lines starting with `>` over USB serial, or the Muse
   app's command characteristic). They're kept in NVS, and the token is
   never echoed. Until then the Home page asks for it, or with
