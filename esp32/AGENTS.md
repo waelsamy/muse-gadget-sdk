@@ -335,8 +335,17 @@ else `~/muse-sdk/lvgl-sim-p4`; `--check` shows the diff only). Never edit
 end of both P4 overlays, which `simulator/lv_conf.h` mirrors
 (`tests/test_p4_panels.py` compares them); check the UI in `simulator/` with
 `--board p4-4b` and the `page=` scenario key. Its README covers the entity
-store, Home Assistant's settings and how a command from Muse would reach the
-store (not built yet).
+store, Home Assistant's settings, the assistant's orb and voice sheet, and how
+a command from Muse would reach the store (not built yet).
+
+The orb in the Home header and the voice sheet (`CONFIG_MUSE_HOME_ASSIST`) are
+the simulator's `assist.c` and `orb.c`. `components/muse` reaches them only
+through `muse_home_assist_*` in `include/muse_home.h`, fed each frame by
+`home_assist_feed()` in `muse_ui.c`; never include `assist.h`, `presence.h` or
+`orb.h` there. A hold on the orb goes through `muse_input_touch_talk()`, the
+face microphone's path. The orb is baked only at the sizes the pages show
+(`ORB_BAKE_MASK` in `components/muse_home/CMakeLists.txt`: 96 and 176 px), so
+a page that shows another size needs its bit there.
 
 Home Assistant's URL, token, room and Home Assistant Cloud seeds
 (`CONFIG_MUSE_HOME_HA_URL`, `_TOKEN`, `_ROOM` and `_URL_REMOTE`) go only in

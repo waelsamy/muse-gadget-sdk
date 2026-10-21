@@ -18,30 +18,29 @@ limitations under the License.
 
 The room panel's five pages (Home, Dimmer, Climate, Settings and the Effects
 lab) on the Waveshare P4 panels, on a screen of their own beside Muse's face,
-and the entity store behind them. `CONFIG_MUSE_HOME_PANEL` turns them on; it's
-on by default on both P4 panels, and the 86 panel starts on the Home page
-(`CONFIG_MUSE_HOME_BOOT_TO_HOME`) once it's paired: until then the face
-stays, with the name the Muse app pairs by.
+the assistant's orb and voice sheet on them, and the entity store behind them.
+`CONFIG_MUSE_HOME_PANEL` turns them on; it's on by default on both P4 panels,
+and the 86 panel starts on the Home page (`CONFIG_MUSE_HOME_BOOT_TO_HOME`)
+once it's paired: until then the face stays, with the name the Muse app pairs
+by.
 
 | Where | What |
 |---|---|
 | Face | swipe right: the Home page |
-| Home page | swipe right: back to the face |
+| Home page | swipe right: back to the face; hold the orb in the header: talk |
 | Last page | swipe left: back to the face |
-| Anywhere | a talk shows the face; once the turn is over and the screen has rested `CONFIG_MUSE_HOME_RETURN_S` seconds (8), the pages come back, if the face was opened from them or the panel starts on them |
+| A home page | a talk (from the orb, BOOT or the Muse app) raises the voice sheet over the page, which goes `CONFIG_MUSE_HOME_RETURN_S` seconds (8) after the turn (see The assistant) |
+| Face | a talk stays on the face; once the turn is over and the screen has rested `CONFIG_MUSE_HOME_RETURN_S` seconds, the pages come back, if the face was opened from them or the panel starts on them |
 
-On the 4B, BOOT talks from any page. The 86 panel's BOOT is inside the wall
-box, and its screen microphone is on the face only, so from the pages you
-swipe back to the face to talk. The assistant in the middle of the Home
-header doesn't start a talk: nothing on the panels connects its slot
-(`assist_set_talk_cb()` and `assist_set_active()` in `src/assist.h`).
+On the 4B, BOOT talks from any page too. The 86 panel's BOOT is inside the
+wall box: hold the orb on the Home page, or the microphone on the face.
 
 ## Layout
 
 | Path | What | Source |
 |---|---|---|
 | `src/` | the pages: theme, caches, navigation, springs, the entity model, the five screens, the room picker, the assistant's surfaces, Home Assistant's protocol (`ha.c`) | generated from the room panel's desktop simulator, lvgl-sim-p4, by `tools/muse/sync_home.sh` (below) |
-| `muse_home.c` | starts the pages and bakes them in chunks from an LVGL timer | here |
+| `muse_home.c` | starts the pages and bakes them in chunks from an LVGL timer; the assistant's calls (`muse_home_assist_*`) | here |
 | `muse_home_store.c` | the entity store (`include/muse_home.h`), the model's backend in place of the simulator's `fake_backend.c` | here |
 | `muse_home_clock.c` | the Home header's clock: SNTP, the time zone and `home.tz` (see The clock) | here |
 | `port/ha_port.c` | Home Assistant on the device: WebSocket transport and fail-back probe, the `muse_ha` task running `src/ha.c`, settings, catalogue cache, `ha.*` commands | here |
@@ -84,6 +83,49 @@ RPC too little on the 86 panel (free internal 6 KB instead of about 130 KB).
 The panels draw into two frame buffers in place (the adapter's
 `DOUBLE_DIRECT` mode, as the simulator was calibrated). The pages copy the
 screen for a slide only when one buffer holds all of it.
+
+## The assistant
+
+With `CONFIG_MUSE_HOME_ASSIST` (on by default) the assistant has two surfaces
+on the pages, both the simulator's (`src/assist.c` on `src/presence.h`, with
+the orb, `src/orb.c`). `muse_ui.c` drives them through `muse_home_assist_*` in
+`include/muse_home.h`, and never includes `assist.h` or `orb.h`.
+
+- **The orb** in the middle of the Home header (96 px). Holding it talks: it
+  calls `muse_input_touch_talk()`, as the face's microphone does, and a press
+  on it never swipes the page. It takes presses, and moves, only while the
+  pages are showing and Muse can take a turn (paired, with a microphone: when
+  the face shows its microphone); otherwise it stands still.
+- **The voice sheet**, a glass card that rises over the page shown when a
+  voice turn starts there, from the orb, BOOT or the Muse app, where the
+  panel used to switch to the face: the orb at 176 px, the mode as its title
+  (Listening, Thinking, Speaking, Something went wrong; between turns the
+  assistant's name, `CONFIG_MUSE_ASSISTANT_NAME`, "Assistant" by default) and
+  Muse's captions. While it's up, Muse pages its replies to fit it
+  (`muse_state_set_page()`) until the face reads the captions again; a line
+  that's still too wide wraps, and a turn's last words stay until the sheet
+  goes. A turn started on the face stays there, and the face's return to the
+  pages works as before.
+
+The sheet goes `CONFIG_MUSE_HOME_RETURN_S` seconds after the turn, or after an
+error has shown its caption (0: it stays); on a tap outside it or a drag down,
+after which it stays down until the turn is over; and at once when the screen
+sleeps, when the face takes the screen (an image from Muse, say), on a page
+change and in Muse's off mode. It sits on the pages' own overlay, under
+everything on `lv_layer_top()` (the pairing card, the sleep cover, the relays'
+restore banner). On `lv_layer_top()` itself LVGL would draw the page under it
+at every redraw: the simulator put the resting sheet at 8.3 ms a frame there,
+against 4.2 on the overlay (P4 estimates, while speaking).
+
+The orb's sprites are baked only at the two sizes the pages show
+(`ORB_BAKE_MASK` in `CMakeLists.txt`: 96 and 176 px), about 0.3 MB of PSRAM and
+0.15 s of the pages' bake by the simulator's estimate. Without
+`CONFIG_MUSE_HOME_ASSIST` the header shows the dot, standing still, and a talk
+shows the face, as before.
+
+Muse can't switch the house's devices by voice yet, so no chip on the sheet
+says what it changed (see The AI link). The sheet's font has no CJK: a reply
+with CJK in it shows it only on the face (`CONFIG_MUSE_CJK_FONT`).
 
 ## Entity store
 
@@ -372,6 +414,9 @@ Not verified yet:
 - An NTP server from DHCP (this network's offers none, so the panel used
   `pool.ntp.org`), a software restart keeping the time, and the time in the
   Home header itself (read through `>status` only).
+- The assistant on the home pages: the orb's hold to talk, the voice sheet,
+  and the orb's frame times and memory on the P4 have run only in the
+  simulators and host tests.
 - Anything after 84c7d23: the setup commands' allowlisted log (5382a9e) and
   the clock's second server, first step and named server (d5073a0) have run
   only in host tests.

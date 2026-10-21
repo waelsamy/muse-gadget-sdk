@@ -24,7 +24,8 @@
 # own clock (port/pace_device.c), entity store (muse_home_store.c) and Home
 # Assistant transport (port/ha_port.c). The assistant's surfaces (assist,
 # presence, the dot and the orb) are copied because the pages call them; the
-# device builds the orb out (UI_ORB=0 in CMakeLists.txt). Nothing is copied
+# device builds the orb in with CONFIG_MUSE_HOME_ASSIST, at two sizes (UI_ORB
+# and ORB_BAKE_MASK in CMakeLists.txt). Nothing is copied
 # unless every file is there, src/ has no file the simulator lacks, and the
 # simulator's `make lint` passes.
 set -euo pipefail

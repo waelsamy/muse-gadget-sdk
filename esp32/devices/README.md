@@ -618,14 +618,21 @@ The 4B port hasn't been tried on a 4B.
 - **Talking.** Hold BOOT on the 4B. The 86 panel's BOOT is inside the wall box
   (it still talks if you can reach it, though GPIO35 is also the Ethernet
   PHY's TXD1), so hold the microphone in the bottom right corner of its face
-  instead, which should keep the press while a finger drifts off it. To
-  confirm a pairing from the Muse app, press BOOT on the 4B, or tap anywhere
-  on the 86 panel's screen.
+  instead, which should keep the press while a finger drifts off it. On the
+  Home page of either panel, hold the orb in the middle of the header
+  (`CONFIG_MUSE_HOME_ASSIST`). A talk from the orb, BOOT or the Muse app while
+  a home page shows raises a voice sheet over the page, with the orb and
+  Muse's captions, instead of switching to the face; between turns its title
+  is the assistant's name (`CONFIG_MUSE_ASSISTANT_NAME`, "Assistant"). Muse
+  can't switch your devices by voice yet. To confirm a pairing from the Muse
+  app, press BOOT on the 4B, or tap anywhere on the 86 panel's screen.
 - **Home pages.** Swipe right on the face for the Home page, then left
   through Dimmer, Climate, Settings and the Effects lab; swipe right past
-  Home, or left past the last page, to come back. A talk shows the face, and
-  once the turn is over and the screen has rested 8 seconds
-  (`CONFIG_MUSE_HOME_RETURN_S`) the pages come back if you came from them.
+  Home, or left past the last page, to come back. A talk on the face stays
+  there, and once the turn is over and the screen has rested 8 seconds
+  (`CONFIG_MUSE_HOME_RETURN_S`) the pages come back if you came from them; on
+  the pages the voice sheet goes 8 seconds after the turn, or at a tap
+  outside it or a drag down.
   The 86 panel starts on the Home page a few seconds after the face appears
   once it's paired (`CONFIG_MUSE_HOME_BOOT_TO_HOME`); unpaired, it stays on
   the face, which shows the name to pick in the Muse app. The pages show
