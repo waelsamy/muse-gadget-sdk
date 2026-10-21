@@ -443,11 +443,9 @@ the setup, the commands and what hasn't been verified.
   ESP-IDF's place as `LWIP_HOOK_IP4_ROUTE_SRC` and returns a dropping netif
   while the tunnel is down (it is while the panel joins, after a stop, and
   when WireGuard didn't start), so lwIP never sends a tailnet address by the
-  default route. Home Assistant's tailnet URL exists only while the tunnel is
-  up, and its transport refuses a plain `ws://` tailnet address that isn't
-  that URL's (`muse_ts_url_allowed()`). Keep both: a plain `ws://` tailnet
-  endpoint carries Home Assistant's token. `tests/muse_ts_lwip_harness.c`
-  runs the guard against a fake netif list.
+  default route. Keep it: Home Assistant's plain `ws://` tailnet endpoint
+  carries its token. `tests/muse_ts_lwip_harness.c` runs the guard against a
+  fake netif list.
 - `muse_ts.c`'s session decisions (when to join, with which key, refusals,
   the switch between keys, stops, `ts.forget`, the time floor) run on the
   host in `tests/muse_ts_session_harness.c` against a fake MicroLink
@@ -470,15 +468,16 @@ the setup, the commands and what hasn't been verified.
   notices); every change to them is listed in
   `third_party/microlink/README.md`, and `UPSTREAM.sha256` there lets the
   test check the rest are upstream's.
-- Home Assistant's layer only gets a hook: Tailscale's way to Home Assistant
-  appearing kicks an offline link (after an attempt under way ends), never
-  from `HA_AUTH_FAILED`, never when it goes away and never a drop; its
-  transport's open refuses a plain tailnet address outside the tunnel
-  (above). `tests/ha_tailnet_harness.c` runs `tailnet_kick()` lifted out of
-  `ha_port.c`. The endpoint order (local, tailnet, Home Assistant Cloud) and
-  the fail-back that prefers the tailnet to the Cloud are for the
-  simulator's failover work; `components/muse_ts/README.md` says how it
-  plugs in.
+- Home Assistant's tailnet endpoint follows HA_SPEC 3.7 and 4.2 (the
+  simulator's `HA_SPEC.md`): `port/ha_port.c` gives ha.c `url_tailnet` from
+  `muse_ts_ha_tailnet_url()` and the tunnel's state from `muse_ts_ha_url()`
+  after every `ha_init`, on `EV_TAILNET` (to the front of the HA task's
+  queue) and on every pass; binds the tailnet's client and probe to the
+  tunnel's netif; and aborts them with an RST when the tunnel goes. The
+  endpoint order, the strikes and the fail-back are ha.c's, synced from the
+  simulator: don't change them in the firmware. `tests/test_muse_ts.py`'s
+  `HomeAssistantTailnet` runs the port and ha.c against a fake `muse_ts`;
+  `components/muse_ts/README.md` has the rest.
 
 ### OSTB EchoEar-2ST (experimental)
 

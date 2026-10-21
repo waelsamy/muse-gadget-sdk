@@ -218,135 +218,11 @@ int ts_url(uint32_t ip, uint16_t port, char *out, size_t len)
     return snprintf(out, len, "http://%s:%u", a, (unsigned)port);
 }
 
-/* ---- Home Assistant's URLs and secrets ---- */
+/* ---- secrets ---- */
 
 static bool is_space(char c)
 {
     return c == ' ' || (c >= '\t' && c <= '\r');
-}
-
-/* A numeric host as lwIP's resolver takes it (ip4addr_aton(), 32-bit arithmetic and all): one to four
- * parts, each decimal, octal (a leading 0) or hex (0x), the last one filling the rest of the address. */
-static bool parse_aton(const char *s, uint32_t *out)
-{
-    uint32_t parts[3];
-    int n = 0;
-    uint32_t v;
-    for (;;) {
-        if (*s < '0' || *s > '9') {
-            return false;
-        }
-        unsigned base = 10;
-        if (*s == '0') {
-            s++;
-            base = 8;
-            if (*s == 'x' || *s == 'X') {
-                base = 16;
-                s++;
-            }
-        }
-        for (v = 0;; s++) {
-            char c = lower(*s);
-            unsigned d = 16;   /* not a digit */
-            if (c >= '0' && c <= '9') {
-                d = (unsigned)(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                d = (unsigned)(c - 'a' + 10);
-            }
-            if (d >= base) {
-                break;
-            }
-            v = v * base + d;
-        }
-        if (*s != '.') {
-            break;
-        }
-        if (n == 3) {
-            return false;
-        }
-        parts[n++] = v;
-        s++;
-    }
-    if (*s && !is_space(*s)) {
-        return false;
-    }
-    for (int i = 0; i < n; i++) {
-        if (parts[i] > 0xFF) {
-            return false;
-        }
-    }
-    if ((n == 1 && v > 0xFFFFFFu) || (n == 2 && v > 0xFFFFu) || (n == 3 && v > 0xFFu)) {
-        return false;
-    }
-    for (int i = 0; i < n; i++) {
-        v |= parts[i] << (24 - 8 * i);
-    }
-    *out = v;
-    return true;
-}
-
-/* What lwIP would connect to for url's host: *ip (host order) for an IPv4 address in any form it takes or
- * an IPv4-mapped IPv6 literal, *ts_v6 for an IPv6 literal in Tailscale's range. False for a name. */
-static bool url_host_ip(const char *url, uint32_t *ip, bool *ts_v6)
-{
-    *ts_v6 = false;
-    const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
-    size_t authority = strcspn(p, "/?#");
-    for (size_t i = authority; i > 0; i--) {   /* past any user:password@ */
-        if (p[i - 1] == '@') {
-            p += i;
-            authority -= i;
-            break;
-        }
-    }
-    bool literal6 = *p == '[';
-    size_t n;
-    if (literal6) {
-        const char *end = memchr(p, ']', authority);
-        if (!end) {
-            return false;
-        }
-        p++;
-        n = (size_t)(end - p);
-    } else {
-        n = strcspn(p, ":/?#");
-    }
-    char host[TS_HOST_MAX];
-    if (n == 0 || n >= sizeof(host)) {
-        return false;
-    }
-    for (size_t i = 0; i < n; i++) {
-        host[i] = lower(p[i]);
-    }
-    host[n] = '\0';
-    if (!literal6) {
-        return parse_aton(host, ip);
-    }
-    if (starts_with(host, "fd7a:115c:a1e0:")) {
-        *ts_v6 = true;
-        return true;
-    }
-    return starts_with(host, "::ffff:") && parse_aton(host + 7, ip);
-}
-
-bool ts_url_allowed(const char *url, const char *tunnel_url)
-{
-    if (!url || !(starts_with(url, "ws://") || starts_with(url, "http://") || !strstr(url, "://"))) {
-        return true;   /* TLS checks Home Assistant's certificate; other schemes aren't Home Assistant's */
-    }
-    uint32_t ip = 0, tunnel = 0;
-    bool v6 = false, tunnel_v6 = false;
-    if (!url_host_ip(url, &ip, &v6)) {
-        return true;
-    }
-    if (v6) {
-        return false;
-    }
-    if (!ts_ip_in_tailnet(ip)) {
-        return true;
-    }
-    return tunnel_url && *tunnel_url && url_host_ip(tunnel_url, &tunnel, &tunnel_v6) && !tunnel_v6 && tunnel == ip;
 }
 
 bool ts_holds_key(const char *text)
@@ -566,12 +442,12 @@ int ts_status_json(const ts_status_t *s, char *out, size_t len)
     return snprintf(out, len,
                     "{\"state\":\"%s\",\"enabled\":%s,\"key\":%s,\"joined\":%s,\"ip\":\"%s\",\"name\":\"%s\","
                     "\"derp\":{\"region\":%u,\"code\":\"%s\"},\"peers\":%d,"
-                    "\"ha\":{\"addr\":\"%s\",\"ip\":\"%s\",\"peer\":\"%s\",\"url\":\"%s\"},"
+                    "\"ha\":{\"addr\":\"%s\",\"ip\":\"%s\",\"peer\":\"%s\",\"url\":\"%s\",\"endpoint\":\"%s\"},"
                     "\"clock\":%s,\"key_expiry\":%" PRId64 ","
                     "\"mem\":{\"internal\":%" PRIu32 ",\"internal_min\":%" PRIu32 ",\"psram\":%" PRIu32 "}}",
                     s->state ? s->state : "off", s->enabled ? "true" : "false", s->key ? "true" : "false",
                     s->joined ? "true" : "false", ip, name, (unsigned)s->derp, code, s->peers, ha, ha_ip,
-                    s->ha_path ? s->ha_path : "", s->ha_url, s->clock ? "true" : "false", s->key_expiry,
+                    s->ha_path ? s->ha_path : "", s->ha_url, s->ha_tailnet, s->clock ? "true" : "false", s->key_expiry,
                     s->internal_free, s->internal_min, s->psram_free);
 }
 

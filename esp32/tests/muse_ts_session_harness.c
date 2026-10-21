@@ -342,6 +342,8 @@ static struct {
     bool wg_up;                      /* that netif is up in lwIP (muse_ts_lwip_tunnel_up()) */
     int locks;                       /* lwIP's core lock, held now */
     uint32_t dropped;                /* the route guard's count */
+    int aborts;                      /* muse_ts_lwip_abort() calls, and the address of the last */
+    uint32_t aborted_ip;
 } ml;
 
 microlink_t *microlink_init(const microlink_config_t *config)
@@ -411,6 +413,24 @@ bool muse_ts_lwip_tunnel_up(void)
 uint32_t muse_ts_lwip_dropped(void)
 {
     return ml.dropped;
+}
+
+bool muse_ts_lwip_tunnel_name(char *out, size_t len)
+{
+    CHECK(ml.locks == 1);
+    if (!ml.wg_up) {
+        return false;
+    }
+    snprintf(out, len, "wg3");
+    return true;
+}
+
+int muse_ts_lwip_abort(uint32_t ip)
+{
+    CHECK(ml.locks == 1);   /* it walks lwIP's connections */
+    ml.aborts++;
+    ml.aborted_ip = ip;
+    return 2;               /* the session and a probe, say */
 }
 
 TaskHandle_t xTaskGetHandle(const char *name)
@@ -1003,7 +1023,8 @@ static void clock_wait(void)
     CHECK(!logged("clock set"));   /* the home pages' clock says so, not this task */
 }
 
-/* 11: Home Assistant's URL while connected with it in the netmap; the listener on every change. */
+/* 11: Home Assistant's endpoint (ha.c's url_tailnet) from ts.ha at once; the tunnel to it while it's one
+ * of the WireGuard netif's peers, the control connection or not; the listener on every change of either. */
 static void home_assistant_url(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
@@ -1011,6 +1032,9 @@ static void home_assistant_url(void)
     wall = 1800000000;
     boot();
     char url[48] = "";
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.101.102.103:8123");
+    CHECK(ha_calls == 1 && muse_ts_ha_epoch() == 1);
     CHECK(!muse_ts_ha_url(url, sizeof(url)));
     wifi(true);
     step();
@@ -1019,28 +1043,41 @@ static void home_assistant_url(void)
     ml.ha_online = true;
     ml.ha_direct = true;
     step();
-    CHECK(!muse_ts_ha_url(url, sizeof(url)));   /* not connected yet */
-    CHECK(ha_calls == 0);
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));   /* no tunnel yet */
+    CHECK(ha_calls == 1);
     connect_session();
     step();
     CHECK(muse_ts_ha_url(url, sizeof(url)));
     CHECK_STR(url, "http://100.101.102.103:8123");
-    CHECK(ha_calls == 1 && muse_ts_ha_epoch() == 1);
+    CHECK(ha_calls == 2 && muse_ts_ha_epoch() == 2);
     CHECK(!logged("100.101.102.103"));          /* never the address in the log */
     run(5);
-    CHECK(ha_calls == 1);
+    CHECK(ha_calls == 2);
+    ml.last->state = ML_STATE_RECONNECTING;     /* the control connection lost, WireGuard carrying on */
+    run(5);
+    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 2);
+    ml.last->peers[0].wg_peer_index = -1;       /* no longer one of the WireGuard netif's peers */
+    step();
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 3);
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    ml.last->peers[0].wg_peer_index = 0;
+    step();
+    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 4);
     CHECK_STR(command("ts.down", ""), "ok");
     step();
     CHECK(!muse_ts_ha_url(url, sizeof(url)));
-    CHECK(ha_calls == 2 && muse_ts_ha_epoch() == 2);
+    CHECK(ha_calls == 5 && muse_ts_ha_epoch() == 5);
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));   /* the endpoint stays with ts.ha */
+    CHECK_STR(command("ts.ha", ""), "ok: none");
+    step();
+    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)) && ha_calls == 6);
 }
 
-/* 12: Home Assistant's URL only while the session's WireGuard netif is up: not while it joins, not when
- * MicroLink carries on without one, not once it's down; and Home Assistant's layer may open a plain
- * tailnet address only then (muse_ts_url_allowed()). */
+/* 12: the tunnel counts only while the session's WireGuard netif is up, as lwIP has it now: not while it
+ * joins, not when MicroLink carries on without one, not once it's set down (before the task's next pass);
+ * its lwIP name for binding; aborts by the endpoint's address alone, under lwIP's lock. */
 static void url_needs_the_tunnel(void)
 {
-    static const char HA_WS[] = "ws://100.101.102.103:8123/api/websocket";
     put_str(TS_KEY_AUTHKEY, KEY);
     put_str(TS_KEY_HA, "100.101.102.103:8123");
     wall = 1800000000;
@@ -1049,30 +1086,68 @@ static void url_needs_the_tunnel(void)
     step();
     ml.ha_ip = 0x64656667u;
     ml.ha_online = true;
-    char url[48] = "";
-    CHECK(!muse_ts_url_allowed(HA_WS));                              /* joining: no tunnel yet */
+    char url[48] = "", name[8] = "";
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && !muse_ts_tunnel_ifname(name, sizeof(name)));   /* joining */
     connect_session();
     ml.wg_ready = ml.wg_up = false;                                  /* wg_init_interface() failed */
     step();
     CHECK(microlink_get_state(s_ml) == ML_STATE_CONNECTED);
-    CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 0);
-    CHECK(!muse_ts_url_allowed(HA_WS));
-    CHECK(muse_ts_url_allowed("ws://192.168.1.10:8123/api/websocket"));     /* the LAN isn't the tailnet */
-    CHECK(muse_ts_url_allowed("wss://example.ui.nabu.casa/api/websocket"));
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && !muse_ts_tunnel_ifname(name, sizeof(name)));
+    int calls = ha_calls;
     ml.wg_ready = true;                                              /* started, but not up in lwIP */
     step();
-    CHECK(!muse_ts_ha_url(url, sizeof(url)));
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == calls);
     ml.wg_up = true;
     step();
-    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 1);
-    CHECK(muse_ts_url_allowed(HA_WS));
-    CHECK(muse_ts_url_allowed("http://100.101.102.103:8124"));            /* that host, through the tunnel */
-    CHECK(!muse_ts_url_allowed("ws://100.64.1.2:8123/api/websocket"));       /* another tailnet host */
+    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == calls + 1);
+    CHECK(muse_ts_tunnel_ifname(name, sizeof(name)));
+    CHECK_STR(name, "wg3");
     ml.wg_up = false;                                                /* set down: a stop on its way */
+    CHECK(!muse_ts_ha_url(url, sizeof(url)) && !muse_ts_tunnel_ifname(name, sizeof(name)));
+    step();
+    CHECK(ha_calls == calls + 2);
+    CHECK(muse_ts_abort("http://100.101.102.103:8123") == 2 && ml.aborted_ip == 0x64656667u);
+    CHECK(muse_ts_abort("http://192.168.1.10:8123") == 0 && muse_ts_abort("") == 0 && muse_ts_abort(NULL) == 0);
+    CHECK(ml.aborts == 1);
+    CHECK(ml.locks == 0);
+}
+
+/* 15: a ts.ha name: no endpoint until it resolves among the peers, then that address, kept while the tunnel
+ * goes; a new address when it resolves to another; none after another ts.ha. */
+static void home_assistant_name(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_str(TS_KEY_HA, "homeassistant:8123");
+    wall = 1800000000;
+    boot();
+    char url[48] = "";
+    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)) && ha_calls == 0);
+    wifi(true);
+    step();
+    connect_session();
+    step();
+    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)));   /* not among the peers yet */
+    ml.ha_ip = 0x64656667u;
+    ml.ha_online = true;
+    step();
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.101.102.103:8123");
+    CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 1);   /* both at once: one call */
+    CHECK(ml.last->config.priority_peer_ip == 0x64656667u);
+    ml.wg_up = false;
     step();
     CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 2);
-    CHECK(!muse_ts_url_allowed(HA_WS));
-    CHECK(ml.locks == 0);
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.101.102.103:8123");
+    ml.wg_up = true;
+    ml.ha_ip = 0x64400001u;                              /* it resolves to another address now */
+    step();
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.64.0.1:8123");
+    CHECK(ha_calls == 3);
+    CHECK_STR(command("ts.ha", "ha-kitchen"), "ok: http://ha-kitchen:8123");
+    step();
+    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)) && ha_calls == 4);
 }
 
 /* 13: a joined panel's session that has connected and lost its control connection (RECONNECTING, the
@@ -1169,6 +1244,7 @@ int main(int argc, char **argv)
     case 12: url_needs_the_tunnel(); break;
     case 13: connected_session_kept(); break;
     case 14: node_key_expired(); break;
+    case 15: home_assistant_name(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

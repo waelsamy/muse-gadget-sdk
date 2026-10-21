@@ -52,6 +52,7 @@ struct netif {
     uint16_t mtu;
     uint8_t flags;
     char name[2];
+    uint8_t num;
 };
 
 extern struct netif *netif_list;

@@ -25,6 +25,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -142,9 +143,6 @@ class SetupCommands(unittest.TestCase):
     def test_the_time_floor_stays_ahead(self):
         self.run_case(8)
 
-    def test_home_assistant_opens_a_plain_tailnet_address_only_through_the_tunnel(self):
-        self.run_case(9)
-
     def test_an_auth_key_under_any_command_is_a_secret(self):
         self.run_case(10)
 
@@ -232,11 +230,14 @@ class SessionDecisions(unittest.TestCase):
         self.assertIn(f"#define TS_CLOCK_SET_AFTER {threshold}\n", (TS / "ts_config.h").read_text())
         self.assertNotRegex((TS / "Kconfig").read_text(), r"SNTP_SERVER|_TZ\b")
 
-    def test_home_assistants_url_and_its_listener(self):
+    def test_home_assistants_endpoint_and_tunnel_and_their_listener(self):
         self.run_case(11)
 
-    def test_home_assistants_url_needs_the_tunnel_up(self):
+    def test_the_tunnel_counts_only_while_its_netif_is_up(self):
         self.run_case(12)
+
+    def test_a_ts_ha_name_gives_the_address_it_resolves_to(self):
+        self.run_case(15)
 
     def test_a_connected_session_reconnects_by_itself(self):
         self.run_case(13)
@@ -267,9 +268,13 @@ class SessionDecisions(unittest.TestCase):
         for field in ("microlink_config_t config;", "EventGroupHandle_t events;", "uint32_t vpn_ip;",
                       "ml_derp_region_t derp_regions[ML_MAX_DERP_REGIONS];", "uint8_t derp_region_count;",
                       "uint16_t derp_home_region;", "volatile uint8_t muse_reg;", "uint16_t region_id;",
-                      "char code[8];", "microlink_state_t state;"):
+                      "char code[8];", "microlink_state_t state;", "ml_peer_t peers[ML_MAX_PEERS];",
+                      "int wg_peer_index;"):
             with self.subTest(field=field):
                 self.assertIn(field, real)
+        # The fake's peer table is as big as the Tailscale build's.
+        self.assertIn("#define ML_MAX_PEERS            CONFIG_ML_MAX_PEERS\n", real)
+        self.assertIn(f"#define ML_MAX_PEERS {FRAGMENT_KEYS['CONFIG_ML_MAX_PEERS']} ", fake)
 
 
 class HandshakeTimestamps(unittest.TestCase):
@@ -340,23 +345,533 @@ class RouteGuard(unittest.TestCase):
     def test_a_network_on_100_64_10_gets_no_tailnet_packets(self):
         self.run_case(3)
 
+    def test_the_tunnels_name_is_what_so_bindtodevice_takes(self):
+        self.run_case(4)
 
-class HomeAssistantHook(unittest.TestCase):
-    """ha_port.c's Tailscale hook: its tailnet_kick() lifted out of ha_port.c as it is and run against Home
-    Assistant's own statuses (tests/ha_tailnet_harness.c), and how ha_port.c wires it in."""
+    def test_aborting_takes_every_connection_to_that_address_and_nothing_else(self):
+        self.run_case(5)
+
+
+# Home Assistant's port (components/muse_home/port/ha_port.c) in the Tailscale build, with src/ha.c, in the
+# world tests/test_muse_home.py builds for it (its fake headers, NVS, queue, tasks, store and log), and here a
+# fake muse_ts, a WebSocket client and a probe transport that serve three endpoints: the LAN address, Home
+# Assistant's tailnet address (placeholders) and Home Assistant Cloud.
+HA_TAILNET_TESTS = r"""
+#define TAILNET "http://100.101.102.103:8123"
+#define TAILNET_HOST "100.101.102.103"
+#define TAILNET_WS "ws://100.101.102.103:8123/api/websocket"
+#define OTHER_TAILNET "http://100.64.0.1:8123"
+#define LOCAL_WS "ws://" LOCAL_HOST ":8123/api/websocket"
+
+/* ---- muse_ts, as Home Assistant's port sees it ---- */
+static char ts_endpoint[48];   /* muse_ts_ha_tailnet_url(): "" none */
+static bool ts_up;             /* the tunnel to it: muse_ts_ha_url() answers ts_endpoint */
+static char ts_tunnel[48];     /* or this, the address the tunnel reaches, when it isn't ts_endpoint */
+static char ts_ifname[8] = "wg3";
+static int ts_aborts, ts_starts;
+static char ts_aborted[48];
+static void (*ts_listener)(void *arg);
+static void *ts_listener_arg;
+bool muse_ts_ha_tailnet_url(char *out, size_t len) {
+    if (!ts_endpoint[0]) return false;
+    snprintf(out, len, "%s", ts_endpoint);
+    return true;
+}
+bool muse_ts_ha_url(char *out, size_t len) {
+    const char *url = ts_tunnel[0] ? ts_tunnel : ts_endpoint;
+    if (!ts_up || !url[0]) return false;
+    snprintf(out, len, "%s", url);
+    return true;
+}
+bool muse_ts_tunnel_ifname(char *out, size_t len) {
+    if (!ts_up) return false;
+    snprintf(out, len, "%s", ts_ifname);
+    return true;
+}
+void muse_ts_set_ha_listener(void (*fn)(void *arg), void *arg) { ts_listener = fn; ts_listener_arg = arg; }
+void muse_ts_start(void) { ts_starts++; }
+/* muse_ts's task: the tunnel or the endpoint changed, and its listener runs there. */
+static void ts_change(bool up, const char *endpoint) {
+    ts_up = up;
+    if (endpoint) snprintf(ts_endpoint, sizeof(ts_endpoint), "%s", endpoint);
+    if (ts_listener) ts_listener(ts_listener_arg);
+}
+
+/* ---- the queue's front: where the listener puts a tunnel's change ---- */
+BaseType_t xQueueSendToFront(QueueHandle_t q, const void *item, TickType_t wait) {
+    assert(wait == 0);   /* never blocks muse_ts's task */
+    if (q->count == q->len) return pdFALSE;
+    q->head = (q->head + q->len - 1) % q->len;
+    memcpy(q->buf + q->head * q->size, item, q->size);
+    q->count++;
+    return pdTRUE;
+}
+static int queued_kind(unsigned i) {   /* the kind of the i-th event in the queue */
+    ev_t ev;
+    memcpy(&ev, s_q->buf + (s_q->head + i) % s_q->len * s_q->size, sizeof(ev));
+    return ev.kind;
+}
+
+/* ---- the WebSocket client, and Home Assistant behind it at three endpoints ---- */
+enum { EP_L, EP_T, EP_R };
+struct fake_ws { char uri[256], ifname[8]; bool started, aborted; esp_event_handler_t handler; };
+static struct fake_ws *ws_cur;
+static int ws_made, ws_destroyed, opens[3], tailnet_leaks, stops_before_abort;
+static bool ep_up[3], connect_due, hold_connect;
+static struct { char text[1024]; uint32_t gen; } outbox[64];
+static int out_n, auths[3];
+static int endpoint_of(const char *uri) {
+    return strstr(uri, TAILNET_HOST) ? EP_T : strstr(uri, REMOTE_HOST) ? EP_R : EP_L;
+}
+esp_websocket_client_handle_t esp_websocket_client_init(const esp_websocket_client_config_t *config) {
+    assert(!ws_cur);   /* never two clients */
+    struct fake_ws *c = calloc(1, sizeof(*c));
+    snprintf(c->uri, sizeof(c->uri), "%s", config->uri);
+    if (config->if_name) snprintf(c->ifname, sizeof(c->ifname), "%s", config->if_name->ifr_name);
+    ws_made++;
+    return ws_cur = c;
+}
+esp_err_t esp_websocket_client_destroy(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur && !client->started);
+    free(client);
+    ws_cur = NULL;
+    ws_destroyed++;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_set_uri(esp_websocket_client_handle_t client, const char *uri) {
+    (void)client; (void)uri;
+    abort();
+}
+esp_err_t esp_websocket_register_events(esp_websocket_client_handle_t client, esp_websocket_event_id_t event,
+                                        esp_event_handler_t handler, void *arg) {
+    (void)event; (void)arg;
+    client->handler = handler;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_start(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur && !client->started);
+    client->started = true;
+    client->aborted = false;
+    connect_due = true;
+    return ESP_OK;
+}
+esp_err_t esp_websocket_client_stop(esp_websocket_client_handle_t client) {
+    assert(client == ws_cur);
+    if (client->started && endpoint_of(client->uri) == EP_T && !ts_up && !client->aborted) stops_before_abort++;
+    client->started = false;
+    return ESP_OK;
+}
+int esp_websocket_client_send_text(esp_websocket_client_handle_t client, const char *data, int len,
+                                   TickType_t timeout) {
+    (void)timeout;
+    assert(client == ws_cur && client->started && len < 1024 && out_n < 64);
+    if (endpoint_of(client->uri) == EP_T && (!ts_up || client->aborted)) tailnet_leaks++;   /* sent without the tunnel */
+    memcpy(outbox[out_n].text, data, (size_t)len);
+    outbox[out_n].text[len] = '\0';
+    outbox[out_n++].gen = s_gen;
+    if (strstr(data, "\"type\":\"auth\"")) auths[endpoint_of(client->uri)]++;
+    return len;
+}
+int muse_ts_abort(const char *url) {
+    ts_aborts++;
+    snprintf(ts_aborted, sizeof(ts_aborted), "%s", url);
+    if (ws_cur && ws_cur->started && endpoint_of(ws_cur->uri) == EP_T) ws_cur->aborted = true;   /* an RST */
+    return 1;
+}
+static void deliver(int id, const char *text) {
+    esp_websocket_event_data_t d = { 0 };
+    if (text) {
+        d.data_ptr = text;
+        d.data_len = d.payload_len = (int)strlen(text);
+        d.op_code = 1;
+        d.fin = true;
+    }
+    ws_cur->handler(NULL, "WEBSOCKET_EVENTS", id, &d);
+}
+/* Home Assistant's answer: a house with one area and nothing to show. */
+static void answer(const char *msg) {
+    char reply[256];
+    const char *p = strstr(msg, "\"id\":");
+    unsigned id = p ? (unsigned)strtoul(p + 5, NULL, 10) : 0;
+    if (strstr(msg, "\"type\":\"auth\"")) {
+        snprintf(reply, sizeof(reply), "{\"type\":\"auth_ok\",\"ha_version\":\"2026.10.2\"}");
+    } else if (strstr(msg, "\"type\":\"get_config\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":{\"state\":\"RUNNING\",\"unit_system\":{\"temperature\":\"C\"}}}", id);
+    } else if (strstr(msg, "\"type\":\"config/area_registry/list\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":[{\"area_id\":\"reception\",\"name\":\"Reception\",\"floor_id\":null}]}", id);
+    } else if (strstr(msg, "\"type\":\"config/entity_registry/list_for_display\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,"
+                 "\"result\":{\"entities\":[]}}", id);
+    } else if (strstr(msg, "\"type\":\"ping\"")) {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"pong\"}", id);
+    } else {
+        snprintf(reply, sizeof(reply), "{\"id\":%u,\"type\":\"result\",\"success\":true,\"result\":[]}", id);
+    }
+    deliver(WEBSOCKET_EVENT_DATA, reply);
+}
+/* The HA task's passes until its queue is empty, each as ha_task() makes it: the tunnel checked before the
+ * event, the event, the probe collected, the tunnel checked again. */
+static void passes(void) {
+    ev_t ev;
+    while (xQueueReceive(s_q, &ev, 0) == pdTRUE) {
+        tailnet_check();
+        handle(&ev);
+        probe_collect();
+        tailnet_check();
+    }
+}
+/* What the client's task and Home Assistant do next, then the HA task, until nothing's left. */
+static void pump(void) {
+    for (int round = 0; round < 1000; round++) {
+        bool busy = false;
+        if (ws_cur && ws_cur->started && ws_cur->aborted) {   /* the RST reaches the client's task */
+            ws_cur->started = false;
+            deliver(WEBSOCKET_EVENT_DISCONNECTED, NULL);
+            busy = true;
+        }
+        if (connect_due && ws_cur && ws_cur->started && !(hold_connect && endpoint_of(ws_cur->uri) == EP_T)) {
+            connect_due = false;
+            busy = true;
+            int ep = endpoint_of(ws_cur->uri);
+            opens[ep]++;
+            if (ep == EP_T && !ws_cur->ifname[0]) tailnet_leaks++;   /* unbound: the default route would take it */
+            if (ep != EP_T && ws_cur->ifname[0]) tailnet_leaks++;    /* another endpoint bound to the tunnel */
+            bool bound_up = ep != EP_T || (ts_up && !strcmp(ws_cur->ifname, ts_ifname));
+            if (ep_up[ep] && bound_up) {
+                deliver(WEBSOCKET_EVENT_CONNECTED, NULL);
+                deliver(WEBSOCKET_EVENT_DATA, HELLO);
+            } else {
+                ws_cur->started = false;   /* refused: the client's task ends */
+                deliver(WEBSOCKET_EVENT_DISCONNECTED, NULL);
+            }
+        }
+        if (s_q->count) {
+            passes();
+            busy = true;
+        }
+        for (int i = 0; i < out_n; i++) {
+            if (outbox[i].gen == s_gen && ws_cur && ws_cur->started && !ws_cur->aborted) answer(outbox[i].text);
+            busy = true;
+        }
+        out_n = 0;
+        if (!busy) return;
+    }
+    abort();
+}
+/* The HA task's loop, on a virtual clock. */
+static void run_for(uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += HA_TICK_MS) {
+        fake_us += HA_TICK_MS * 1000;
+        pump();
+        if (probe_fn && !hold_probe) run_probe();
+        probe_collect();
+        tailnet_check();
+        ha_tick();
+        pump();
+    }
+}
+
+/* ---- the probe's transport: an endpoint answers while it's up (the tailnet only bound to its tunnel) ---- */
+struct fake_transport { struct fake_transport *parent; char ifname[8]; ws_transport_opcodes_t opcode; bool up; };
+static int transports, transports_freed, probes_to[3];
+static char probe_ifname[8];
+esp_transport_handle_t esp_transport_tcp_init(void) { transports++; return calloc(1, sizeof(struct fake_transport)); }
+esp_transport_handle_t esp_transport_ssl_init(void) { return esp_transport_tcp_init(); }
+void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t t, esp_err_t (*crt_bundle_attach)(void *conf)) {
+    (void)t; (void)crt_bundle_attach;
+}
+void esp_transport_tcp_set_interface_name(esp_transport_handle_t t, struct ifreq *if_name) {
+    snprintf(t->ifname, sizeof(t->ifname), "%s", if_name->ifr_name);
+}
+esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) {
+    esp_transport_handle_t t = esp_transport_tcp_init();
+    t->parent = parent;
+    return t;
+}
+void esp_transport_ws_set_path(esp_transport_handle_t t, const char *path) { (void)t; (void)path; }
+int esp_transport_connect(esp_transport_handle_t t, const char *host, int port, int timeout_ms) {
+    (void)port; (void)timeout_ms;
+    int ep = endpoint_of(host);
+    probes_to[ep]++;
+    snprintf(probe_ifname, sizeof(probe_ifname), "%s", t->parent->ifname);
+    if (ep == EP_T && !t->parent->ifname[0]) tailnet_leaks++;   /* unbound: the default route would take it */
+    t->up = ep_up[ep] && (ep != EP_T || (ts_up && !strcmp(t->parent->ifname, ts_ifname)));
+    return t->up ? 0 : -1;
+}
+int esp_transport_read(esp_transport_handle_t t, char *buffer, int len, int timeout_ms) {
+    (void)timeout_ms;
+    int n = (int)strlen(HELLO) < len ? (int)strlen(HELLO) : len;
+    memcpy(buffer, HELLO, (size_t)n);
+    t->opcode = WS_TRANSPORT_OPCODES_TEXT;
+    return n;
+}
+ws_transport_opcodes_t esp_transport_ws_get_read_opcode(esp_transport_handle_t t) { return t->opcode; }
+int esp_transport_ws_send_raw(esp_transport_handle_t t, ws_transport_opcodes_t opcode, const char *b, int len,
+                              int timeout_ms) {
+    (void)t; (void)opcode; (void)b; (void)len; (void)timeout_ms;
+    return 0;
+}
+int esp_transport_close(esp_transport_handle_t t) { (void)t; return 0; }
+esp_err_t esp_transport_destroy(esp_transport_handle_t t) { free(t); transports_freed++; return ESP_OK; }
+
+/* ---- the cases ---- */
+static const char *status(void) {
+    static char json[384];
+    muse_home_ha_status_json(json, sizeof(json), true);
+    return json;
+}
+static void start(const char *remote, const char *endpoint, bool up) {
+    nvs_put("ha_url", LOCAL);
+    nvs_put("ha_token", TOKEN);
+    nvs_put("ha_url_remote", remote ? remote : "");   /* none: not even the seed */
+    snprintf(ts_endpoint, sizeof(ts_endpoint), "%s", endpoint ? endpoint : "");
+    ts_up = up;
+    ha_port_start();
+    assert(ts_starts == 1 && ts_listener);   /* Tailscale starts first */
+    apply_settings();                         /* what the HA task does first */
+}
+static void online_on_the_tailnet(void) {
+    start(NULL, TAILNET, true);
+    ep_up[EP_T] = true;
+    net_up();
+    run_for(10000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && opens[EP_L] == 2 && opens[EP_T] == 1);
+}
+
+/* 0: url_tailnet is muse_ts's endpoint, set after every ha_init with the tunnel's state: nothing goes there while
+ * the tunnel is down; it coming up gets the panel there, the client bound to the tunnel's netif. */
+static void endpoint_and_tunnel(void) {
+    start(NULL, TAILNET, false);
+    assert(ha_has_tailnet() && !strcmp(s_tailnet, TAILNET) && !strcmp(s_tailnet_ws, TAILNET_WS) && !s_tailnet_up);
+    assert(store_via == MODEL_VIA_LOCAL && hosts_quiet());   /* its address is private: no host in the log */
+    ep_up[EP_T] = true;
+    net_up();
+    run_for(30000);
+    assert(opens[EP_L] >= 3 && opens[EP_T] == 0 && !probes_started && ha_status() == HA_OFFLINE);
+    ts_change(true, NULL);
+    assert(s_q->count == 1 && queued_kind(0) == EV_TAILNET);
+    run_for(15000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && opens[EP_T] == 1 && s_tailnet_up);
+    assert(!strcmp(ws_cur->ifname, "wg3") && store_via == MODEL_VIA_TAILNET && strstr(status(), "\"via\":\"tailnet\""));
+    assert(seen("auth ok (HA 2026.10.2) via tailnet") && auths[EP_T] == 1);
+    ha_stop();
+    apply_settings();   /* every ha_init: the tunnel's state at once, not at its next change */
+    assert(s_tailnet_up && !ts_aborts);
+}
+
+/* 1: the tunnel going down while online there: its event ahead of the socket data already queued; the connection
+ * aborted (an RST) before ha.c closes it, nothing sent after, the next attempt elsewhere. */
+static void tunnel_down_aborts(void) {
+    start(REMOTE, TAILNET, true);
+    ep_up[EP_T] = ep_up[EP_R] = true;
+    net_up();
+    run_for(10000);
+    assert(ha_endpoint() == HA_EP_TAILNET && ha_status() == HA_ONLINE);
+    uint32_t gen = s_gen;
+    deliver(WEBSOCKET_EVENT_DATA, "{\"id\":1,\"type\":\"event\"}");   /* queued, not yet handled */
+    ts_change(false, NULL);
+    assert(s_q->count == 2 && queued_kind(0) == EV_TAILNET);
+    int sent = out_n;
+    pump();
+    assert(ts_aborts == 1 && !strcmp(ts_aborted, TAILNET) && !stops_before_abort && !s_tailnet_up);
+    for (int i = sent; i < out_n; i++) assert(outbox[i].gen != gen);
+    run_for(10000);
+    assert(ha_endpoint() == HA_EP_REMOTE && ha_status() == HA_ONLINE && opens[EP_T] == 1 && !tailnet_leaks);
+    assert(seen("the tailnet is down"));
+}
+
+/* 2: a down event the queue had no room for: logged, and the HA task's next pass finds the tunnel down anyway. */
+static void lost_down_event(void) {
+    online_on_the_tailnet();
+    unsigned len = s_q->len;
+    s_q->len = s_q->count;   /* full */
+    ts_change(true, NULL);   /* an up lost: nothing to say */
+    assert(!seen("tailnet down event not queued"));
+    ts_change(false, NULL);
+    s_q->len = len;
+    assert(seen("tailnet down event not queued") && s_tailnet_up);
+    run_for(HA_TICK_MS);
+    assert(!s_tailnet_up && ts_aborts == 1 && ha_endpoint() != HA_EP_TAILNET && !tailnet_leaks);
+}
+
+/* 3: the tunnel gone with no event at all, an open and HA's auth_required queued: the pass checks the tunnel
+ * before the event, so the token never goes. */
+static void checked_before_each_event(void) {
+    start(NULL, TAILNET, true);
+    ep_up[EP_T] = true;
+    hold_connect = true;
+    net_up();
+    run_for(5000);   /* local refused twice: the tailnet next, its connection held */
+    assert(ha_endpoint() == HA_EP_TAILNET);
+    for (int t = 0; !(ws_cur && ws_cur->started && endpoint_of(ws_cur->uri) == EP_T) && t < 20000; t += HA_TICK_MS) {
+        run_for(HA_TICK_MS);
+    }
+    assert(ws_cur && ws_cur->started && endpoint_of(ws_cur->uri) == EP_T && !strcmp(ws_cur->ifname, "wg3"));
+    deliver(WEBSOCKET_EVENT_CONNECTED, NULL);
+    deliver(WEBSOCKET_EVENT_DATA, HELLO);
+    ts_up = false;   /* no listener call */
+    passes();
+    assert(!auths[EP_T] && !s_tailnet_up && ts_aborts == 1 && !tailnet_leaks);
+    hold_connect = false;
+}
+
+/* 4: a new endpoint (another ts.ha, or the address its name resolves to): ha.c starts over with it, local first;
+ * before the panel has an address, without a word. None: no tailnet. */
+static void endpoint_changes(void) {
+    start(NULL, TAILNET, false);
+    ts_change(false, OTHER_TAILNET);
+    pump();
+    assert(!strcmp(s_tailnet, OTHER_TAILNET) && !seen("tailnet address changed"));
+    ep_up[EP_L] = true;
+    net_up();
+    run_for(5000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && opens[EP_L] == 1);
+    ts_change(true, TAILNET);
+    pump();
+    assert(seen("Home Assistant's tailnet address changed: starting over") && !strcmp(s_tailnet, TAILNET));
+    run_for(5000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && opens[EP_L] == 2 && s_tailnet_up);
+    ts_change(true, "");
+    pump();
+    assert(!ha_has_tailnet() && !s_tailnet[0] && !s_tailnet_up && store_via == MODEL_VIA_NONE);
+}
+
+/* 5: the probe: bound to the tunnel's netif on the tailnet, refused without the tunnel, aborted when it goes. */
+static void probe_bound_and_aborted(void) {
+    start(REMOTE, TAILNET, false);
+    assert(ws_probe(NULL, TAILNET_WS) < 0 && !probes_started);
+    ts_up = true;
+    tailnet_check();
+    assert(ws_probe(NULL, TAILNET_WS) == 0 && !strcmp(s_probe.ifname, "wg3") && probes_started == 1);
+    ep_up[EP_T] = true;
+    run_probe();
+    assert(probes_to[EP_T] == 1 && !strcmp(probe_ifname, "wg3") && s_probe.answered);
+    probe_collect();
+    assert(ws_probe(NULL, LOCAL_WS) == 0 && !s_probe.ifname[0]);   /* the LAN's isn't bound */
+    run_probe();
+    assert(!strcmp(probe_ifname, ""));
+    probe_collect();
+    assert(ws_probe(NULL, TAILNET_WS) == 0);   /* in flight when the tunnel goes */
+    ts_change(false, NULL);
+    pump();
+    assert(ts_aborts == 1 && !strcmp(ts_aborted, TAILNET));
+    run_probe();
+    probe_collect();
+    assert(probes_deleted == 3 && !tailnet_leaks);
+}
+
+/* 6: the transport's own check: no tailnet open without the tunnel (and the line says just that); the client
+ * bound to the tunnel's netif, a new one for a new netif; a close while the tunnel is down aborts. */
+static void open_needs_the_tunnel(void) {
+    start(NULL, TAILNET, false);
+    assert(ws_open(NULL, TAILNET_WS) < 0 && !ws_made);
+    assert(seen("not connecting to the tailnet: its tunnel is down") && !seen("reachable only while"));
+    ts_up = true;
+    tailnet_check();
+    assert(ws_open(NULL, TAILNET_WS) == 0 && ws_made == 1 && !strcmp(ws_cur->ifname, "wg3"));
+    ws_close(NULL);
+    snprintf(ts_ifname, sizeof(ts_ifname), "wg4");   /* the next session's netif */
+    assert(ws_open(NULL, TAILNET_WS) == 0 && ws_made == 2 && !strcmp(ws_cur->ifname, "wg4"));
+    ws_close(NULL);
+    assert(ws_open(NULL, LOCAL_WS) == 0 && ws_made == 3 && !ws_cur->ifname[0]);
+    ws_close(NULL);
+    assert(!ts_aborts);   /* the tunnel up as far as ha.c knows: closed as ever */
+    s_tailnet_up = false;
+    ws_close(NULL);
+    assert(ts_aborts == 1 && !strcmp(ts_aborted, TAILNET));
+}
+
+/* 7: no ts.ha: no tailnet, no fallback named, the tunnel's events change nothing. */
+static void no_endpoint(void) {
+    start(NULL, NULL, true);
+    assert(!ha_has_tailnet() && !s_tailnet[0] && !s_tailnet_up && store_via == MODEL_VIA_NONE && !hosts_quiet());
+    ep_up[EP_L] = true;
+    net_up();
+    run_for(5000);
+    ts_change(false, NULL);
+    ts_change(true, NULL);
+    run_for(5000);
+    assert(ha_status() == HA_ONLINE && opens[EP_L] == 1 && !opens[EP_T] && !ts_aborts && !seen("tailnet"));
+}
+
+/* 8: the tunnel up, but to another address than url_tailnet (a name resolving elsewhere, before ha.c starts over
+ * with it): down for ha.c's endpoint. */
+static void tunnel_elsewhere(void) {
+    snprintf(ts_tunnel, sizeof(ts_tunnel), "%s", OTHER_TAILNET);
+    start(NULL, TAILNET, true);
+    assert(ha_has_tailnet() && !s_tailnet_up);
+    ts_tunnel[0] = '\0';
+    tailnet_check();
+    assert(s_tailnet_up);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    switch (atoi(argv[1])) {
+    case 0: endpoint_and_tunnel(); break;
+    case 1: tunnel_down_aborts(); break;
+    case 2: lost_down_event(); break;
+    case 3: checked_before_each_event(); break;
+    case 4: endpoint_changes(); break;
+    case 5: probe_bound_and_aborted(); break;
+    case 6: open_needs_the_tunnel(); break;
+    case 7: no_endpoint(); break;
+    case 8: tunnel_elsewhere(); break;
+    default: return 2;
+    }
+    assert(!leaks && !tailnet_leaks && !strstr(logs, TAILNET_HOST) && !strstr(logs, "100.64.0.1"));
+    return 0;
+}
+"""
+
+
+class HomeAssistantTailnet(unittest.TestCase):
+    """ha_port.c's tailnet endpoint (HA_SPEC 3.7, 4.2) in the Tailscale build, with src/ha.c, against a fake
+    muse_ts: url_tailnet from muse_ts after every ha_init with the tunnel's state, the tunnel's events to the front
+    of the HA task's queue and its state checked on every pass, the tailnet's client and probe bound to the
+    tunnel's netif and aborted when it goes, a new endpoint taken by starting over, and never the address in the
+    log (HA_TAILNET_TESTS)."""
 
     @classmethod
     def setUpClass(cls):
-        cc = compiler()
+        sys.path.insert(0, str(HERE))
+        import test_muse_home as home
+        parser = Path(os.environ.get("IDF_PATH", "/nonexistent")) / "components/http_parser"
+        if not (home.JSON / "cJSON.c").exists() or not (parser / "http_parser.c").exists():
+            raise unittest.SkipTest("needs cJSON's sources (configuring a build fetches them) and IDF_PATH's "
+                                    "http_parser")
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.port = (HOME / "port" / "ha_port.c").read_text()
-        kick = function_body(cls.port, "static void tailnet_kick(void)\n")
-        lifted = cls.port[cls.port.index("static bool s_tailnet_kick;\n"):cls.port.index(kick) + len(kick)]
-        (Path(cls.tmp.name) / "ha_tailnet_kick.inc").write_text(lifted)
-        cls.binary = Path(cls.tmp.name) / "ha_tailnet_harness"
-        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", '-DHA_TAILNET_SRC="ha_tailnet_kick.inc"',
-                        f"-I{cls.tmp.name}", f"-I{HOME / 'src'}", str(HERE / "ha_tailnet_harness.c"),
-                        "-o", str(cls.binary)], check=True, capture_output=True)
+        tmp = Path(cls.tmp.name)
+        headers = dict(home.PORT_FAKE_HEADERS)
+        headers["sdkconfig.h"] += "#define CONFIG_MUSE_HOME_TAILSCALE 1\n"
+        client = headers["esp_websocket_client.h"]
+        field = "    esp_err_t (*crt_bundle_attach)(void *conf);\n} esp_websocket_client_config_t;"
+        assert client.count(field) == 1
+        headers["esp_websocket_client.h"] = client.replace(
+            field, "    esp_err_t (*crt_bundle_attach)(void *conf);\n    struct ifreq *if_name;\n} esp_websocket_client_config_t;")
+        headers["esp_transport_tcp.h"] = ("#pragma once\n#include \"esp_transport.h\"\n#define IFNAMSIZ 6\n"
+                                          "struct ifreq { char ifr_name[IFNAMSIZ]; };\n"
+                                          "void esp_transport_tcp_set_interface_name(esp_transport_handle_t t, "
+                                          "struct ifreq *if_name);\n")
+        headers["freertos/queue.h"] += "BaseType_t xQueueSendToFront(QueueHandle_t q, const void *item, TickType_t wait);\n"
+        fakes = tmp / "fakes"
+        for name, text in headers.items():
+            (fakes / name).parent.mkdir(parents=True, exist_ok=True)
+            (fakes / name).write_text(text)
+        world = home.HA_PORT_TESTS[:home.HA_PORT_TESTS.index("/* ---- the WebSocket client, and Home Assistant behind it")]
+        objects = []
+        for source, flags in ((home.JSON / "cJSON.c", ["-DCJSON_NESTING_LIMIT=16"]),
+                              (parser / "http_parser.c", [f"-I{parser}"])):
+            objects.append(tmp / f"{source.stem}.o")
+            subprocess.run([*compiler(), "-std=gnu11", "-w", *flags, "-c", str(source), "-o", str(objects[-1])],
+                           check=True, capture_output=True)
+        # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning; the world's
+        # helpers the home pages' cases use and these don't are unused here.
+        includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", TS / "include", parser, home.JSON]
+        cls.binary = home.build(tmp, "ha_tailnet_test", [world + HA_TAILNET_TESTS, HOME / "src/ha.c", *objects],
+                                includes, extra=["-Wno-unused-parameter", "-Wno-unused-function"])
 
     @classmethod
     def tearDownClass(cls):
@@ -364,38 +879,48 @@ class HomeAssistantHook(unittest.TestCase):
 
     def run_case(self, case: int) -> None:
         run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.returncode, 0, run.stderr[-3000:])
 
-    def test_only_an_offline_link_is_kicked_whatever_the_status(self):
+    def test_url_tailnet_comes_from_muse_ts_with_the_tunnels_state_after_every_init(self):
         self.run_case(0)
 
-    def test_an_attempt_under_way_is_waited_out(self):
+    def test_the_tunnel_going_down_jumps_the_queue_and_aborts_the_connection_first(self):
         self.run_case(1)
 
-    def test_the_way_going_away_leaves_the_backoff_alone(self):
+    def test_a_lost_down_event_is_logged_and_the_next_pass_finds_it(self):
         self.run_case(2)
 
-    def test_ha_port_wires_it_in(self):
-        port = self.port
-        # EV_TAILNET sets the flag and tries; each pass of the task's loop tries again.
-        case = re.search(r"    case EV_TAILNET:\n(.*?)        break;\n", port, re.S)
-        self.assertIsNotNone(case)
-        self.assertEqual(case.group(1), "        s_tailnet_kick = true;\n        tailnet_kick();\n")
-        self.assertIn("            ha_tick();\n        }\n#if CONFIG_MUSE_HOME_TAILSCALE\n        tailnet_kick();\n#endif\n",
-                      port)
-        hooks = "".join(re.findall(r"^#if CONFIG_MUSE_HOME_TAILSCALE\n.*?^#endif\n", port, re.M | re.S))
-        self.assertNotRegex(without_comments(hooks), r"ha_reconnect|ws_stop|ha_on_close")   # never a drop
+    def test_each_event_waits_for_the_tunnels_state_so_the_token_never_goes(self):
+        self.run_case(3)
+
+    def test_a_new_endpoint_starts_ha_over(self):
+        self.run_case(4)
+
+    def test_the_probe_is_bound_refused_without_the_tunnel_and_aborted(self):
+        self.run_case(5)
+
+    def test_the_transport_opens_the_tailnet_only_through_the_tunnel(self):
+        self.run_case(6)
+
+    def test_without_ts_ha_nothing_changes(self):
+        self.run_case(7)
+
+    def test_a_tunnel_to_another_address_is_down_for_url_tailnet(self):
+        self.run_case(8)
+
+    def test_the_ha_task_checks_the_tunnel_around_each_event(self):
+        port = (HOME / "port" / "ha_port.c").read_text()
+        loop = re.search(r"^static void ha_task\(void \*arg\)\n\{\n(.*?)^\}$", port, re.M | re.S).group(1)
+        self.assertIn("pdTRUE) {\n#if CONFIG_MUSE_HOME_TAILSCALE\n            tailnet_check();", loop)
+        self.assertRegex(loop, r"handle\(&ev\);\n        \}\n        probe_collect\(\);\n#if CONFIG_MUSE_HOME_TAILSCALE\n"
+                               r"        tailnet_check\(\);")
+        listener = function_body(port, "static void on_tailnet(void *arg)\n")
+        self.assertIn("xQueueSendToFront(s_q, &ev, 0)", listener)
+        self.assertIn('ESP_LOGE(TAG, "tailnet down event not queued");', listener)
+        self.assertNotRegex(port, r"tailnet_kick|muse_ts_url_allowed")
         # Tailscale starts first: nothing in Home Assistant's start keeps it from starting.
         self.assertRegex(port, r"void ha_port_start\(void\)\n\{\n#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?"
                                r"    muse_ts_set_ha_listener\(on_tailnet, NULL\);\n    muse_ts_start\(\);\n#endif\n")
-        # The transport opens a plain tailnet address only through the tunnel, before the client is touched.
-        ws_open = function_body(port, "static int ws_open(void *ctx, const char *url)\n")
-        self.assertRegex(ws_open, r"#if CONFIG_MUSE_HOME_TAILSCALE\n(?:    /\*[^\n]*\n)?    if \(!muse_ts_url_allowed\(url\)\) \{\n"
-                                  r"        ESP_LOGW\([^;]*\);\n        return -1;\n    \}\n#endif\n")
-        allowed = ws_open.index("muse_ts_url_allowed(url)")
-        self.assertLess(ws_open.index("ws_stop();"), allowed)
-        for call in ("esp_websocket_client_init(", "esp_websocket_client_set_uri(", "esp_websocket_client_start("):
-            self.assertLess(allowed, ws_open.index(call), call)
 
 
 # RFC 7541 Appendix B: the digits' Huffman codes.
@@ -560,7 +1085,8 @@ class BuildRules(unittest.TestCase):
                 # muse_ble.c's secret-command list names ts.authkey in every build, so a line that starts with it
                 # never reaches the log, whichever build reads it.
                 rest = re.sub(r"static const char \*const SECRET_COMMANDS\[\] = \{.*?\};", "", rest, flags=re.S)
-                self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|tailnet_kick|ts_res|\"ts\.|ts\.authkey")
+                self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|\btailnet_|\bs_tailnet|ifname|if_name|ifreq|ts_res|"
+                                          r"\"ts\.|ts\.authkey")
 
     def test_the_auth_key_is_never_echoed_and_its_buffers_are_wiped(self):
         # Which commands are secret is ts_secret()'s (SetupCommands); here, that the console uses it before

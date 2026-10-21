@@ -32,9 +32,9 @@ or changes.
 
 | Path | What |
 |---|---|
-| `muse_ts.c` | the `muse_ts` task: starts, watches and stops the MicroLink session; NVS; status; Home Assistant's URL; the time floor |
-| `ts_config.c`, `ts_config.h` | the settings, their checks, the `ts.*` commands, the status text, the session rules, which URLs Home Assistant may open and which commands are secret: plain C, run on the host by `tests/test_muse_ts.py` |
-| `lwip/muse_ts_lwip_hooks.h`, `lwip/muse_ts_lwip_hooks.c` | lwIP's hooks for 100.64.0.0/10, built into lwIP in this build alone: nothing is forwarded into the tailnet, and the panel's own tailnet packets go through the tunnel or nowhere (How it works: the route guard) |
+| `muse_ts.c` | the `muse_ts` task: starts, watches and stops the MicroLink session; NVS; status; Home Assistant's tailnet endpoint and the tunnel to it; the time floor |
+| `ts_config.c`, `ts_config.h` | the settings, their checks, the `ts.*` commands, the status text, the session rules and which commands are secret: plain C, run on the host by `tests/test_muse_ts.py` |
+| `lwip/muse_ts_lwip_hooks.h`, `lwip/muse_ts_lwip_hooks.c` | lwIP's hooks for 100.64.0.0/10, built into lwIP in this build alone: nothing is forwarded into the tailnet, and the panel's own tailnet packets go through the tunnel or nowhere (How it works: the route guard); the tunnel's lwIP name, and aborting Home Assistant's tailnet connections |
 | `include/muse_ts.h` | what the rest of the firmware calls |
 | `idf_component.yml` | adds MicroLink (`microlink`, `wireguard_lwip`) by path, for this build alone |
 | `Kconfig` | the switch and build-local seeds |
@@ -106,16 +106,11 @@ Home Assistant already has the Tailscale add-on. Then:
    machines approved and the key wasn't pre-approved. Keys are only for
    `ts.authkey`: the console hides any line holding one, but don't send one
    under another command.
-5. Until Home Assistant's layer tries the tailnet by itself (below), point it
-   there by hand while you're away: `>ha.url=http://100.101.102.103:8123`,
-   then `>ha.connect`. Put the LAN address back at home: the tailnet address
-   works only while the panel is on the tailnet, which needs the internet and
-   Tailscale's control server (the tunnel comes up only once the panel has
-   registered). Until then Home Assistant stays offline rather than try it:
-   a plain `ws://` tailnet address opens only while the tunnel to it is up
-   (`ts.status`'s Home Assistant `url`), and lwIP drops anything else sent to
-   100.64.0.0/10 without the tunnel, so the token never goes out on Wi-Fi to
-   whatever answers that address there (How it works: the route guard).
+5. Keep `ha.url` the LAN address: Home Assistant's layer tries the tailnet
+   address by itself when the LAN address doesn't answer, before Home
+   Assistant Cloud, and only while the tunnel to it is up (Home Assistant,
+   below). The tunnel comes up once the panel has registered, which needs the
+   internet and Tailscale's control server.
 6. The user whose token the panel holds must not be "local only" in Home
    Assistant: a 100.x address isn't on its local network.
 
@@ -308,10 +303,9 @@ The clock), the same in both builds.
   (`LWIP_HOOK_IP4_ROUTE_SRC`, which lwIP asks first for everything the panel
   sends): 100.64.0.0/10 goes to MicroLink's netif (`wg`) while it's up, and
   otherwise to a netif that drops every packet (counted in the `mem` lines);
-  anything else goes on to ESP-IDF's own hook. Home Assistant's URL is handed
-  out only while that netif is up, and Home Assistant's transport opens a
-  plain tailnet address only when it's that URL's host (`muse_ts_url_allowed()`,
-  so it fails at once rather than time out). One cost: on a Wi-Fi network
+  anything else goes on to ESP-IDF's own hook. Home Assistant's tunnel counts
+  as up only while that netif is up, and its tailnet sockets are bound to it
+  (Home Assistant, below). One cost: on a Wi-Fi network
   that itself uses 100.64.0.0/10 (some carrier hotspots), the panel can't
   reach that network's own hosts in it, its router's DNS among them, in this
   build, Tailscale up or down (up, MicroLink's /10 netif takes them anyway):
@@ -330,83 +324,56 @@ The clock), the same in both builds.
 
 ## Home Assistant
 
-`muse_ts_ha_url()` hands out `http://<HA's tailnet address>:<port>` while the
-panel is connected with MicroLink's WireGuard netif up, `ts.ha` is set and
-that node is in the netmap (a name is resolved there with
-`microlink_resolve()`), and nothing otherwise. Plain `ws://` is right for
-this endpoint, and only through the tunnel: WireGuard encrypts it, and the
-route guard sends 100.64.0.0/10 through the tunnel or nowhere. Each time the
-answer changes, `muse_ts_ha_epoch()` goes up and the listener runs on the
-`muse_ts` task.
+The home pages try Home Assistant's tailnet address after its LAN address
+and before Home Assistant Cloud, and only while the tunnel to it is up
+(HA_SPEC 3.7 and 4.2, in the simulator's `HA_SPEC.md`). All of it is in
+`port/ha_port.c` inside `#if CONFIG_MUSE_HOME_TAILSCALE`; ha.c's endpoint
+rules (strikes, fail-back probes, what the tunnel coming up or going down
+does) are its own.
 
-`port/ha_port.c` has the only hook, all inside
-`#if CONFIG_MUSE_HOME_TAILSCALE`: it starts this task first thing in
-`ha_port_start()`; its transport's open refuses a plain (`ws://`, `http://`)
-URL whose host is a tailnet address (or Tailscale's IPv6 range, which
-MicroLink doesn't carry) unless it's the host of `muse_ts_ha_url()`'s answer
-(`muse_ts_url_allowed()`; `wss://` and other hosts are untouched), so Home
-Assistant's token never goes to a tailnet address outside the tunnel and an
-attempt without it fails at once; and when the answer changes it posts
-`EV_TAILNET`. While there is an answer, the Home Assistant task kicks
-(`ha_kick()`) a link that's `HA_OFFLINE` at once; if an attempt is under way (`HA_CONNECTING`,
-`HA_AUTH`), it waits for the outcome and kicks only if that ends offline and
-the answer is still there. When the answer goes away it does nothing: a kick
-resets the backoff, and there's nothing new to try. It never kicks from
-`HA_AUTH_FAILED` (a rejected token isn't tried again, so it never adds to
-Home Assistant's IP ban count), and it never drops a connection: when the
-tunnel stops, lwIP aborts every TCP connection on its address, so a link over
-the tailnet closes by itself, and a path that dies with the tunnel still up
-is caught by Home Assistant's pings (about a minute). The answer also goes
-away while MicroLink's control connection reconnects with WireGuard still
-carrying traffic, so dropping on it would cut working links. Nothing in
-`ha.c` changes: until the endpoint failover below lands, `ha.url` pointing at
-the tailnet address is how the panel uses it.
-
-### Plugging into the failover
-
-The simulator copy that's adding local-first with a Home Assistant Cloud
-fallback (`~/muse-sdk/lvgl-sim-p4-failover/src/ha.h`) has `cfg.url` (local),
-`cfg.url_remote` (`wss://` only, unless `remote_insecure`), `HA_EP_LOCAL` /
-`HA_EP_REMOTE` with `ha_endpoint()`, "two local attempts in a row that fail
-before HA answers, then remote", "a remote failure or drop, a kick or a
-reconnect go back to local", "a rejected token never switches endpoints",
-the transport's `probe` op for fail-back (while online on remote, local is
-probed 1 minute after going online, then every 2, 4 and 5 minutes, and the
-panel switches back once local answers and no call is in flight), and the
-remote URL never logged. The tailnet fits between local and remote:
-
-- `ha_endpoint_t`, in the order tried: `HA_EP_LOCAL, HA_EP_TAILNET,
-  HA_EP_REMOTE`; `ha_endpoint_name()` gains `"tailnet"`.
-- `ha_config_t` gains `bool (*url_tailnet)(void *ctx, char *out, size_t len)`
-  and its `ctx`, asked at every attempt or probe on that endpoint (the
-  address comes and goes with the tunnel). False skips the endpoint without
-  counting a failure. Plain `http://` and `ws://` are allowed for this
-  endpoint only, and only through the tunnel: the transport refuses a plain
-  tailnet URL that isn't `muse_ts_ha_url()`'s (above), and lwIP drops
-  100.64.0.0/10 without the tunnel, so a stale URL fails at once rather than
-  go out on Wi-Fi. Never a plain local URL to a 100.x address either: the
-  same check refuses it.
-- Order: two local failures, then two tailnet failures, then remote. A
-  failure or drop on the tailnet or remote endpoint, a kick and a reconnect
-  go back to local first. A rejected token still never switches.
-- Fail-back prefers the tailnet to remote: while online on remote, each
-  probe tries local, then the tailnet if it has a URL, and the panel switches
-  to the first that answers. While online on the tailnet, local is probed on
-  the same schedule. A new `void ha_probe_soon(void)` runs the next probe
-  now, for when a better endpoint may have appeared.
-- `ha_port.c` passes, inside `#if CONFIG_MUSE_HOME_TAILSCALE`, a wrapper
-  around `muse_ts_ha_url()`, and its `EV_TAILNET` hook becomes: offline,
-  kick as now; online on remote with a tailnet URL there, `ha_probe_soon()`.
-  A dead tailnet link is still lwIP's and the pings' to find (above), which
-  the failover then answers by going back to local.
-- Self-tests to add in the simulator: no tailnet behaves as today; the LAN
-  refused twice tries the `ws://100.x` URL next; the tailnet refused twice
-  tries remote; `auth_invalid` on the tailnet endpoint gives `AUTH_FAILED`
-  with no switch; a kick while offline starts at local; a tailnet drop goes
-  back to local; online on remote, a tailnet URL that appears switches to the
-  tailnet after `ha_probe_soon()` once HA answers there; online on the
-  tailnet, local answering a probe switches back to local; the tailnet URL is
-  never logged.
+- **The endpoint.** `muse_ts_ha_tailnet_url()` gives ha.c its
+  `url_tailnet`, `http://<address>:<port>`: `ts.ha` when it's an address, or
+  the address a `ts.ha` name last resolved to among the tunnel's peers (a
+  name never goes to ha.c: the panel's own DNS would resolve it outside the
+  tunnel). It stays while the tunnel comes and goes. A new one, another
+  `ts.ha` or a name that resolves elsewhere, starts ha.c over as any
+  settings change does (ha.h has no setter): one reconnect, local first, and
+  one catalogue hand-off.
+- **The tunnel.** `muse_ts_ha_url()` answers that URL while MicroLink's
+  WireGuard netif is up (as lwIP has it at that moment, not as of the
+  `muse_ts` task's last pass) and Home Assistant's node is one of that
+  netif's WireGuard peers, so lwIP sends its address into the tunnel.
+  MicroLink's control connection doesn't count: WireGuard carries on while
+  MicroLink reconnects that. The port tells ha.c
+  `ha_set_tailnet_up(muse_ts_ha_url(u) && u is url_tailnet)` right after every
+  `ha_init`, when `muse_ts`'s listener posts `EV_TAILNET` (to the front of the
+  HA task's queue, ahead of socket data already there; a down event that
+  doesn't fit logs `muse_ha: tailnet down event not queued`), and on every
+  pass of the HA task: before each event and after the probe's answer, so a
+  lost event costs a pass at most. ha.c then opens and probes nothing there
+  while it's down, closes a connection there in that call when it goes, and
+  tries it at once when it comes up (at most once every 5 minutes).
+- **Nothing by the default route.** The tailnet's WebSocket client and its
+  probe are bound to the tunnel's netif (`muse_ts_tunnel_ifname()`: `wg` and
+  its number, which `esp_websocket_client`'s `if_name`, version 1.2.3, and
+  esp-tls's, through `esp_transport_tcp_set_interface_name()`, give to
+  `SO_BINDTODEVICE`), so their packets take no other route whatever lwIP's
+  routing says; the transport opens or probes the tailnet only while that
+  netif exists (`not connecting to the tailnet: its tunnel is down`). When
+  the tunnel goes down, the connection there is aborted with an RST rather
+  than closed (`muse_ts_abort()`, from the transport's close: lwIP would go
+  on retransmitting what wasn't acknowledged, the token included), and so is
+  a tailnet probe in flight. lwIP aborting the tunnel's connections when its
+  netif goes, and the route guard, stay as the last lines.
+- **The address stays private.** It isn't logged: `muse_ts` logs `Home
+  Assistant reachable over the tailnet (direct)` and the like, ha.c says
+  `tailnet`, and while a tailnet URL is set the `esp-tls`, `transport_ws` and
+  `websocket_client` tags log nothing (some of their errors name the host),
+  as for Home Assistant Cloud. Only `ts.ha`'s answer, `ts.status` and `@ts`
+  show it.
+- The Settings row says "Connected via Tailscale" while the panel is on
+  the tailnet, and `@ha`'s `via` is `tailnet`. Without `ts.ha` ha.c has no
+  tailnet, and everything is as without Tailscale.
 
 ## Memory and size
 
@@ -436,9 +403,16 @@ where to check.
 None of this has run on a panel or against a tailnet yet:
 
 - joining, the tunnel to Home Assistant, a rebind after Wi-Fi drops, a stop
-  and a `ts.forget`, the switch between the node key and the auth key, and
-  the Home Assistant hook's kicks (the task's decisions run on the host, in
+  and a `ts.forget`, and the switch between the node key and the auth key
+  (the task's decisions run on the host, in
   `tests/muse_ts_session_harness.c`, against a fake MicroLink);
+- Home Assistant over the tailnet: the port's wiring and ha.c run on the host
+  (`tests/test_muse_ts.py`'s `HomeAssistantTailnet`, against a fake
+  `muse_ts`, WebSocket client and probe transport), but no panel has bound a
+  socket to MicroLink's netif (`SO_BINDTODEVICE` takes lwIP's `wg` and its
+  number), aborted one with an RST when the tunnel went, or carried Home
+  Assistant's sync through the tunnel (HA_SPEC 12: an MTU black hole in it
+  would keep the panel offline there);
 - what Tailscale's control server answers a refused, used or expired key, a
   joined node registering without its key, an expired node key with an auth
   key, and a machine waiting for approval: the fields MicroLink now reads

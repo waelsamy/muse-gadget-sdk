@@ -52,20 +52,33 @@ bool muse_ts_command(const char *cmd, const char *value, char *res, size_t len);
 int muse_ts_status_json(char *out, size_t len);
 
 /*
- * Home Assistant over the tailnet, for the Home Assistant layer's endpoints: "http://100.x.y.z:8123"
- * while the panel is connected with its WireGuard tunnel up, ts.ha is set and that node is in its netmap;
- * false otherwise. Plain http (ws://) is right here: WireGuard encrypts it, and lwIP sends 100.64.0.0/10
- * through the tunnel or nowhere (components/muse_ts/lwip/muse_ts_lwip_hooks.h).
+ * Home Assistant's tailnet endpoint, ha.c's cfg.url_tailnet (HA_SPEC 3.7, 4.2): "http://100.x.y.z:8123",
+ * from ts.ha when it's an address, else the address a ts.ha name last resolved to among the tunnel's peers
+ * (a name never goes to ha.c: the panel's own DNS would resolve it outside the tunnel); false while there's
+ * none. It stays while the tunnel comes and goes, and changes only with ts.ha or what its name resolves to.
+ */
+bool muse_ts_ha_tailnet_url(char *out, size_t len);
+
+/*
+ * The tunnel to Home Assistant: "http://100.x.y.z:8123" while MicroLink's WireGuard netif is up and Home
+ * Assistant's node is one of its WireGuard peers, so lwIP sends that address into the tunnel; false
+ * otherwise. MicroLink's control connection doesn't count: WireGuard carries on while it reconnects. Home
+ * Assistant's port takes the tunnel as up only while this is its url_tailnet (ha_set_tailnet_up()). Plain
+ * http (ws://) is right there: WireGuard encrypts it.
  */
 bool muse_ts_ha_url(char *out, size_t len);
 
+/* The WireGuard netif's lwIP name ("wg" and its number: esp_websocket_client's and esp-tls's if_name, for
+ * SO_BINDTODEVICE) while it's up; false otherwise. out has room for 6 bytes. */
+bool muse_ts_tunnel_ifname(char *out, size_t len);
+
 /*
- * Whether Home Assistant's layer may open url (its transport's open): false for a plain ws:// or http://
- * URL to a tailnet address (100.64.0.0/10, or Tailscale's IPv6 range, which MicroLink doesn't carry) that
- * isn't muse_ts_ha_url()'s host, as any is while the tunnel is down: lwIP would drop it, and without that,
- * it would go out on Wi-Fi, Home Assistant's token and all. wss://, https:// and other hosts are fine.
+ * Aborts every TCP connection to url's host, a tailnet address as muse_ts_ha_tailnet_url() gives it: an RST
+ * each, nothing more sent and nothing left for lwIP to retransmit (the token, say) by whatever route is
+ * left. Home Assistant's port calls it for its tailnet connection and probe when the tunnel goes down.
+ * Returns how many.
  */
-bool muse_ts_url_allowed(const char *url);
+int muse_ts_abort(const char *url);
 
 /* A setup command whose value mustn't be logged or echoed: ts.authkey in any case, or a tailnet key
  * ("tskey-", any case) in the command or its value, sent by mistake under another command. */
@@ -78,10 +91,11 @@ bool muse_ts_holds_key(const char *text);
  * before it's freed. */
 void muse_ts_wipe(void *buf, size_t len);
 
-/* Goes up each time muse_ts_ha_url()'s answer changes. */
+/* Goes up each time muse_ts_ha_url()'s or muse_ts_ha_tailnet_url()'s answer changes. */
 uint32_t muse_ts_ha_epoch(void);
 
-/* fn(arg) on the Tailscale task each time muse_ts_ha_url()'s answer changes: post, don't block. */
+/* fn(arg) on the Tailscale task each time muse_ts_ha_url()'s or muse_ts_ha_tailnet_url()'s answer changes:
+ * post, don't block. */
 void muse_ts_set_ha_listener(void (*fn)(void *arg), void *arg);
 
 #ifdef __cplusplus

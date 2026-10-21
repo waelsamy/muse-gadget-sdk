@@ -16,11 +16,15 @@
 
 /*
  * Tailscale on the 86 panel: the tailnet's route guard (muse_ts_lwip_hooks.h), one of lwIP's sources in
- * that build alone (CMakeLists.txt). lwIP calls it with its core lock held, as muse_ts.c does
- * muse_ts_lwip_tunnel_up(). tests/muse_ts_lwip_harness.c runs it on the host against a fake lwIP.
+ * that build alone (CMakeLists.txt). lwIP calls it with its core lock held, and muse_ts.c holds it for
+ * the rest. tests/muse_ts_lwip_harness.c runs it on the host against a fake lwIP.
  */
+#include <stdio.h>
+
 #include "lwip/def.h"
 #include "lwip/netif.h"
+#include "lwip/priv/tcp_priv.h"   /* tcp_active_pcbs */
+#include "lwip/tcp.h"
 #include "lwip_default_hooks.h"   /* ESP-IDF's ip4_route_src_hook(); it includes muse_ts_lwip_hooks.h */
 
 #include "muse_ts_lwip_hooks.h"
@@ -70,4 +74,28 @@ bool muse_ts_lwip_tunnel_up(void)
 uint32_t muse_ts_lwip_dropped(void)
 {
     return s_dropped;
+}
+
+bool muse_ts_lwip_tunnel_name(char *out, size_t len)
+{
+    struct netif *wg = tunnel();
+    if (!wg) {
+        return false;
+    }
+    snprintf(out, len, "%c%c%u", wg->name[0], wg->name[1], (unsigned)wg->num);
+    return true;
+}
+
+int muse_ts_lwip_abort(uint32_t ip)
+{
+    int n = 0;
+    for (struct tcp_pcb *pcb = tcp_active_pcbs; pcb != NULL;) {
+        struct tcp_pcb *next = pcb->next;   /* tcp_abort() takes pcb off the list and frees it */
+        if (IP_IS_V4_VAL(pcb->remote_ip) && lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip))) == ip) {
+            tcp_abort(pcb);
+            n++;
+        }
+        pcb = next;
+    }
+    return n;
 }

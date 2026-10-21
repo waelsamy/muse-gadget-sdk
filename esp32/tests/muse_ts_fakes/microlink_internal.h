@@ -26,6 +26,7 @@
 #include "microlink.h"
 
 #define ML_MAX_DERP_REGIONS 32
+#define ML_MAX_PEERS 16   /* CONFIG_ML_MAX_PEERS, as devices/sdkconfig.muse-tailscale sets it */
 #define ML_DISCO_TRUST_DURATION_MS 15000
 #define ML_EVT_WG_READY (1 << 3)
 #define ML_EVT_SHUTDOWN_REQUEST (1 << 6)
@@ -44,6 +45,10 @@ typedef struct {
     char code[8];
 } ml_derp_region_t;
 
+typedef struct {
+    int wg_peer_index;   /* its slot in the WireGuard netif's peers; -1: none */
+} ml_peer_t;
+
 struct microlink_s {
     microlink_config_t config;
     microlink_state_t state;
@@ -52,5 +57,6 @@ struct microlink_s {
     ml_derp_region_t derp_regions[ML_MAX_DERP_REGIONS];
     uint8_t derp_region_count;
     uint16_t derp_home_region;
+    ml_peer_t peers[ML_MAX_PEERS];
     volatile uint8_t muse_reg;
 };

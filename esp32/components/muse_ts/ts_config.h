@@ -98,16 +98,6 @@ int ts_ha_format(const ts_ha_t *ha, char *out, size_t len);
 /* "http://a.b.c.d:port", what Home Assistant's layer is handed. Returns snprintf's length. */
 int ts_url(uint32_t ip, uint16_t port, char *out, size_t len);
 
-/*
- * Whether Home Assistant's layer may open url (muse_ts_url_allowed()): false when it's plain (ws://,
- * http:// or no scheme, any case) and its host is a tailnet address other than tunnel_url's host, or an
- * IPv6 literal in Tailscale's fd7a:115c:a1e0::/48, which MicroLink doesn't carry. An IPv4 host is read as
- * lwIP's resolver reads it (ip4addr_aton: one to four parts, decimal, octal or hex), an IPv4-mapped IPv6
- * literal as its IPv4 address. tunnel_url: muse_ts_ha_url()'s answer, "" while there's none. A name passes:
- * lwIP's route guard sees the address it resolves to.
- */
-bool ts_url_allowed(const char *url, const char *tunnel_url);
-
 /* text holds a tailnet key: "tskey-", any case. */
 bool ts_holds_key(const char *text);
 
@@ -218,6 +208,7 @@ typedef struct {
     uint32_t ha_ip;                 /* what it resolves to; 0: not (yet) */
     const char *ha_path;            /* "direct", "derp" or "absent" (not in the netmap); NULL: not set */
     char ha_url[TS_URL_MAX];        /* what muse_ts_ha_url() hands out; "": nothing */
+    char ha_tailnet[TS_URL_MAX];    /* what muse_ts_ha_tailnet_url() hands out; "": nothing */
     int64_t key_expiry;             /* the node key's expiry, Unix seconds; 0: none known */
     uint32_t internal_free, internal_min, psram_free;
 } ts_status_t;

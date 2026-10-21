@@ -41,10 +41,13 @@
  * session is only taken as joined once it's connected with a tailnet address and a registration that
  * wasn't turned down.
  *
- * Home Assistant's tailnet URL is handed out only while MicroLink's WireGuard netif is up: lwIP sends the
- * tailnet through it or nowhere (lwip/muse_ts_lwip_hooks.h), and muse_ts_url_allowed() keeps Home
- * Assistant's layer off a plain ws:// tailnet address while there's no URL, so its token never goes out
- * on Wi-Fi.
+ * Home Assistant's tailnet endpoint (muse_ts_ha_tailnet_url(), ha.c's url_tailnet) is ts.ha's address, or
+ * the one a ts.ha name last resolved to among the peers; the tunnel to it (muse_ts_ha_url()) counts as up
+ * only while MicroLink's WireGuard netif is up and Home Assistant's node is one of its WireGuard peers, so
+ * lwIP sends that address into the tunnel (and the route guard drops the tailnet otherwise,
+ * lwip/muse_ts_lwip_hooks.h). Home Assistant's port binds its tailnet sockets to that netif and aborts
+ * them when the tunnel goes (muse_ts_tunnel_ifname(), muse_ts_abort()), so its token never goes out on
+ * Wi-Fi.
  *
  * WireGuard's handshake timestamps never go back (a peer ignores one that isn't newer than the last it
  * saw). No session starts before the clock is set, so none is stamped with a time from before it, and
@@ -151,6 +154,7 @@ static uint32_t s_ha_epoch;
 /* The task's own. */
 static ts_settings_t s_set;          /* authkey wiped once read: s_has_key says if there's one */
 static bool s_has_key;
+static uint32_t s_ha_learned;        /* the address a ts.ha name last resolved to (host order); 0: none */
 static microlink_t *s_ml;            /* the running session */
 static microlink_t *s_stuck;         /* a stopped session whose tasks haven't ended */
 static char s_auth[TS_AUTHKEY_MAX];  /* the session's config points at these two: */
@@ -310,10 +314,15 @@ static const ts_store_t s_store = {
 
 static void load_settings(void)
 {
+    char host[TS_HOST_MAX];
+    strlcpy(host, s_set.ha.host, sizeof(host));
     ts_settings_load(&s_store, CONFIG_MUSE_HOME_TS_AUTHKEY, CONFIG_MUSE_HOME_TS_HA, CONFIG_MUSE_HOME_TS_HOSTNAME,
                      &s_set);
     s_has_key = s_set.authkey[0] != '\0';
     wipe(s_set.authkey, sizeof(s_set.authkey));
+    if (strcmp(host, s_set.ha.host) != 0) {
+        s_ha_learned = 0;   /* another ts.ha: what the last one resolved to says nothing about it */
+    }
 }
 
 /* ---- status ---- */
@@ -394,19 +403,25 @@ static bool tunnel_up(void)
     return up;
 }
 
-/* Home Assistant's node in the netmap: its address, how it's reached, and the URL while connected
- * through the tunnel. */
+/* Home Assistant's tailnet endpoint (ts.ha's address, or the one its name last resolved to), and its node
+ * among the peers: its address, how it's reached, and the URL while the tunnel carries it there, that is
+ * while it's one of the WireGuard netif's peers. The control connection doesn't count: WireGuard carries on
+ * while MicroLink reconnects that. */
 static void ha_route(ts_status_t *st)
 {
     if (!s_set.ha.host[0]) {
         return;
     }
     st->ha_path = "absent";
-    if (!s_ml) {
-        return;
+    uint32_t ip = s_set.ha.is_ip ? s_set.ha.ip : s_ml ? microlink_resolve(s_ml, s_set.ha.host) : 0;
+    if (ip && !s_set.ha.is_ip) {
+        s_ha_learned = ip;
     }
-    uint32_t ip = s_set.ha.is_ip ? s_set.ha.ip : microlink_resolve(s_ml, s_set.ha.host);
-    if (!ip) {
+    uint32_t endpoint = s_set.ha.is_ip ? s_set.ha.ip : s_ha_learned;
+    if (endpoint) {
+        ts_url(endpoint, s_set.ha.port, st->ha_tailnet, sizeof(st->ha_tailnet));
+    }
+    if (!s_ml || !ip) {
         return;
     }
     st->ha_ip = ip;
@@ -415,7 +430,7 @@ static void ha_route(ts_status_t *st)
         microlink_peer_info_t peer = { 0 };
         if (microlink_get_peer_info(s_ml, i, &peer) == ESP_OK && peer.vpn_ip == ip && peer.online) {
             st->ha_path = peer.direct_path ? "direct" : "derp";
-            if (microlink_get_state(s_ml) == ML_STATE_CONNECTED && tunnel_up()) {
+            if (s_ml->peers[i].wg_peer_index >= 0 && tunnel_up()) {
                 ts_url(ip, s_set.ha.port, st->ha_url, sizeof(st->ha_url));
             }
             return;
@@ -457,22 +472,23 @@ static void refresh(void)
     }
 
     portENTER_CRITICAL(&s_lock);
-    bool changed = strcmp(st.ha_url, s_shown.ha_url) != 0;
+    bool reachable = strcmp(st.ha_url, s_shown.ha_url) != 0;
+    bool changed = reachable || strcmp(st.ha_tailnet, s_shown.ha_tailnet) != 0;
     s_shown = st;
     if (changed) {
         s_ha_epoch++;
     }
     portEXIT_CRITICAL(&s_lock);
-    if (changed) {
+    if (reachable) {
         /* Never the address: the status has it. */
         if (st.ha_url[0]) {
             ESP_LOGI(TAG, "Home Assistant reachable over the tailnet (%s)", st.ha_path);
         } else {
             ESP_LOGI(TAG, "Home Assistant not reachable over the tailnet");
         }
-        if (s_ha_fn) {
-            s_ha_fn(s_ha_arg);
-        }
+    }
+    if (changed && s_ha_fn) {
+        s_ha_fn(s_ha_arg);
     }
 }
 
@@ -964,6 +980,17 @@ int muse_ts_status_json(char *out, size_t len)
     return ts_status_json(&st, out, len);
 }
 
+bool muse_ts_ha_tailnet_url(char *out, size_t len)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool ok = s_shown.ha_tailnet[0] != '\0';
+    if (ok) {
+        strlcpy(out, s_shown.ha_tailnet, len);
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return ok;
+}
+
 bool muse_ts_ha_url(char *out, size_t len)
 {
     portENTER_CRITICAL(&s_lock);
@@ -972,14 +999,32 @@ bool muse_ts_ha_url(char *out, size_t len)
         strlcpy(out, s_shown.ha_url, len);
     }
     portEXIT_CRITICAL(&s_lock);
+    if (ok) {
+        bool locked = ml_lwip_lock();
+        ok = muse_ts_lwip_tunnel_up();   /* the netif as it is now: the task's copy can be a second old */
+        ml_lwip_unlock(locked);
+    }
     return ok;
 }
 
-bool muse_ts_url_allowed(const char *url)
+bool muse_ts_tunnel_ifname(char *out, size_t len)
 {
-    char tunnel[TS_URL_MAX] = "";
-    muse_ts_ha_url(tunnel, sizeof(tunnel));
-    return ts_url_allowed(url, tunnel);
+    bool locked = ml_lwip_lock();
+    bool ok = muse_ts_lwip_tunnel_name(out, len);
+    ml_lwip_unlock(locked);
+    return ok;
+}
+
+int muse_ts_abort(const char *url)
+{
+    ts_ha_t ha;
+    if (!url || ts_ha_parse(url, &ha) != NULL || !ha.is_ip) {
+        return 0;
+    }
+    bool locked = ml_lwip_lock();
+    int n = muse_ts_lwip_abort(ha.ip);
+    ml_lwip_unlock(locked);
+    return n;
 }
 
 bool muse_ts_secret(const char *cmd, const char *value)

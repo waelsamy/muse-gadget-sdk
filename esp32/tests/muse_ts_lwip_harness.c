@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lwip/priv/tcp_priv.h"
 #include "lwip_default_hooks.h"   /* and through it muse_ts_lwip_hooks.h, as in lwIP's ip4.c */
 
 #define CHECK(cond)                                                                 \
@@ -37,6 +38,24 @@
     } while (0)
 
 struct netif *netif_list;
+struct tcp_pcb *tcp_active_pcbs;
+
+/* lwIP's tcp_abort(), as tcp_abandon() does it: off the list, then gone (its callback tells the socket). */
+static struct tcp_pcb *aborted[8];
+static int aborted_n;
+
+void tcp_abort(struct tcp_pcb *pcb)
+{
+    struct tcp_pcb **p = &tcp_active_pcbs;
+    while (*p && *p != pcb) {
+        p = &(*p)->next;
+    }
+    CHECK(*p == pcb);
+    *p = pcb->next;
+    pcb->next = (struct tcp_pcb *)(uintptr_t)1;   /* freed: never to be followed again */
+    CHECK(aborted_n < 8);
+    aborted[aborted_n++] = pcb;
+}
 
 /* ESP-IDF's own source routing hook: what it was asked, and its answer. */
 static struct netif *esp_answer;
@@ -207,6 +226,53 @@ static void cgnat_network(void)
     CHECK(route(&ANY, 0x64656667u) == &wg);
 }
 
+/* 4: the tunnel's lwIP name, "wg" and its number (what netif_find() and so SO_BINDTODEVICE take), only
+ * while it's up. */
+static void tunnel_name(void)
+{
+    char name[6];
+    netifs(0xC0A80114u, 0xFFFFFF00u, false, 0, 0);
+    CHECK(!muse_ts_lwip_tunnel_name(name, sizeof(name)));
+    netifs(0xC0A80114u, 0xFFFFFF00u, true, NETIF_FLAG_UP, 0x64400102u);
+    CHECK(!muse_ts_lwip_tunnel_name(name, sizeof(name)));
+    netifs(0xC0A80114u, 0xFFFFFF00u, true, UP_LINK, 0x64400102u);
+    wg.num = 3;
+    CHECK(muse_ts_lwip_tunnel_name(name, sizeof(name)) && !strcmp(name, "wg3"));
+    wg.num = 255;
+    CHECK(muse_ts_lwip_tunnel_name(name, sizeof(name)) && !strcmp(name, "wg255"));   /* IFNAMSIZ is 6 */
+}
+
+static struct tcp_pcb connection(uint32_t remote, uint16_t port, uint8_t type)
+{
+    struct tcp_pcb pcb = { .remote_port = port };
+    pcb.remote_ip.u_addr.ip4 = addr(remote);
+    pcb.remote_ip.type = type;
+    return pcb;
+}
+
+/* 5: every TCP connection to Home Assistant's tailnet address, the session's and a probe's, aborted, and
+ * nothing else: the LAN, another tailnet host, an IPv6 connection whatever its bytes. */
+static void abort_connections(void)
+{
+    static struct tcp_pcb session, lan, probe, v6, other;
+    session = connection(0x64656667u, 8123, IPADDR_TYPE_V4);
+    lan = connection(0xC0A8010Au, 8123, IPADDR_TYPE_V4);
+    probe = connection(0x64656667u, 8123, IPADDR_TYPE_V4);
+    v6 = connection(0x64656667u, 8123, IPADDR_TYPE_V6);
+    other = connection(0x64400102u, 443, IPADDR_TYPE_V4);
+    session.next = &lan;
+    lan.next = &probe;
+    probe.next = &v6;
+    v6.next = &other;
+    tcp_active_pcbs = &session;
+    CHECK(muse_ts_lwip_abort(0x64656667u) == 2);
+    CHECK(aborted_n == 2 && aborted[0] == &session && aborted[1] == &probe);
+    CHECK(tcp_active_pcbs == &lan && lan.next == &v6 && v6.next == &other && other.next == NULL);
+    CHECK(muse_ts_lwip_abort(0x64656667u) == 0);
+    tcp_active_pcbs = NULL;
+    CHECK(muse_ts_lwip_abort(0x64656667u) == 0 && aborted_n == 2);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -217,6 +283,8 @@ int main(int argc, char **argv)
     case 1: tunnel_up(); break;
     case 2: tunnel_not_usable(); break;
     case 3: cgnat_network(); break;
+    case 4: tunnel_name(); break;
+    case 5: abort_connections(); break;
     default: return 2;
     }
     return 0;

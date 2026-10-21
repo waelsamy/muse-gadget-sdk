@@ -106,7 +106,7 @@ static const char *TAG = "muse_ha";
 
 typedef enum { EV_OPEN, EV_CLOSE, EV_DATA, EV_CALL, EV_CONNECT, EV_DROP, EV_KICK, EV_ROOM, EV_NET, EV_NET_LOST } ev_kind_t;
 #if CONFIG_MUSE_HOME_TAILSCALE
-#define EV_TAILNET (EV_NET_LOST + 1)   /* Tailscale's way to Home Assistant came or went (muse_ts.h) */
+#define EV_TAILNET (EV_NET_LOST + 1)   /* Home Assistant's tailnet endpoint or its tunnel changed (muse_ts.h) */
 #endif
 
 typedef struct {
@@ -132,6 +132,9 @@ static struct {
     TaskHandle_t task;              /* running, or done with its answer not yet handed to ha.c */
     volatile bool done, answered;
     char url[HA_URL_MAX + 32];
+#if CONFIG_MUSE_HOME_TAILSCALE
+    char ifname[IFNAMSIZ];          /* a tailnet probe's: the tunnel's netif, which it's bound to */
+#endif
 } s_probe;
 static ha_state_t *s_over;          /* states the store's queue had no room for, newest per entity */
 static int s_over_n;
@@ -164,6 +167,13 @@ static struct {
     char url[URL_MAX];
     char room[HA_ID_MAX];
 } s_info;
+#if CONFIG_MUSE_HOME_TAILSCALE
+/* Home Assistant's tailnet endpoint (HA_SPEC 3.7, 4.2): the URL ha.c has as cfg.url_tailnet ("": none), the
+ * ws:// form its opens and probes go to, and the tunnel's state as ha.c was last told it. */
+static char s_tailnet[HA_URL_MAX];
+static char s_tailnet_ws[HA_URL_MAX + 32];
+static bool s_tailnet_up;
+#endif
 
 /* ---- settings ---- */
 
@@ -503,6 +513,14 @@ static void ws_stop(void)
     s_running = false;
 }
 
+#if CONFIG_MUSE_HOME_TAILSCALE
+/* url, an open's or a probe's, is the tailnet endpoint's. */
+static bool tailnet_url(const char *url)
+{
+    return s_tailnet_ws[0] && strcmp(url, s_tailnet_ws) == 0;
+}
+#endif
+
 static int ws_open(void *ctx, const char *url)
 {
     (void)ctx;
@@ -513,10 +531,18 @@ static int ws_open(void *ctx, const char *url)
         return -1;
     }
 #if CONFIG_MUSE_HOME_TAILSCALE
-    /* A plain ws:// tailnet address only through the tunnel, never on Wi-Fi with the token (muse_ts.h). */
-    if (!muse_ts_url_allowed(url)) {
-        ESP_LOGW(TAG, "not connecting: that tailnet address is reachable only while Tailscale's tunnel is up (ts.status)");
+    /* The tailnet only through its tunnel, the client's socket bound to the tunnel's netif, so nothing for that
+     * address leaves by the default route, a retransmission included, whatever the timing of the tunnel's
+     * events (HA_SPEC 4.2). The name is the client's from its init. */
+    static char client_if[IFNAMSIZ];
+    struct ifreq ifr = { 0 };
+    if (tailnet_url(url) && !muse_ts_tunnel_ifname(ifr.ifr_name, sizeof(ifr.ifr_name))) {
+        ESP_LOGW(TAG, "not connecting to the tailnet: its tunnel is down");
         return -1;
+    }
+    if (s_client && strcmp(ifr.ifr_name, client_if) != 0) {
+        esp_websocket_client_destroy(s_client);
+        s_client = NULL;
     }
 #endif
     /* Another endpoint gets a client of its own, made once its task is gone. esp_websocket_client_set_uri() keeps
@@ -541,11 +567,19 @@ static int ws_open(void *ctx, const char *url)
             .crt_bundle_attach = esp_crt_bundle_attach,
 #endif
         };
+#if CONFIG_MUSE_HOME_TAILSCALE
+        if (ifr.ifr_name[0]) {
+            cfg.if_name = &ifr;   /* copied */
+        }
+#endif
         s_client = esp_websocket_client_init(&cfg);
         if (!s_client) {
             return -1;
         }
         strlcpy(client_url, url, sizeof(client_url));
+#if CONFIG_MUSE_HOME_TAILSCALE
+        strlcpy(client_if, ifr.ifr_name, sizeof(client_if));
+#endif
         esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
     }
     s_gen++;
@@ -625,6 +659,11 @@ static int ws_send(void *ctx, const char *text, size_t len)
 static void ws_close(void *ctx)
 {
     (void)ctx;
+#if CONFIG_MUSE_HOME_TAILSCALE
+    if (s_tailnet[0] && !s_tailnet_up) {
+        muse_ts_abort(s_tailnet);   /* the tunnel is down: a connection there goes with an RST, not a FIN */
+    }
+#endif
     ws_stop();
 }
 
@@ -645,10 +684,19 @@ static bool probe_hello(const char *url)
     esp_transport_handle_t base = tls ? esp_transport_ssl_init() : esp_transport_tcp_init();
     esp_transport_handle_t ws = base ? esp_transport_ws_init(base) : NULL;
     bool answered = false;
+#if CONFIG_MUSE_HOME_TAILSCALE
+    struct ifreq ifr = { 0 };   /* the transport points at it until it's destroyed */
+#endif
     if (ws) {
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
         if (tls) {
             esp_transport_ssl_crt_bundle_attach(base, esp_crt_bundle_attach);
+        }
+#endif
+#if CONFIG_MUSE_HOME_TAILSCALE
+        if (s_probe.ifname[0]) {
+            strlcpy(ifr.ifr_name, s_probe.ifname, sizeof(ifr.ifr_name));
+            esp_transport_tcp_set_interface_name(base, &ifr);   /* bound to the tunnel's netif (HA_SPEC 4.2) */
         }
 #endif
         esp_transport_ws_set_path(ws, path[0] ? path : "/");
@@ -685,6 +733,12 @@ static int ws_probe(void *ctx, const char *url)
     if (s_probe.task || strlen(url) >= sizeof(s_probe.url)) {
         return -1;   /* one at a time: the last one hasn't reported */
     }
+#if CONFIG_MUSE_HOME_TAILSCALE
+    s_probe.ifname[0] = '\0';
+    if (tailnet_url(url) && !muse_ts_tunnel_ifname(s_probe.ifname, sizeof(s_probe.ifname))) {
+        return -1;   /* the tailnet only through its tunnel */
+    }
+#endif
     strlcpy(s_probe.url, url, sizeof(s_probe.url));
     s_probe.done = false;
     bool tls = strncmp(url, "wss://", 6) == 0;
@@ -912,6 +966,38 @@ static void quiet_host_logs(bool quiet)
     quieted = quiet;
 }
 
+#if CONFIG_MUSE_HOME_TAILSCALE
+/* muse_ts's tailnet endpoint, for ha.c's cfg.url_tailnet: "" while there's none (HA_SPEC 4.2). */
+static void tailnet_load(void)
+{
+    if (!muse_ts_ha_tailnet_url(s_tailnet, sizeof(s_tailnet))) {
+        s_tailnet[0] = '\0';
+    }
+    if (!s_tailnet[0] || !ha_ws_url(s_tailnet, s_tailnet_ws, sizeof(s_tailnet_ws))) {
+        s_tailnet_ws[0] = '\0';
+    }
+}
+
+/*
+ * The tunnel's state for ha.c (HA_SPEC 4.2): up only while muse_ts says Home Assistant's node is reachable
+ * through it at url_tailnet itself. Down, ha.c closes its connection there in this call, and ws_close() aborts
+ * it (an RST: lwIP would otherwise go on retransmitting what wasn't acknowledged, the token included, by
+ * whatever route is left); a tailnet probe in flight is aborted here, since ha.c only ignores its answer.
+ * Cheap and idempotent: the HA task calls it on every pass, so a down event lost on a full queue costs one
+ * pass at most.
+ */
+static void tailnet_update(void)
+{
+    char url[48];   /* "http://100.x.y.z:port" */
+    bool up = s_tailnet[0] && muse_ts_ha_url(url, sizeof(url)) && strcmp(url, s_tailnet) == 0;
+    if (!up && s_tailnet_up && s_probe.task && s_probe.ifname[0]) {
+        muse_ts_abort(s_tailnet);
+    }
+    s_tailnet_up = up;
+    ha_set_tailnet_up(up);
+}
+#endif
+
 /* ha_init with the settings as they are now (the token is copied there and wiped here). */
 static void apply_settings(void)
 {
@@ -936,11 +1022,22 @@ static void apply_settings(void)
         .log = ha_log,
         .seed = esp_random(),
     };
+#if CONFIG_MUSE_HOME_TAILSCALE
+    tailnet_load();
+    cfg.url_tailnet = s_tailnet;
+#endif
     ha_init(&cfg, &transport, &sink);
     memset(token, 0, TOKEN_MAX);
     free(token);
     bool has_remote = ha_has_remote();
+#if CONFIG_MUSE_HOME_TAILSCALE
+    s_tailnet_up = false;   /* ha_init starts with the tunnel down: its state now */
+    tailnet_update();
+    /* Home Assistant's tailnet address is private too */
+    quiet_host_logs(has_remote || private_url(url) || ha_has_tailnet());
+#else
     quiet_host_logs(has_remote || private_url(url));
+#endif
     portENTER_CRITICAL(&s_lock);
     s_info.remote = has_remote;
     portEXIT_CRITICAL(&s_lock);
@@ -989,25 +1086,27 @@ static void net_up(void)
 
 #if CONFIG_MUSE_HOME_TAILSCALE
 /*
- * Tailscale's way to Home Assistant changed (EV_TAILNET): when it's there, an offline link tries again
- * at once, and a link with an attempt under way tries again if that attempt ends offline. Nothing when
- * it went away: a kick resets the backoff, and there's nothing new to try. Never from AUTH_FAILED (a
- * rejected token isn't tried again, so it never adds to Home Assistant's ban count), and never a drop:
- * a stopped tunnel takes its connections with it (lwIP aborts those on its address), and Home
- * Assistant's pings catch a path that died with the tunnel still up.
+ * EV_TAILNET, and every pass of the HA task: the tunnel's state, and a new tailnet endpoint (another ts.ha,
+ * or another address its name resolves to). ha.h has no setter for that, so ha.c starts over with it as after
+ * any settings change: local first, one catalogue hand-off (HA_SPEC 4.2). What a tunnel coming up calls for,
+ * a try now or a probe round soon, ha.c does itself (ha_set_tailnet_up()).
  */
-static bool s_tailnet_kick;
-
-static void tailnet_kick(void)
+static void tailnet_check(void)
 {
-    ha_status_t st = ha_status();
-    if (!s_tailnet_kick || st == HA_CONNECTING || st == HA_AUTH) {
-        return;
-    }
-    s_tailnet_kick = false;
     char url[48];
-    if (st == HA_OFFLINE && muse_ts_ha_url(url, sizeof(url))) {   /* still there */
-        ha_kick();
+    if (!muse_ts_ha_tailnet_url(url, sizeof(url))) {
+        url[0] = '\0';
+    }
+    tailnet_update();
+    if (strcmp(url, s_tailnet) != 0) {
+        if (s_started) {
+            ESP_LOGI(TAG, "Home Assistant's tailnet address changed: starting over");
+        }
+        ha_stop();
+        apply_settings();
+        if (s_net) {
+            net_up();
+        }
     }
 }
 #endif
@@ -1084,8 +1183,7 @@ static void handle(ev_t *ev)
         break;
 #if CONFIG_MUSE_HOME_TAILSCALE
     case EV_TAILNET:
-        s_tailnet_kick = true;
-        tailnet_kick();
+        tailnet_check();
         break;
 #endif
     }
@@ -1106,9 +1204,15 @@ static void ha_task(void *arg)
     for (;;) {
         ev_t ev;
         if (xQueueReceive(s_q, &ev, pdMS_TO_TICKS(HA_TICK_MS)) == pdTRUE) {
+#if CONFIG_MUSE_HOME_TAILSCALE
+            tailnet_check();   /* before the event: a tunnel that went down meanwhile is down for it */
+#endif
             handle(&ev);
         }
         probe_collect();
+#if CONFIG_MUSE_HOME_TAILSCALE
+        tailnet_check();   /* and on every pass, HA_TICK_MS apart at most, before ha_tick() acts on an answer */
+#endif
         TickType_t now = xTaskGetTickCount();
         if (!s_net && now - net_check >= pdMS_TO_TICKS(NET_POLL_MS)) {
             net_check = now;
@@ -1126,9 +1230,6 @@ static void ha_task(void *arg)
             tick = now;
             ha_tick();
         }
-#if CONFIG_MUSE_HOME_TAILSCALE
-        tailnet_kick();
-#endif
         if (s_over_n) {
             flush_states();
         }
@@ -1198,11 +1299,16 @@ void ha_port_retry(void)
 }
 
 #if CONFIG_MUSE_HOME_TAILSCALE
-/* On the Tailscale task (muse_ts_set_ha_listener): post only. */
+/* On the Tailscale task (muse_ts_set_ha_listener): post only, never block, and to the front of the queue, so a
+ * tunnel that went down is acted on before socket data already queued (HA_SPEC 4.2). */
 static void on_tailnet(void *arg)
 {
     (void)arg;
-    post(EV_TAILNET);
+    ev_t ev = { .kind = EV_TAILNET };
+    char url[48];
+    if (s_q && xQueueSendToFront(s_q, &ev, 0) != pdTRUE && !muse_ts_ha_url(url, sizeof(url))) {
+        ESP_LOGE(TAG, "tailnet down event not queued");   /* the HA task's next pass finds it down anyway */
+    }
 }
 #endif
 

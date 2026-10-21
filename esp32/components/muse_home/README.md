@@ -343,8 +343,10 @@ reuse it. While a remote URL is set, the `esp-tls`, `transport_ws` and
 host they connect to; that hides those errors for Muse's own connections
 too. It needs log levels set per tag at run time: a build without
 `CONFIG_LOG_DYNAMIC_LEVEL_CONTROL`, or with `CONFIG_LOG_TAG_LEVEL_IMPL_NONE`,
-stops with an error in `port/ha_port.c`. HA_SPEC's tailnet endpoint isn't
-part of this port: nothing sets `url_tailnet`.
+stops with an error in `port/ha_port.c`. HA_SPEC's tailnet endpoint is only
+in the 86 panel's Tailscale build, which sets `url_tailnet` and the tunnel's
+state (`components/muse_ts/README.md`, Home Assistant); elsewhere nothing
+sets them.
 
 ## The AI link (not implemented)
 

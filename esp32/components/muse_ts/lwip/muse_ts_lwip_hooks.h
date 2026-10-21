@@ -40,6 +40,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define MUSE_TS_IN_TAILNET(addr) ((((uint32_t)(addr)) & 0xFFC00000UL) == 0x64400000UL)   /* 100.64.0.0/10 */
@@ -52,6 +53,14 @@ bool muse_ts_lwip_tunnel_up(void);
 
 /* Tailnet packets dropped since the start for want of the tunnel. */
 uint32_t muse_ts_lwip_dropped(void);
+
+/* With lwIP's core lock held: the tunnel's lwIP name ("wg" and its number, what netif_find() and so
+ * SO_BINDTODEVICE take) while it's up; false otherwise. */
+bool muse_ts_lwip_tunnel_name(char *out, size_t len);
+
+/* With lwIP's core lock held: aborts every TCP connection to ip (host order), an RST each, nothing more
+ * sent and nothing left to retransmit. Returns how many. */
+int muse_ts_lwip_abort(uint32_t ip);
 
 #ifdef ESP_IDF_LWIP_HOOK_FILENAME   /* lwIP's own sources, after lwipopts.h */
 #ifndef LWIP_HOOK_IP4_ROUTE_SRC

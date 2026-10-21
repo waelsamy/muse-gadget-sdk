@@ -490,6 +490,7 @@ static void status_text(void)
         .ha_ip = 0x64656667u,
         .ha_path = "direct",
         .ha_url = "http://100.101.102.103:8123",
+        .ha_tailnet = "http://100.101.102.103:8123",
         .key_expiry = 1793000000,
         .internal_free = 123456,
         .internal_min = 98765,
@@ -502,7 +503,8 @@ static void status_text(void)
               "{\"state\":\"connected\",\"enabled\":true,\"key\":true,\"joined\":true,\"ip\":\"100.64.1.2\","
               "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dbi\"},"
               "\"peers\":3,\"ha\":{\"addr\":\"100.101.102.103:8123\",\"ip\":\"100.101.102.103\",\"peer\":\"direct\","
-              "\"url\":\"http://100.101.102.103:8123\"},\"clock\":true,\"key_expiry\":1793000000,"
+              "\"url\":\"http://100.101.102.103:8123\",\"endpoint\":\"http://100.101.102.103:8123\"},"
+              "\"clock\":true,\"key_expiry\":1793000000,"
               "\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
     CHECK(!strstr(out, "tskey"));
     char line[56];
@@ -513,13 +515,27 @@ static void status_text(void)
     ts_status_json(&off, out, sizeof(out));
     CHECK(strstr(out, "\"state\":\"no auth key\",\"enabled\":false,\"key\":false"));
     CHECK(strstr(out, "\"ip\":\"\""));
-    CHECK(strstr(out, "\"peer\":\"\",\"url\":\"\""));
+    CHECK(strstr(out, "\"peer\":\"\",\"url\":\"\",\"endpoint\":\"\""));
     CHECK(strstr(out, "\"clock\":false,"));
     ts_status_line(&off, line, sizeof(line));
     CHECK_STR(line, "no auth key");
     ts_status_t nocode = { .state = "registering", .ip = 0x64400102u, .peers = 0 };
     ts_status_line(&nocode, line, sizeof(line));
     CHECK_STR(line, "registering 100.64.1.2 - 0 peers");
+
+    /* At its longest it still fits the console's 768 bytes (muse_input.c). */
+    ts_status_t longest = {
+        .state = "waiting for approval", .enabled = true, .key = true, .joined = true, .clock = true,
+        .ip = 0x647FFFFFu, .derp = 65535, .derp_code = "abcdefg", .peers = -2147483647, .ha_ip = 0x647FFFFFu,
+        .ha_path = "absent", .key_expiry = INT64_MIN, .internal_free = UINT32_MAX, .internal_min = UINT32_MAX,
+        .psram_free = UINT32_MAX,
+    };
+    memset(longest.name, 'n', sizeof(longest.name) - 1);
+    memset(longest.ha, 'h', sizeof(longest.ha) - 1);
+    memset(longest.ha_url, 'u', sizeof(longest.ha_url) - 1);
+    memset(longest.ha_tailnet, 't', sizeof(longest.ha_tailnet) - 1);
+    n = ts_status_json(&longest, out, sizeof(out));
+    CHECK(n > 0 && n < (int)sizeof(out));
 }
 
 /* 6: when a session may start, and when it sends the key. */
@@ -597,60 +613,6 @@ static void time_floor(void)
     CHECK(ts_clock_set(TS_CLOCK_SET_AFTER) && ts_clock_set(1800000000));
 }
 
-/* 9: which URLs Home Assistant's layer may open (muse_ts_url_allowed()): a plain tailnet address only when
- * it's the tunnel's host, read as lwIP's resolver reads a numeric host; TLS, names and other addresses
- * always. */
-static void home_assistant_urls(void)
-{
-    static const char TUNNEL[] = "http://100.101.102.103:8123";   /* muse_ts_ha_url()'s answer */
-    static const struct {
-        const char *url;
-        bool with_tunnel, without;   /* allowed with TUNNEL there, and with none */
-    } cases[] = {
-        { "ws://100.101.102.103:8123/api/websocket", true, false },
-        { "http://100.101.102.103:8123", true, false },
-        { "WS://100.101.102.103:8124/api/websocket", true, false },        /* its host, another port */
-        { "100.101.102.103:8123", true, false },                          /* no scheme: ha.c makes it ws:// */
-        { "ws://user:pw@100.101.102.103:8123/api/websocket", true, false },
-        { "ws://100.101.102.103", true, false },
-        { "ws://0x64656667:8123/api/websocket", true, false },             /* lwIP's other forms of it */
-        { "ws://1684366951:8123/api/websocket", true, false },
-        { "ws://5979334247:8123/api/websocket", true, false },             /* wraps to it, as in lwIP */
-        { "ws://100.6645351:8123/api/websocket", true, false },
-        { "ws://100.101.26215:8123/api/websocket", true, false },
-        { "ws://0144.0145.0146.0147:8123/api/websocket", true, false },
-        { "ws://[::ffff:100.101.102.103]:8123/api/websocket", true, false },
-        { "ws://100.64.1.2:8123/api/websocket", false, false },            /* another tailnet host */
-        { "ws://100.64.0.1/api/websocket", false, false },
-        { "ws://100.100.100.100/api/websocket", false, false },
-        { "ws://[fd7a:115c:a1e0::1]:8123/api/websocket", false, false },   /* Tailscale's IPv6: never MicroLink's */
-        { "ws://[FD7A:115C:A1E0:AB12::1]:8123", false, false },
-        { "ws://192.168.1.10:8123/api/websocket", true, true },            /* the LAN */
-        { "ws://100.63.255.255:8123", true, true },
-        { "ws://100.128.0.1:8123", true, true },
-        { "ws://[fd00::1]:8123", true, true },
-        { "ws://[::ffff:192.168.1.10]:8123", true, true },
-        { "ws://homeassistant.local:8123/api/websocket", true, true },     /* names: the route guard sees them */
-        { "ws://100.101.102.103.example.com/api/websocket", true, true },
-        { "ws://08.101.102.103/api/websocket", true, true },               /* not a number to lwIP either */
-        { "ws://100.256.102.103/api/websocket", true, true },
-        { "wss://100.64.1.2:8123/api/websocket", true, true },             /* TLS checks the certificate */
-        { "wss://example.ui.nabu.casa/api/websocket", true, true },
-        { "https://100.64.1.2", true, true },
-        { "ws://", true, true },
-        { "", true, true },
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        bool with = ts_url_allowed(cases[i].url, TUNNEL);
-        bool without = ts_url_allowed(cases[i].url, "");
-        if (with != cases[i].with_tunnel || without != cases[i].without || ts_url_allowed(cases[i].url, NULL) != without) {
-            fprintf(stderr, "%s: %d with the tunnel, %d without\n", cases[i].url, with, without);
-            exit(1);
-        }
-    }
-    CHECK(ts_url_allowed(NULL, TUNNEL));
-}
-
 /* 10: what a setup command never logs or echoes: ts.authkey however it's typed, and a tailnet key under any
  * command, or none at all (then the command itself is hidden: ts_holds_key). */
 static void secrets(void)
@@ -700,7 +662,6 @@ int main(int argc, char **argv)
     case 6: session_rules(); break;
     case 7: forwarding_hook(); break;
     case 8: time_floor(); break;
-    case 9: home_assistant_urls(); break;
     case 10: secrets(); break;
     default: return 2;
     }
