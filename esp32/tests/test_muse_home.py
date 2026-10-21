@@ -879,6 +879,8 @@ static inline const char *esp_err_to_name(esp_err_t err) { (void)err; return "er
 #define CONFIG_MUSE_HOME_HA_ROOM ""
 #define CONFIG_MUSE_HOME_HA_URL_REMOTE "https://example.ui.nabu.casa"
 #define CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 1
+#define CONFIG_LOG_DYNAMIC_LEVEL_CONTROL 1
+#define CONFIG_LOG_TAG_LEVEL_IMPL_CACHE_AND_LINKED_LIST 1
 """,
     # Every line, at every level, goes through fake_log.
     "esp_log.h": r"""
@@ -2312,8 +2314,8 @@ class HomeAssistantFailover(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-w", *flags, "-c", str(source),
                             "-o", str(objects[-1])], check=True, capture_output=True)
         # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning.
-        cls.binary = build(tmp, "ha_port_test", [HA_PORT_TESTS, HOME / "src/ha.c", *objects],
-                           [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", parser, JSON],
+        cls.includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", parser, JSON]
+        cls.binary = build(tmp, "ha_port_test", [HA_PORT_TESTS, HOME / "src/ha.c", *objects], cls.includes,
                            extra=["-Wno-unused-parameter"])
 
     @classmethod
@@ -2342,6 +2344,27 @@ class HomeAssistantFailover(unittest.TestCase):
         # ws_probe() resets s_probe.done: without that, the HA task would delete the next probe's task while it
         # connects and hand ha.c the last answer (the fake's vTaskDeleteWithCaps() asserts it ran first).
         self.run_case(6)
+
+    def test_the_port_needs_log_levels_per_tag(self):
+        # quiet_host_logs() would leave the Cloud host in the log, or quiet every tag, without them.
+        tmp = Path(self.tmp.name)
+        base = PORT_FAKE_HEADERS["sdkconfig.h"]
+        for name, config, builds in (
+            ("ok", base, True),
+            ("static", base.replace("#define CONFIG_LOG_DYNAMIC_LEVEL_CONTROL 1\n", ""), False),
+            ("none", base.replace("CONFIG_LOG_TAG_LEVEL_IMPL_CACHE_AND_LINKED_LIST", "CONFIG_LOG_TAG_LEVEL_IMPL_NONE"),
+             False),
+        ):
+            with self.subTest(config=name):
+                (tmp / name).mkdir(exist_ok=True)
+                (tmp / name / "sdkconfig.h").write_text(config)
+                ran = subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-fsyntax-only",
+                                      "-include", str(HERE / "host_compat.h"), f"-I{tmp / name}",
+                                      *(f"-I{d}" for d in self.includes), str(HOME / "port" / "ha_port.c")],
+                                     capture_output=True, text=True)
+                self.assertEqual(ran.returncode == 0, builds, ran.stderr)
+                if not builds:
+                    self.assertIn("CONFIG_MUSE_HOME_HA needs CONFIG_LOG_DYNAMIC_LEVEL_CONTROL", ran.stderr)
 
     def test_the_ha_task_hands_each_probe_answer_over(self):
         # The cases above run the HA task's loop themselves; the real one has to call probe_collect() too.

@@ -64,6 +64,12 @@
 #include "ha.h"
 #include "model.h"
 
+/* quiet_host_logs() keeps Home Assistant Cloud's host out of the log by setting three tags' levels at run time:
+ * without per-tag levels esp_log_level_set() does nothing, or sets every tag's level. */
+#if !CONFIG_LOG_DYNAMIC_LEVEL_CONTROL || CONFIG_LOG_TAG_LEVEL_IMPL_NONE
+#error "CONFIG_MUSE_HOME_HA needs CONFIG_LOG_DYNAMIC_LEVEL_CONTROL and per-tag levels (not CONFIG_LOG_TAG_LEVEL_IMPL_NONE)"
+#endif
+
 static const char *TAG = "muse_ha";
 
 #define NVS_NS "muse_home"

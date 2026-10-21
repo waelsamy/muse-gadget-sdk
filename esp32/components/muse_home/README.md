@@ -238,8 +238,10 @@ keep the LAN address's port for the cloud), and retries on one endpoint
 reuse it. While a remote URL is set, the `esp-tls`, `transport_ws` and
 `websocket_client` tags log nothing, since some of their errors name the
 host they connect to; that hides those errors for Muse's own connections
-too. HA_SPEC's tailnet endpoint isn't part of this port: nothing sets
-`url_tailnet`.
+too. It needs log levels set per tag at run time: a build without
+`CONFIG_LOG_DYNAMIC_LEVEL_CONTROL`, or with `CONFIG_LOG_TAG_LEVEL_IMPL_NONE`,
+stops with an error in `port/ha_port.c`. HA_SPEC's tailnet endpoint isn't
+part of this port: nothing sets `url_tailnet`.
 
 ## The AI link (not implemented)
 
