@@ -715,32 +715,76 @@ int main(int argc, char **argv) {
 # `>` lines and the BLE command characteristic alike.
 BLE_LOG_TESTS = r"""
 #include <assert.h>
+#include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *TAG = "muse_ble";
 static char logged[256];
+static char s_last[64];
 #define ESP_LOGI(tag, ...) ((void)(tag), (void)snprintf(logged, sizeof(logged), __VA_ARGS__))
 
-static void log_command(const char *cmd, const char *v, const char *res) {
-@GUARD@
-@LOG@
+@SECRETS@
+
+static void run_command(char *cmd) {
+@HEAD@
+    const char *res = "ok";
+@TAIL@
+}
+
+/* A line's secret, after the name and any separator, and the Home Assistant Cloud URL. */
+#define SECRET "s3cr3t-https://example.ui.nabu.casa"
+
+static void secret_line(const char *prefix, const char *name, const char *sep) {
+    char line[160];
+    snprintf(line, sizeof(line), "%s%s%s%s", prefix, name, sep, SECRET);
+    size_t len = strlen(line);
+    run_command(line);
+    if (strstr(logged, "s3cr3t") || strstr(logged, "nabu") || strstr(s_last, "s3cr3t") || strstr(s_last, "nabu")) {
+        printf("leaked: \"%s\" -> \"%s\" / \"%s\"\n", name, logged, s_last);
+        assert(0);
+    }
+    char want[32];
+    snprintf(want, sizeof(want), "cmd %s -> ok", name);
+    assert(!strcmp(logged, want));
+    snprintf(want, sizeof(want), "%s: ok", name);
+    assert(!strcmp(s_last, want));
+    for (size_t i = 0; i < len; i++) assert(line[i] == '\0');   /* gone once run */
 }
 
 int main(void) {
     static const char *const secrets[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token",
-                                           "hatch.token+" };
+                                           "hatch.token+", "ts.authkey" };
+    static const char *const seps[] = { "=", " ", ":", "\t", "", " = " };
+    static const char *const prefixes[] = { "", " ", ">", "> " };
     for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
-        log_command(secrets[i], "s3cr3t", "ok");
-        assert(strstr(logged, secrets[i]) && !strstr(logged, "s3cr3t"));
+        for (size_t j = 0; j < sizeof(seps) / sizeof(seps[0]); j++) {
+            for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+                secret_line(prefixes[k], secrets[i], seps[j]);
+            }
+        }
+        char upper[16];
+        for (size_t c = 0; c <= strlen(secrets[i]); c++) upper[c] = (char)toupper((unsigned char)secrets[i][c]);
+        char line[160];
+        snprintf(line, sizeof(line), "%s=%s", upper, SECRET);
+        run_command(line);
+        assert(!strstr(logged, "s3cr3t") && !strstr(s_last, "s3cr3t") && strstr(logged, secrets[i]));
     }
-    /* Any other command logs its value: only the guard keeps a secret out. */
-    static const char *const others[] = { "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host" };
+    /* Any other command logs its value and keeps its line: only the name makes a secret. */
+    static const char *const others[] = { "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host", "home.tz" };
     for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
-        log_command(others[i], "s3cr3t", "ok");
-        assert(strstr(logged, "=s3cr3t"));
+        char line[64];
+        snprintf(line, sizeof(line), "%s=s3cr3t", others[i]);
+        run_command(line);
+        char want[64];
+        snprintf(want, sizeof(want), "cmd %s=s3cr3t -> ok", others[i]);
+        assert(!strcmp(logged, want) && line[0] == others[i][0]);
     }
+    char line[64] = "wifi.ssid=ha.token";
+    run_command(line);
+    assert(!strcmp(logged, "cmd wifi.ssid=ha.token -> ok"));
     return 0;
 }
 """
@@ -2178,21 +2222,32 @@ class HomeBuildRules(unittest.TestCase):
 
 
 class TokenStaysOutOfLogs(unittest.TestCase):
-    """Home Assistant's token never reaches the log: muse_ble.c leaves a
-    secret command's value out of its log line (ha.remote's URL too), and
+    """Home Assistant's token never reaches the log: muse_ble.c names a
+    secret command (ha.remote's URL too) and nothing after the name, in its
+    log line and its STATUS result, whatever separator the line has, and
     src/ha.c logs what it sends but not the auth message."""
 
-    def test_command_log_leaves_the_token_out(self):
+    def test_a_secret_command_is_logged_and_kept_by_name_whatever_follows(self):
+        # muse_ble.c's own list, matcher, and the start and end of run_command(): everything a line goes through
+        # but the commands themselves.
         ble = (MUSE / "muse_ble.c").read_text()
+        secrets = re.search(r"^static const char \*const SECRET_COMMANDS\[\] = \{\n.*?^\};\n\n"
+                            r"(?:/\*.*?\*/\n)?^static const char \*secret_command\(const char \*line\)\n\{\n.*?^\}$",
+                            ble, re.M | re.S)
         run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S)
+        self.assertIsNotNone(secrets)
         self.assertIsNotNone(run)
-        guard = re.search(r"^ *bool secret = [^;]*;$", run.group(1), re.M)
-        log = re.search(r'^ *ESP_LOGI\(TAG, "cmd [^;]*;$', run.group(1), re.M)
-        self.assertIsNotNone(guard)
-        self.assertIsNotNone(log)
-        source = BLE_LOG_TESTS.replace("@GUARD@", guard.group(0)).replace("@LOG@", log.group(0))
+        head = run.group(1)[:run.group(1).index("    int n;\n")]
+        tail = run.group(1)[run.group(1).index("    /* Never echo"):run.group(1).index("    muse_state_poke();")]
+        source = (BLE_LOG_TESTS.replace("@SECRETS@", secrets.group(0)).replace("@HEAD@", head)
+                  .replace("@TAIL@", tail))
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([str(build(tmp, "ble_log", [source], []))], check=True)
+
+    def test_serial_setup_lines_take_the_same_path(self):
+        # The console's setup lines run through muse_ble_command(), so the same rule keeps their secrets.
+        console = (MUSE / "muse_input.c").read_text()
+        self.assertRegex(console, r"if \(line && !console_command\(line, whole\)\) \{\n\s*muse_ble_command\(line\);")
 
     def test_home_assistant_never_logs_its_auth_message(self):
         if not (JSON / "cJSON.c").exists():

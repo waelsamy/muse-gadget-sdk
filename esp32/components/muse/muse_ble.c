@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -128,8 +129,30 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
+/* Commands whose value is a secret, or private (the Home Assistant Cloud URL), by the name their line starts with,
+ * whatever follows it: '=', a space or nothing. Longer names first. ts.authkey is the Tailscale build's. */
+static const char *const SECRET_COMMANDS[] = {
+    "wifi.pass", "hatch.token+", "hatch.token", "ha.token+", "ha.token", "ha.remote", "ts.authkey",
+};
+
+/* The secret command a line holds (in any case, after any spaces or '>'), or NULL. */
+static const char *secret_command(const char *line)
+{
+    while (*line == ' ' || *line == '\t' || *line == '>') {
+        line++;
+    }
+    for (size_t i = 0; i < sizeof(SECRET_COMMANDS) / sizeof(SECRET_COMMANDS[0]); i++) {
+        if (strncasecmp(line, SECRET_COMMANDS[i], strlen(SECRET_COMMANDS[i])) == 0) {
+            return SECRET_COMMANDS[i];
+        }
+    }
+    return NULL;
+}
+
 static void run_command(char *cmd)
 {
+    size_t len = strlen(cmd);
+    const char *secret = secret_command(cmd);
     char *v = strchr(cmd, '=');
     if (v) {
         *v++ = '\0';
@@ -197,11 +220,13 @@ static void run_command(char *cmd)
         res = "error: unknown command or bad value";
     }
 
-    /* Never echo secrets back, nor the Home Assistant Cloud URL (private). */
-    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11) || !strncmp(cmd, "ha.token", 8)
-                  || !strncmp(cmd, "ha.remote", 9);
-    snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
-    ESP_LOGI(TAG, "cmd %s%s%s -> %s", cmd, secret ? "" : "=", secret ? "" : v, res);
+    /* Never echo or log a secret, nor the Home Assistant Cloud URL: a secret command's name alone, and its line goes. */
+    const char *shown = secret ? secret : cmd;
+    snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);
+    ESP_LOGI(TAG, "cmd %s%s%s -> %s", shown, secret ? "" : "=", secret ? "" : v, res);
+    if (secret) {
+        memset(cmd, 0, len);
+    }
     muse_state_poke();
 
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
