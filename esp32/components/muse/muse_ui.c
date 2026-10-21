@@ -20,7 +20,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -1453,11 +1452,7 @@ static void update_chrome(float now)
         int brightness = s_home_brightness >= 0 ? -1 : muse_settings_brightness();
         muse_home_set_status(brightness, w.state == MUSE_WIFI_CONNECTED ? w.rssi : 0);
 #if !CONFIG_MUSE_BOARD_SIMULATOR
-        time_t t = time(NULL);
-        struct tm tm;
-        if (t > 1700000000 && localtime_r(&t, &tm)) {   /* once SNTP has set the clock */
-            muse_home_set_clock(tm.tm_hour * 60 + tm.tm_min);
-        }
+        muse_home_set_clock(muse_home_clock_minutes());   /* no time until SNTP has set the clock */
 #endif
     }
 #endif

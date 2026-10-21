@@ -61,6 +61,27 @@ menu "Muse home panel"
             Home page, if the face was opened from it or the panel starts on
             it.
 
+    config MUSE_HOME_SNTP_SERVER
+        string "Time server (SNTP) besides the one DHCP offers"
+        depends on MUSE_HOME_PANEL
+        default "pool.ntp.org"
+        help
+            The Home header's clock comes from SNTP once the panel has an IP:
+            from the NTP server the network's DHCP offers, if it offers one
+            (CONFIG_LWIP_DHCP_GET_NTP_SRV, in the P4 overlays), and from this
+            one. lwIP asks again every hour. Empty: DHCP's server only.
+
+    config MUSE_HOME_TZ
+        string "Time zone (POSIX TZ string)"
+        depends on MUSE_HOME_PANEL
+        default ""
+        help
+            The Home header's time zone while NVS holds no tz (the home.tz
+            command sets one, and it wins even empty), as a POSIX TZ string:
+            <+04>-4 for the UAE (UTC+4, no daylight saving time), or
+            CET-1CEST,M3.5.0,M10.5.0/3 for Central Europe. Empty: UTC. A
+            string that isn't one is logged and UTC is used.
+
     config MUSE_HOME_LAB
         bool "Effects lab page"
         depends on MUSE_HOME_PANEL

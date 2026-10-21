@@ -18,10 +18,11 @@
 set(srcs)
 set(priv_includes)
 # Requirements don't follow the config: they're read before it's settled.
-set(priv_requires esp_timer nvs_flash esp_netif esp_event mbedtls tcp_transport http_parser)
+set(priv_requires esp_timer nvs_flash esp_netif esp_event lwip mbedtls tcp_transport http_parser)
 if(CONFIG_MUSE_HOME_PANEL)
     list(APPEND srcs
         "muse_home.c"
+        "muse_home_clock.c"
         "muse_home_store.c"
         "port/pace_device.c"
         "src/assist.c"

@@ -27,7 +27,7 @@
 #include "host/ble_store.h"
 
 #include "muse_chat.h"
-#if CONFIG_MUSE_HOME_HA
+#if CONFIG_MUSE_HOME_PANEL
 #include "muse_home.h"
 #endif
 #include "muse_link.h"
@@ -141,6 +141,9 @@ static void run_command(char *cmd)
 #if CONFIG_MUSE_HOME_HA
     char ha_res[48];
 #endif
+#if CONFIG_MUSE_HOME_PANEL
+    char clock_res[48];
+#endif
 
     if (!strcmp(cmd, "wifi.ssid")) {
         strlcpy(s_pending_ssid, v, sizeof(s_pending_ssid));
@@ -185,6 +188,10 @@ static void run_command(char *cmd)
 #if CONFIG_MUSE_HOME_HA
     } else if (muse_home_command(cmd, v, ha_res, sizeof(ha_res))) {
         res = ha_res;
+#endif
+#if CONFIG_MUSE_HOME_PANEL
+    } else if (muse_home_clock_command(cmd, v, clock_res, sizeof(clock_res))) {
+        res = clock_res;
 #endif
     } else {
         res = "error: unknown command or bad value";

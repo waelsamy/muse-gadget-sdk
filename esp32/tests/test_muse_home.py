@@ -1579,6 +1579,382 @@ int main(int argc, char **argv) {
 """
 
 
+# muse_home_clock.c's world, for CLOCK_TESTS: NVS, the station's netif, esp_netif's SNTP, esp_timer and the log.
+CLOCK_FAKE_HEADERS = {
+    "lvgl.h": FAKE_HEADERS["lvgl.h"],
+    "esp_err.h": PORT_FAKE_HEADERS["esp_err.h"],
+    "esp_log.h": PORT_FAKE_HEADERS["esp_log.h"],
+    "nvs.h": PORT_FAKE_HEADERS["nvs.h"],
+    "freertos/FreeRTOS.h": PORT_FAKE_HEADERS["freertos/FreeRTOS.h"],
+    # The zone and server defaults a test build can override with -D.
+    "sdkconfig.h": r"""
+#pragma once
+#define CONFIG_MUSE_HOME_PANEL 1
+#ifndef CONFIG_MUSE_HOME_TZ
+#define CONFIG_MUSE_HOME_TZ "<+04>-4"
+#endif
+#ifndef CONFIG_MUSE_HOME_SNTP_SERVER
+#define CONFIG_MUSE_HOME_SNTP_SERVER "pool.ntp.org"
+#endif
+#define CONFIG_LWIP_DHCP_GET_NTP_SRV 1
+#define CONFIG_LWIP_SNTP_MAX_SERVERS 2
+""",
+    "esp_netif.h": r"""
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+typedef struct esp_netif_obj esp_netif_t;
+typedef struct { struct { uint32_t addr; } ip, netmask, gw; } esp_netif_ip_info_t;
+typedef enum { IP_EVENT_STA_GOT_IP, IP_EVENT_STA_LOST_IP } ip_event_t;
+size_t esp_netif_get_nr_of_ifs(void);
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key);
+esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *ip);
+""",
+    "esp_netif_sntp.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <sys/time.h>
+#include "esp_err.h"
+#include "esp_netif.h"
+#include "sdkconfig.h"
+typedef void (*esp_sntp_time_cb_t)(struct timeval *tv);
+typedef struct esp_sntp_config {
+    bool smooth_sync, server_from_dhcp, wait_for_sync, start;
+    esp_sntp_time_cb_t sync_cb;
+    bool renew_servers_after_new_IP;
+    ip_event_t ip_event_to_renew;
+    size_t index_of_first_server, num_of_servers;
+    const char *servers[CONFIG_LWIP_SNTP_MAX_SERVERS];
+} esp_sntp_config_t;
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG(server) { .smooth_sync = false, .server_from_dhcp = false, \
+    .wait_for_sync = true, .start = true, .sync_cb = NULL, .renew_servers_after_new_IP = false, \
+    .ip_event_to_renew = IP_EVENT_STA_GOT_IP, .index_of_first_server = 0, .num_of_servers = 1, .servers = { server } }
+esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config);
+esp_err_t esp_netif_sntp_start(void);
+""",
+    "esp_sntp.h": r"""
+#pragma once
+#include <stdint.h>
+#include "lwip/ip_addr.h"
+const char *esp_sntp_getservername(uint8_t idx);
+const ip_addr_t *esp_sntp_getserver(uint8_t idx);
+""",
+    "lwip/ip_addr.h": r"""
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+typedef struct { uint32_t addr; } ip_addr_t;   /* host order, unlike lwIP's */
+#define ip_addr_isany(a) ((a) == NULL || (a)->addr == 0)
+static inline char *ipaddr_ntoa_r(const ip_addr_t *a, char *buf, int len) {
+    snprintf(buf, (size_t)len, "%u.%u.%u.%u", (unsigned)(a->addr >> 24), (unsigned)(a->addr >> 16 & 255),
+             (unsigned)(a->addr >> 8 & 255), (unsigned)(a->addr & 255));
+    return buf;
+}
+""",
+    "esp_timer.h": r"""
+#pragma once
+#include <stdint.h>
+#include "esp_err.h"
+typedef struct fake_timer *esp_timer_handle_t;
+typedef void (*esp_timer_cb_t)(void *arg);
+typedef struct { esp_timer_cb_t callback; void *arg; const char *name; } esp_timer_create_args_t;
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out);
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us);
+esp_err_t esp_timer_stop(esp_timer_handle_t t);
+""",
+}
+
+# muse_home_clock.c (included, for its statics) with time() on a clock of the harness's own.
+CLOCK_TESTS = r"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#define SET_AT 1792576987   /* 2026-10-21 10:03:07 UTC */
+static time_t now_s = 1000;   /* a clock nobody has set */
+time_t fake_time(time_t *t);
+#define time(t) fake_time(t)
+#include "muse_home_clock.c"
+#undef time
+time_t fake_time(time_t *t) {
+    if (t) *t = now_s;
+    return now_s;
+}
+
+/* ---- the log ---- */
+static char logs[1 << 16];
+static size_t logs_len;
+static int lines;
+void fake_log(const char *tag, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    int n = snprintf(logs + logs_len, sizeof(logs) - logs_len, "%s: %s\n", tag, line);
+    if (n > 0 && logs_len + (size_t)n < sizeof(logs)) logs_len += (size_t)n;
+    lines++;
+}
+static bool seen(const char *text) { return strstr(logs, text) != NULL; }
+
+/* ---- NVS ---- */
+static struct { bool used; char key[16]; char value[128]; } nvs[4];
+static int nvs_slot(const char *key, bool make) {
+    assert(strlen(key) <= 15);
+    for (int i = 0; i < 4; i++) {
+        if (nvs[i].used && !strcmp(nvs[i].key, key)) return i;
+    }
+    for (int i = 0; make && i < 4; i++) {
+        if (!nvs[i].used) {
+            nvs[i].used = true;
+            strcpy(nvs[i].key, key);
+            return i;
+        }
+    }
+    assert(!make);
+    return -1;
+}
+static void nvs_put(const char *key, const char *value) { strcpy(nvs[nvs_slot(key, true)].value, value); }
+static const char *nvs_value(const char *key) { int i = nvs_slot(key, false); return i < 0 ? NULL : nvs[i].value; }
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    (void)mode;
+    assert(!strcmp(ns, "muse_home"));
+    *h = 1;
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t h) { (void)h; }
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
+    (void)h;
+    int i = nvs_slot(key, false);
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (strlen(nvs[i].value) >= *len) return ESP_ERR_INVALID_SIZE;
+    strcpy(out, nvs[i].value);
+    return ESP_OK;
+}
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
+    (void)h;
+    assert(strlen(value) < sizeof(nvs[0].value));
+    nvs_put(key, value);
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+
+/* ---- the station's netif: none until Link starts Wi-Fi, and no esp_netif call may come before ---- */
+struct esp_netif_obj { int unused; };
+static struct esp_netif_obj sta;
+static size_t ifs;
+static uint32_t ip;
+size_t esp_netif_get_nr_of_ifs(void) { return ifs; }
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) {
+    assert(ifs);
+    return !strcmp(key, "WIFI_STA_DEF") ? &sta : NULL;
+}
+esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *info) {
+    assert(n == &sta);
+    memset(info, 0, sizeof(*info));
+    info->ip.addr = ip;
+    return ESP_OK;
+}
+
+/* ---- esp_netif's SNTP and lwIP's first server ---- */
+static esp_sntp_config_t sntp_cfg;
+static int sntp_inits, sntp_starts;
+static esp_err_t sntp_init_err;
+esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config) {
+    assert(ifs);
+    sntp_inits++;
+    if (sntp_init_err) return sntp_init_err;
+    sntp_cfg = *config;
+    return ESP_OK;
+}
+esp_err_t esp_netif_sntp_start(void) {
+    assert(sntp_inits && !sntp_init_err && ip);
+    sntp_starts++;
+    return ESP_OK;
+}
+static const char *server_name;
+static ip_addr_t server_addr;
+const char *esp_sntp_getservername(uint8_t idx) { assert(idx == 0); return server_name; }
+const ip_addr_t *esp_sntp_getserver(uint8_t idx) { assert(idx == 0); return &server_addr; }
+
+/* ---- esp_timer ---- */
+struct fake_timer { esp_timer_cb_t cb; void *arg; bool running; uint64_t period; };
+static struct fake_timer poll_timer;
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
+    poll_timer.cb = args->callback;
+    poll_timer.arg = args->arg;
+    *out = &poll_timer;
+    return ESP_OK;
+}
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t period_us) {
+    t->running = true;
+    t->period = period_us;
+    return ESP_OK;
+}
+esp_err_t esp_timer_stop(esp_timer_handle_t t) { t->running = false; return ESP_OK; }
+static void ticks(int n) {
+    while (n-- > 0 && poll_timer.running) poll_timer.cb(poll_timer.arg);
+}
+
+/* ---- the cases ---- */
+static const char *zone(void) { return getenv("TZ"); }
+
+/* POSIX TZ strings, and what isn't one (an Olson name above all). */
+static void zone_strings(void) {
+    static const char *const good[] = {
+        "", "UTC0", "<+04>-4", "GST-4", "EST5EDT", "EST5EDT,M3.2.0,M11.1.0", "CET-1CEST,M3.5.0,M10.5.0/3", "IST-5:30",
+        "<+0545>-5:45", "NZST-12NZDT,M9.5.0,M4.1.0/3", "GMT0BST,M3.5.0/1,M10.5.0", "<-03>3", "UTC0:00:00",
+        "EST5EDT4,J60/2:00:00,300/1", "abc+1", "ABCDEFGHIJ0",
+        "<+0123456>-12:34:56<+0123456>-11:34:56,M10.5.0/167:59:59,M3.5.0",   /* 63 characters */
+    };
+    static const char *const bad[] = {
+        "Asia/Dubai", "UTC", "<+04>", "<+04-4", "U0", "<ab>1", "UTC25", "UTC0:0", "UTC0:", "UTC0:60", "EST5EDT,M3.2.0",
+        "EST5EDT,M13.1.0,M11.1.0", "EST5EDT,M3.6.0,M11.1.0", "EST5EDT,M3.2.7,M11.1.0", "EST5EDT,J0,J365",
+        "EST5EDT,366,1", "EST5EDT,M3.2.0/168,M11.1.0", "EST5EDT,M3.2.0/-1,M11.1.0", "CET-1CEST,M3.5.0,M10.5.0/3x",
+        "<+04>-4,M3.2.0,M11.1.0",
+        "UTC 0", " UTC0", "UTC0 ", ":UTC0", "ABCDEFGHIJK0", "UTC0\"", "UTC0\\", "UTC0\n",
+        "<+0123456>-12:34:56<+0123456>-11:34:56,M10.5.0/167:59:59,M12.5.0",   /* 64 */
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        if (!tz_valid(good[i])) { printf("refused: %s\n", good[i]); abort(); }
+    }
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        if (tz_valid(bad[i])) { printf("taken: %s\n", bad[i]); abort(); }
+    }
+}
+
+/* Without a key the Kconfig zone; home.tz saves a zone and applies it at once; a key wins, even empty. */
+static void zone_settings(void) {
+    muse_home_clock_start();
+    assert(zone() && !strcmp(zone(), "<+04>-4") && !strcmp(s_tz, "<+04>-4") && !nvs_value("tz"));
+    assert(muse_home_clock_minutes() == -1);   /* nobody has set the clock */
+    now_s = SET_AT;
+    assert(muse_home_clock_minutes() == 14 * 60 + 3);
+    char res[48];   /* muse_ble.c's room for it */
+    assert(muse_home_clock_command("home.tz", "CET-1CEST,M3.5.0,M10.5.0/3", res, sizeof(res)) && !strcmp(res, "ok"));
+    assert(!strcmp(nvs_value("tz"), "CET-1CEST,M3.5.0,M10.5.0/3") && !strcmp(zone(), "CET-1CEST,M3.5.0,M10.5.0/3"));
+    assert(muse_home_clock_minutes() == 12 * 60 + 3);   /* summer time until 25 October */
+    assert(muse_home_clock_command("home.tz", "Asia/Dubai", res, sizeof(res)));
+    assert(!strcmp(res, "error: not a POSIX TZ (e.g. <+04>-4)"));
+    assert(!strcmp(nvs_value("tz"), "CET-1CEST,M3.5.0,M10.5.0/3") && muse_home_clock_minutes() == 12 * 60 + 3);
+    assert(muse_home_clock_command("home.tz", "", res, sizeof(res)) && !strcmp(res, "ok"));
+    assert(!strcmp(nvs_value("tz"), "") && !strcmp(zone(), "UTC0") && muse_home_clock_minutes() == 10 * 60 + 3);
+    assert(muse_home_clock_command("home.tz", NULL, res, sizeof(res)) && !strcmp(res, "ok") && !strcmp(zone(), "UTC0"));
+    assert(!muse_home_clock_command("home.tzx", "UTC0", res, sizeof(res)));
+    assert(!muse_home_clock_command("ha.url", "http://192.0.2.10:8123", res, sizeof(res)));
+    load_zone();   /* the next boot: the empty key over the Kconfig zone */
+    assert(!strcmp(zone(), "UTC0") && !strcmp(s_tz, ""));
+    nvs_put("tz", "<+04>-4");
+    load_zone();
+    assert(!strcmp(zone(), "<+04>-4") && muse_home_clock_minutes() == 14 * 60 + 3);
+    nvs_put("tz", "Asia/Dubai");
+    load_zone();
+    assert(!strcmp(zone(), "UTC0") && seen("time zone \"Asia/Dubai\" isn't a POSIX TZ string: UTC"));
+}
+
+/* SNTP is set up once the netif exists, taking DHCP's server, started once there's an address, and the first sync
+ * logs one line; until then no time. */
+static void sntp_sequence(void) {
+    muse_home_clock_start();
+    assert(poll_timer.running && poll_timer.period == 250000);
+    ticks(10);
+    assert(!sntp_inits);
+    ifs = 1;
+    ticks(1);
+    assert(sntp_inits == 1 && !sntp_starts && sntp_cfg.num_of_servers == 1);
+    assert(!strcmp(sntp_cfg.servers[0], "pool.ntp.org") && !sntp_cfg.start && !sntp_cfg.wait_for_sync);
+    assert(sntp_cfg.server_from_dhcp && sntp_cfg.renew_servers_after_new_IP && sntp_cfg.index_of_first_server == 1);
+    assert(sntp_cfg.ip_event_to_renew == IP_EVENT_STA_GOT_IP && sntp_cfg.smooth_sync && sntp_cfg.sync_cb);
+    ticks(20);
+    assert(sntp_inits == 1 && !sntp_starts);
+    ip = 0xc0a856d4;
+    ticks(1);
+    assert(sntp_starts == 1);
+    ticks(20);
+    assert(sntp_starts == 1 && poll_timer.running && !seen("clock set") && muse_home_clock_minutes() == -1);
+    char json[192];
+    muse_home_clock_json(json, sizeof(json));
+    assert(!strcmp(json, "{\"set\":false,\"time\":null,\"tz\":\"<+04>-4\",\"syncs\":0,\"ntp\":null}"));
+    server_addr.addr = 0xc0a85601;   /* DHCP's server: an address, no name */
+    now_s = SET_AT;
+    sntp_cfg.sync_cb(NULL);
+    ticks(1);
+    assert(seen("muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, 192.168.86.1)\n"));
+    int n = lines;
+    assert(!poll_timer.running);
+    ticks(10);
+    assert(lines == n && muse_home_clock_minutes() == 14 * 60 + 3);
+    muse_home_clock_json(json, sizeof(json));
+    assert(!strcmp(json, "{\"set\":true,\"time\":\"2026-10-21 14:03:07\",\"tz\":\"<+04>-4\",\"syncs\":1,"
+                         "\"ntp\":\"192.168.86.1\"}"));
+    server_name = "pool.ntp.org";   /* an hour on, our own */
+    sntp_cfg.sync_cb(NULL);
+    muse_home_clock_json(json, sizeof(json));
+    assert(strstr(json, "\"syncs\":2,\"ntp\":\"pool.ntp.org\"}"));
+    server_name = "a\"b\\c";
+    sntp_cfg.sync_cb(NULL);
+    muse_home_clock_json(json, sizeof(json));
+    assert(strstr(json, "\"ntp\":\"a?b?c\"}"));
+}
+
+/* A setup that fails is tried again on the next tick, with one warning. */
+static void sntp_retry(void) {
+    muse_home_clock_start();
+    ifs = 1;
+    sntp_init_err = ESP_FAIL;
+    ticks(5);
+    assert(sntp_inits == 5 && lines == 1 && seen("SNTP not set up (error): no clock yet"));
+    sntp_init_err = ESP_OK;
+    ip = 0xc0a856d4;
+    ticks(2);
+    assert(sntp_inits == 6 && sntp_starts == 1 && lines == 1);
+}
+
+/* The console's clock at its longest. */
+static void longest_json(void) {
+    memset(s_tz, 'A', sizeof(s_tz) - 1);
+    memset(s_server, '9', sizeof(s_server) - 1);
+    s_syncs = UINT32_MAX;
+    now_s = SET_AT;
+    char json[512];
+    printf("%d\n", muse_home_clock_json(json, sizeof(json)));
+}
+
+/* A Kconfig zone that isn't one, and no server of our own: UTC, and DHCP's server only. */
+static void bad_seeds(void) {
+    muse_home_clock_start();
+    assert(!strcmp(zone(), "UTC0") && !strcmp(s_tz, ""));
+    assert(seen("time zone \"Asia/Dubai\" isn't a POSIX TZ string: UTC"));
+    ifs = 1;
+    ticks(1);
+    assert(sntp_inits == 1 && sntp_cfg.num_of_servers == 0 && !sntp_cfg.renew_servers_after_new_IP);
+    assert(sntp_cfg.server_from_dhcp);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    unsetenv("TZ");
+    switch (atoi(argv[1])) {
+    case 0: zone_strings(); break;
+    case 1: zone_settings(); break;
+    case 2: sntp_sequence(); break;
+    case 3: sntp_retry(); break;
+    case 4: longest_json(); break;
+    case 5: bad_seeds(); break;
+    default: return 2;
+    }
+    return 0;
+}
+"""
+
+
 def build(tmp, name, sources, includes, defines=(), extra=()):
     main = Path(tmp) / f"{name}.c"
     main.write_text(sources[0])
@@ -1862,6 +2238,73 @@ class HomeAssistantFailover(unittest.TestCase):
         cap = re.search(r'if \(!strcmp\(line, "ha\.status"\)\) \{\n\s*size_t cap = (\d+);', console)
         self.assertIsNotNone(cap)
         self.assertLess(int(self.run_case(4)), int(cap.group(1)))
+
+
+class HomeClock(unittest.TestCase):
+    """muse_home_clock.c: the time zone (a POSIX TZ string, NVS's over the
+    Kconfig default, home.tz), SNTP set up before the station's address so
+    lwIP takes DHCP's NTP server and started once there is one, a line at the
+    first sync, no time until then, and the console's view of it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        fakes = tmp / "fakes"
+        for name, text in CLOCK_FAKE_HEADERS.items():
+            (fakes / name).parent.mkdir(parents=True, exist_ok=True)
+            (fakes / name).write_text(text)
+        includes = [fakes, HOME / "include", HOME]
+        cls.binary = build(tmp, "clock_test", [CLOCK_TESTS], includes)
+        cls.bad_seeds = build(tmp, "clock_seeds_test", [CLOCK_TESTS], includes,
+                              extra=['-DCONFIG_MUSE_HOME_TZ="Asia/Dubai"', '-DCONFIG_MUSE_HOME_SNTP_SERVER=""'])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case, binary=None):
+        return subprocess.run([str(binary or self.binary), str(case)], check=True, stdout=subprocess.PIPE,
+                              text=True).stdout
+
+    def test_posix_tz_strings_only(self):
+        self.run_case(0)
+
+    def test_home_tz_saves_and_applies_and_a_key_wins_even_empty(self):
+        self.run_case(1)
+
+    def test_sntp_takes_dhcps_server_starts_with_an_address_and_logs_the_first_sync(self):
+        self.run_case(2)
+
+    def test_a_failed_sntp_setup_is_retried_with_one_warning(self):
+        self.run_case(3)
+
+    def test_a_bad_kconfig_zone_is_utc_and_no_server_leaves_dhcps(self):
+        self.run_case(5, self.bad_seeds)
+
+    def test_console_status_fits_its_clock_buffer(self):
+        console = (MUSE / "muse_input.c").read_text()
+        cap = re.search(r"char clock\[(\d+)\];", console)
+        self.assertIsNotNone(cap)
+        self.assertLess(int(self.run_case(4)), int(cap.group(1)))
+
+    def test_built_and_started_on_the_panels(self):
+        kconfig = (HOME / "Kconfig").read_text()
+        for symbol, default in (("MUSE_HOME_SNTP_SERVER", '"pool.ntp.org"'), ("MUSE_HOME_TZ", '""')):
+            block = kconfig[kconfig.index(f"config {symbol}\n"):]
+            block = block[:block.index("\n\n")]
+            self.assertIn("depends on MUSE_HOME_PANEL", block)
+            self.assertIn(f"default {default}", block)
+        self.assertIn("<+04>-4", kconfig)
+        self.assertIn('"muse_home_clock.c"', (HOME / "CMakeLists.txt").read_text())
+        app = (MUSE / "muse_app.c").read_text()
+        run = re.search(r"^void muse_app_run\(const muse_board_t \*board\)\n\{\n(.*?)^\}$", app, re.M | re.S)
+        self.assertIsNotNone(run)
+        # Before Link's Wi-Fi can have an address, so lwIP takes DHCP's NTP server.
+        self.assertLess(run.group(1).index("muse_home_clock_start();"), run.group(1).index("board->init()"))
+        ui = (MUSE / "muse_ui.c").read_text()
+        self.assertIn("muse_home_set_clock(muse_home_clock_minutes());", ui)
+        self.assertNotIn("1700000000", ui)
 
 
 if __name__ == "__main__":

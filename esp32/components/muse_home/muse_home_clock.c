@@ -1,0 +1,343 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * The Home header's clock. SNTP through esp_netif, set up as soon as the
+ * station's netif exists, so that lwIP takes the NTP server the network's DHCP
+ * offers (CONFIG_LWIP_DHCP_GET_NTP_SRV, in the P4 overlays), and started once
+ * the station has an IP, with CONFIG_MUSE_HOME_SNTP_SERVER beside DHCP's
+ * server. lwIP asks again every CONFIG_LWIP_SNTP_UPDATE_DELAY (an hour); once
+ * set, corrections slew the clock rather than step it. The time zone is a
+ * POSIX TZ string from NVS (namespace muse_home, key tz: a key that exists
+ * wins, even empty) or CONFIG_MUSE_HOME_TZ, empty for UTC; home.tz saves one
+ * and applies it at once.
+ */
+#include "muse_home.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_sntp.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "lwip/ip_addr.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "muse_home";
+
+#define NVS_NS "muse_home"
+#define TZ_KEY "tz"
+#define TZ_MAX 64               /* the zone, NUL included */
+#define SERVER_MAX 48
+#define POLL_US (250 * 1000)    /* the netif, then an IP, then the first sync: the setup waits on each in turn */
+#define CLOCK_VALID_AFTER 1700000000   /* 2023-11-14: a time before it is one nobody has set */
+
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static char s_tz[TZ_MAX];               /* the zone applied, "" for UTC */
+static char s_server[SERVER_MAX];       /* the server SNTP asks first, as of the last sync */
+static volatile uint32_t s_syncs;       /* SNTP syncs since boot */
+static esp_timer_handle_t s_poll;
+static bool s_sntp_ready, s_sntp_started, s_warned;
+
+/* ---- the time zone ---- */
+
+/* Up to `digits` digits making at most `max`: the number, or -1. */
+static int tz_num(const char **p, int digits, int max)
+{
+    int n = 0, k = 0;
+    while (k < digits && isdigit((unsigned char)**p)) {
+        n = n * 10 + *(*p)++ - '0';
+        k++;
+    }
+    return k && n <= max ? n : -1;
+}
+
+/* A name: 3 to 10 letters, or <...> holding 3 to 10 letters, digits, '+' and '-'. */
+static const char *tz_name(const char *p)
+{
+    bool quoted = *p == '<';
+    const char *start = p + quoted, *e = start;
+    while (isalpha((unsigned char)*e) || (quoted && (isdigit((unsigned char)*e) || *e == '+' || *e == '-'))) {
+        e++;
+    }
+    if (e - start < 3 || e - start > 10 || (quoted && *e != '>')) {
+        return NULL;
+    }
+    return e + quoted;
+}
+
+/* hh[:mm[:ss]], the hours up to `max_h`, and a sign first if `sign`. */
+static const char *tz_time(const char *p, int max_h, bool sign)
+{
+    p += sign && (*p == '+' || *p == '-');
+    if (tz_num(&p, max_h > 99 ? 3 : 2, max_h) < 0) {
+        return NULL;
+    }
+    for (int i = 0; i < 2 && *p == ':'; i++) {
+        const char *start = ++p;
+        if (tz_num(&p, 2, 59) < 0 || p - start != 2) {
+            return NULL;
+        }
+    }
+    return p;
+}
+
+/* Jn (1-365), n (0-365) or Mm.w.d, and an optional /time (unsigned, as libc reads it). */
+static const char *tz_date(const char *p)
+{
+    if (*p == 'M') {
+        p++;
+        if (tz_num(&p, 2, 12) < 1 || *p++ != '.' || tz_num(&p, 1, 5) < 1 || *p++ != '.' || tz_num(&p, 1, 6) < 0) {
+            return NULL;
+        }
+    } else {
+        bool julian = *p == 'J';
+        p += julian;
+        if (tz_num(&p, 3, 365) < (julian ? 1 : 0)) {
+            return NULL;
+        }
+    }
+    return *p == '/' ? tz_time(p + 1, 167, false) : p;
+}
+
+/* POSIX TZ: std offset [dst [offset] [,start[/time],end[/time]]]. Empty is UTC. */
+static bool tz_valid(const char *tz)
+{
+    if (strlen(tz) >= TZ_MAX) {
+        return false;
+    }
+    if (!*tz) {
+        return true;
+    }
+    const char *p = tz_name(tz);
+    p = p ? tz_time(p, 24, true) : NULL;
+    if (p && *p) {
+        p = tz_name(p);
+        if (p && *p && *p != ',') {
+            p = tz_time(p, 24, true);
+        }
+        if (p && *p == ',') {
+            p = tz_date(p + 1);
+            p = p && *p == ',' ? tz_date(p + 1) : NULL;
+        }
+    }
+    return p && !*p;
+}
+
+static void apply_zone(const char *tz)
+{
+    portENTER_CRITICAL(&s_lock);
+    strlcpy(s_tz, tz, sizeof(s_tz));
+    portEXIT_CRITICAL(&s_lock);
+    setenv("TZ", *tz ? tz : "UTC0", 1);
+    tzset();
+}
+
+/* NVS's zone if it has one, else the Kconfig default; UTC for one that isn't valid. */
+static void load_zone(void)
+{
+    char tz[TZ_MAX] = "";
+    size_t n = sizeof(tz);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_str(h, TZ_KEY, tz, &n);
+        nvs_close(h);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        strlcpy(tz, CONFIG_MUSE_HOME_TZ, sizeof(tz));
+    } else if (err != ESP_OK) {
+        ESP_LOGW(TAG, "time zone unreadable (%s): UTC", esp_err_to_name(err));
+        tz[0] = '\0';
+    }
+    if (!tz_valid(tz)) {
+        ESP_LOGW(TAG, "time zone \"%s\" isn't a POSIX TZ string: UTC", tz);
+        tz[0] = '\0';
+    }
+    apply_zone(tz);
+}
+
+static esp_err_t save_zone(const char *tz)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_str(h, TZ_KEY, tz);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+/* ---- SNTP ---- */
+
+/* On lwIP's task, holding its lock: count, and note the server SNTP asks first (DHCP's is an address). */
+static void on_sync(struct timeval *tv)
+{
+    (void)tv;
+    char server[SERVER_MAX] = "";
+    const char *name = esp_sntp_getservername(0);
+    const ip_addr_t *addr = esp_sntp_getserver(0);
+    if (name) {
+        strlcpy(server, name, sizeof(server));
+    } else if (addr && !ip_addr_isany(addr)) {
+        ipaddr_ntoa_r(addr, server, sizeof(server));
+    }
+    for (char *c = server; *c; c++) {
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) {
+            *c = '?';
+        }
+    }
+    portENTER_CRITICAL(&s_lock);
+    strlcpy(s_server, server, sizeof(s_server));
+    s_syncs++;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static bool have_ip(void)
+{
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    return n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+/* Before the station has an IP: DHCP's NTP server goes to slot 0 and clears the others, so ours is put back in slot 1
+ * after every new address. */
+static bool sntp_setup(void)
+{
+    esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_MUSE_HOME_SNTP_SERVER);
+    cfg.num_of_servers = CONFIG_MUSE_HOME_SNTP_SERVER[0] ? 1 : 0;
+    cfg.start = false;
+    cfg.wait_for_sync = false;
+    cfg.smooth_sync = true;
+    cfg.sync_cb = on_sync;
+#if CONFIG_LWIP_DHCP_GET_NTP_SRV
+    cfg.server_from_dhcp = true;
+#if CONFIG_LWIP_SNTP_MAX_SERVERS > 1
+    cfg.renew_servers_after_new_IP = cfg.num_of_servers > 0;
+    cfg.index_of_first_server = 1;
+    cfg.ip_event_to_renew = IP_EVENT_STA_GOT_IP;
+#endif
+#endif
+    esp_err_t err = esp_netif_sntp_init(&cfg);
+    if (err != ESP_OK && !s_warned) {
+        s_warned = true;
+        ESP_LOGW(TAG, "SNTP not set up (%s): no clock yet", esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+
+static void log_clock_set(void)
+{
+    char when[24], tz[TZ_MAX], server[SERVER_MAX];
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
+    portENTER_CRITICAL(&s_lock);
+    memcpy(tz, s_tz, sizeof(tz));
+    memcpy(server, s_server, sizeof(server));
+    portEXIT_CRITICAL(&s_lock);
+    ESP_LOGI(TAG, "clock set: %s, time zone %s (SNTP, %s)", when, tz[0] ? tz : "UTC", server[0] ? server : "?");
+}
+
+/* From esp_timer's task until the first sync: the netif exists (Link has started Wi-Fi, so lwIP is up), then the
+ * station has an IP, then SNTP has set the clock. */
+static void clock_poll(void *arg)
+{
+    (void)arg;
+    if (!s_sntp_ready) {
+        s_sntp_ready = esp_netif_get_nr_of_ifs() > 0 && sntp_setup();
+        if (!s_sntp_ready) {
+            return;
+        }
+    }
+    if (!s_sntp_started) {
+        s_sntp_started = have_ip() && esp_netif_sntp_start() == ESP_OK;
+    } else if (s_syncs) {
+        log_clock_set();
+        esp_timer_stop(s_poll);
+    }
+}
+
+/* ---- the API ---- */
+
+void muse_home_clock_start(void)
+{
+    load_zone();
+    const esp_timer_create_args_t args = { .callback = clock_poll, .name = "muse_clock" };
+    if (esp_timer_create(&args, &s_poll) != ESP_OK || esp_timer_start_periodic(s_poll, POLL_US) != ESP_OK) {
+        ESP_LOGE(TAG, "clock not started");
+    }
+}
+
+int muse_home_clock_minutes(void)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    if (t < CLOCK_VALID_AFTER || !localtime_r(&t, &tm)) {
+        return -1;
+    }
+    return tm.tm_hour * 60 + tm.tm_min;
+}
+
+bool muse_home_clock_command(const char *cmd, const char *value, char *res, size_t len)
+{
+    if (strcmp(cmd, "home.tz") != 0) {
+        return false;
+    }
+    const char *tz = value ? value : "";
+    const char *out = "ok";
+    if (!tz_valid(tz)) {
+        out = "error: not a POSIX TZ (e.g. <+04>-4)";
+    } else if (save_zone(tz) != ESP_OK) {
+        out = "error: not saved";
+    } else {
+        apply_zone(tz);
+    }
+    snprintf(res, len, "%s", out);
+    return true;
+}
+
+int muse_home_clock_json(char *out, size_t len)
+{
+    char tz[TZ_MAX], server[SERVER_MAX], when[24] = "";
+    portENTER_CRITICAL(&s_lock);
+    memcpy(tz, s_tz, sizeof(tz));
+    memcpy(server, s_server, sizeof(server));
+    uint32_t syncs = s_syncs;
+    portEXIT_CRITICAL(&s_lock);
+    time_t t = time(NULL);
+    struct tm tm;
+    bool set = t >= CLOCK_VALID_AFTER && localtime_r(&t, &tm);
+    if (set) {
+        strftime(when, sizeof(when), "\"%Y-%m-%d %H:%M:%S\"", &tm);
+    }
+    return snprintf(out, len, "{\"set\":%s,\"time\":%s,\"tz\":\"%s\",\"syncs\":%u,\"ntp\":%s%s%s}",
+                    set ? "true" : "false", set ? when : "null", tz, (unsigned)syncs, server[0] ? "\"" : "",
+                    server[0] ? server : "null", server[0] ? "\"" : "");
+}

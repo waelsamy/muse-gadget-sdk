@@ -45,16 +45,19 @@ HOME_LVGL = ("LV_USE_SNAPSHOT", "LV_USE_MATRIX", "LV_USE_FLOAT", "LV_USE_VECTOR_
              "LV_USE_THORVG_INTERNAL", "LV_USE_SVG", "LV_USE_LOTTIE", "LV_USE_TINY_TTF",
              "LV_TINY_TTF_CACHE_GLYPH_CNT", "LV_USE_DRAW_SW_COMPLEX_GRADIENTS", "LV_GRADIENT_MAX_STOPS",
              "LV_DRAW_SW_SHADOW_CACHE_SIZE", "LV_DRAW_LAYER_SIMPLE_BUF_SIZE", "LV_DRAW_THREAD_STACK_SIZE")
+# The home pages' clock: SNTP takes the NTP server DHCP offers, with the
+# Kconfig one in a second slot (components/muse_home/muse_home_clock.c).
+HOME_SNTP = {"CONFIG_LWIP_DHCP_GET_NTP_SRV": "y", "CONFIG_LWIP_SNTP_MAX_SERVERS": "2"}
 # What a P4 panel's overlay may set: the board, its chip, flash and PSRAM, its
 # panel, the C6's ESP-Hosted and Bluetooth, the Wi-Fi access point choice,
-# LVGL's draw units, the vector avatar, the home pages' LVGL features, and the
-# 86 panel's relay level and watchdog. Everything else comes from the shared
-# overlays loaded before it.
+# LVGL's draw units, the vector avatar, the home pages' LVGL features and SNTP,
+# and the 86 panel's relay level and watchdog. Everything else comes from the
+# shared overlays loaded before it.
 BOARD_OVERLAY_KEY = re.compile(
     r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*|PARTITION_TABLE_CUSTOM_FILENAME"
     r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT"
     r"|HOMEHUB_WIFI_STRONGEST_AP|MUSE_VECTOR_AVATAR|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+|"
-    + "|".join(HOME_LVGL) + ")")
+    + "|".join(HOME_LVGL) + "|" + "|".join(key[len("CONFIG_"):] for key in HOME_SNTP) + ")")
 # Lines that had no effect in the build the 86 panel was verified with.
 DEAD = ("CONFIG_ESP_HOSTED=", "CONFIG_BT_NIMBLE_42_FEATURE_SUPPORT", "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM",
         "CONFIG_SPIRAM_IGNORE_NOTFOUND")
@@ -171,6 +174,8 @@ class P4OverlayTest(unittest.TestCase):
                     self.assertEqual(values[key], "y", key)
                 for key in HOME_LVGL:
                     self.assertIn(f"CONFIG_{key}", values)
+                for key, value in HOME_SNTP.items():
+                    self.assertEqual(values[key], value, key)
                 self.assertEqual(values["CONFIG_MUSE_VECTOR_AVATAR"], "y")
 
     def test_the_86_overlay_is_the_4bs_plus_relays_and_watchdog(self) -> None:

@@ -25,6 +25,9 @@
 #include "muse_board.h"
 #include "muse_ble.h"
 #include "muse_chat.h"
+#if CONFIG_MUSE_HOME_PANEL
+#include "muse_home.h"
+#endif
 #include "muse_input.h"
 #if CONFIG_MUSE_RELAYS
 #if CONFIG_MUSE_HOME_PANEL
@@ -73,6 +76,9 @@ void muse_app_run(const muse_board_t *board)
 {
     muse_board = board;
     ESP_LOGI(TAG, "board: %s", board->name);
+#if CONFIG_MUSE_HOME_PANEL
+    muse_home_clock_start();   /* before Wi-Fi has an address: SNTP takes the NTP server DHCP offers */
+#endif
     ESP_ERROR_CHECK(board->init());
     ESP_ERROR_CHECK(muse_settings_init());
     muse_settings_set_listener(on_setting);

@@ -37,7 +37,7 @@
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_console.h"
-#if CONFIG_MUSE_HOME_HA
+#if CONFIG_MUSE_HOME_PANEL
 #include "muse_home.h"
 #endif
 #include "muse_link.h"
@@ -737,8 +737,15 @@ static bool console_command(char *line, bool whole)
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
         if (json) {
             muse_ble_status_json(json, cap);
+#if CONFIG_MUSE_HOME_PANEL
+            char clock[192];   /* the zone and the NTP server's name at their longest */
+            muse_home_clock_json(clock, sizeof(clock));
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"clock\":%s,\"device\":%s}\n", muse_board->name,
+                   CHAT_OVER_SERIAL, clock, json);
+#else
             printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s}\n", muse_board->name,
                    CHAT_OVER_SERIAL, json);
+#endif
             fflush(stdout);
             free(json);
         }
@@ -824,12 +831,13 @@ static bool console_command(char *line, bool whole)
  * menu's Down / Select; 'p' sends a screenshot; 'z' / 'w' sleep and wake.
  * A line starting with '>' is a setup command, the same "key=value" text as
  * the BLE CMD characteristic, or one of the console's own: "status" prints
- * the device's state, "power" the battery meter (muse_battery.h) and
- * "power.reset" starts it over, "nap" sleeps and leaves Wi-Fi at once (as
- * two minutes asleep on battery would; 'w' rejoins), "face=" shows a face
- * (see set_face), "ha.status" prints Home Assistant's link (the other ha.*
- * commands are setup commands), and "chat=" sends a typed message to Hatch
- * (see chat_line and tools/muse/chat.py).
+ * the device's state (on the P4 panels with the clock: muse_home_clock_json),
+ * "power" the battery meter (muse_battery.h) and "power.reset" starts it
+ * over, "nap" sleeps and leaves Wi-Fi at once (as two minutes asleep on
+ * battery would; 'w' rejoins), "face=" shows a face (see set_face),
+ * "ha.status" prints Home Assistant's link (the other ha.* commands are setup
+ * commands), and "chat=" sends a typed message to Hatch (see chat_line and
+ * tools/muse/chat.py).
  */
 static void serial_task(void *arg)
 {

@@ -71,10 +71,33 @@ muse_home_page_t muse_home_page(void);
  * nothing changed. */
 void muse_home_set_status(int brightness, int rssi);
 /* Minutes since midnight for the Home header's clock; negative: no time shown
- * (the pages start so, until the host knows the time). */
+ * (the pages start so, until the clock is set: muse_home_clock_minutes()). */
 void muse_home_set_clock(int minutes);
 /* The Settings page's brightness slider moved: `pct` is 0..100. */
 void muse_home_set_brightness_cb(void (*cb)(int pct));
+
+/* ---- The clock: from any task ---- */
+
+/*
+ * SNTP for the Home header's clock: from the NTP server the network's DHCP
+ * offers, else CONFIG_MUSE_HOME_SNTP_SERVER, once the station has an IP, and
+ * again every hour. The time zone is a POSIX TZ string from NVS (namespace
+ * muse_home, key tz, set with home.tz) or CONFIG_MUSE_HOME_TZ; empty is UTC.
+ * Call once at boot, before Wi-Fi has an address, so DHCP's server is taken.
+ */
+void muse_home_clock_start(void);
+/* Minutes since local midnight, -1 while the clock hasn't been set. */
+int muse_home_clock_minutes(void);
+/* "home.tz" from the serial console or the BLE CMD characteristic: false when
+ * `cmd` isn't it. A POSIX TZ string ("<+04>-4"; empty: UTC) is saved and
+ * applied at once; `res` gets "ok" or "error: ...". */
+bool muse_home_clock_command(const char *cmd, const char *value, char *res, size_t len);
+/* {"set":true,"time":"2026-10-21 14:03:07","tz":"<+04>-4","syncs":1,
+ * "ntp":"pool.ntp.org"}: whether the clock is set and the local time (null
+ * until then), the zone ("" for UTC), SNTP syncs since boot and the server
+ * SNTP asks first (DHCP's address, else the Kconfig one; null before a sync).
+ * Returns snprintf's count. */
+int muse_home_clock_json(char *out, size_t len);
 
 /* ---- Entity store: home entities by Home Assistant style id ---- */
 
