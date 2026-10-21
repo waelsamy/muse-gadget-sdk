@@ -91,7 +91,13 @@ static const char *TAG = "muse_ha";
 #define WS_SEND_MS 5000         /* the client holds its lock while a big frame streams in */
 #define WS_NET_TIMEOUT_MS 9500  /* below ha.c's 10 s connect timeout: a stop never waits on a connect */
 #define PROBE_TASK "muse_ha_probe"
+#if CONFIG_MUSE_HOME_TAILSCALE
+/* A tailnet probe runs WireGuard's output path on its stack (ChaCha20-Poly1305, a mem_malloc and the send, under
+ * lwIP's core lock): 6 KB until the bench says how much it uses (CONFIG_MUSE_HOME_HA_DEBUG logs it). PSRAM. */
+#define PROBE_STACK (s_probe.ifname[0] ? 6144 : 4096)
+#else
 #define PROBE_STACK 4096        /* PSRAM: the probe never writes flash */
+#endif
 #define PROBE_STACK_TLS 8192    /* a wss:// LAN address: the mbedTLS handshake */
 #define PROBE_IO_MS 5000        /* connect, Upgrade, first frame: done in 15 s, within ha.c's 20 s */
 #define PROBE_MSG 128           /* HA's auth_required is about 50 bytes */
@@ -728,6 +734,9 @@ static void probe_task(void *arg)
 {
     (void)arg;
     s_probe.answered = probe_hello(s_probe.url);
+#if CONFIG_MUSE_HOME_HA_DEBUG
+    ESP_LOGI(TAG, "probe: %u bytes of stack never used", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+#endif
     s_probe.done = true;
     vTaskSuspend(NULL);   /* the HA task deletes it */
 }

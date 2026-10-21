@@ -769,11 +769,12 @@ static void probe_bound_and_aborted(void) {
     ts_up = true;
     tailnet_check();
     assert(ws_probe(NULL, TAILNET_WS) == 0 && !strcmp(s_probe.ifname, "wg3") && probes_started == 1);
+    assert(probe_stack == 6144 && probe_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));   /* WireGuard runs on it */
     ep_up[EP_T] = true;
     run_probe();
     assert(probes_to[EP_T] == 1 && !strcmp(probe_ifname, "wg3") && s_probe.answered);
     probe_collect();
-    assert(ws_probe(NULL, LOCAL_WS) == 0 && !s_probe.ifname[0]);   /* the LAN's isn't bound */
+    assert(ws_probe(NULL, LOCAL_WS) == 0 && !s_probe.ifname[0] && probe_stack == 4096);   /* the LAN's isn't bound */
     run_probe();
     assert(!strcmp(probe_ifname, ""));
     probe_collect();

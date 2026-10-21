@@ -295,7 +295,10 @@ The clock), the same in both builds.
   entries, and the tailnet packets the route guard dropped. With lwIP's core
   locking, whichever task sends into the tunnel encrypts there: Home
   Assistant's sends run WireGuard's ChaCha20-Poly1305 on `muse_ha` (6 KB) and
-  `muse_ha_ws` (4 KB), lwIP's ACKs and retransmissions on `tcpip` (4 KB, which
+  `muse_ha_ws` (4 KB), a tailnet fail-back probe's on `muse_ha_probe` (6 KB
+  in PSRAM, against 4 KB for the LAN's; it lives a few seconds, so no `mem`
+  line sees it: `CONFIG_MUSE_HOME_HA_DEBUG` logs what each probe left
+  unused), lwIP's ACKs and retransmissions on `tcpip` (4 KB, which
   `validate_config.cmake` requires).
 - **Direct paths.** A direct path to a peer is pinged every 5 s
   (`disco_heartbeat_ms`; MicroLink's default is 3 s). MicroLink trusts a
@@ -477,11 +480,13 @@ None of this has run on a panel or against a tailnet yet:
   core locking, Home Assistant's `muse_ha` (6 KB; 3.7 KB used without
   Tailscale) and `muse_ha_ws` (4 KB; 1.4 KB used), which now run WireGuard's
   output path (ChaCha20-Poly1305, a `mem_malloc`, the UDP send to
-  ESP-Hosted) inside each send. The `mem` lines give all three: check them
-  on the bench with Home Assistant connected over the tailnet, a big
-  catalogue syncing, and grow `muse_ha`'s and the client's stacks
-  (`TASK_STACK`, `WS_STACK` in `ha_port.c`) if fewer than about 1 KB is
-  left;
+  ESP-Hosted) inside each send, and `muse_ha_probe` (6 KB), whose SYN,
+  Upgrade and close frame do too. The `mem` lines give the first three, and
+  a `CONFIG_MUSE_HOME_HA_DEBUG` build's `probe: N bytes of stack never used`
+  each probe's: check them on the bench with Home Assistant connected over
+  the tailnet, a big catalogue syncing and a fail-back to the tailnet, and
+  grow the stacks (`TASK_STACK`, `WS_STACK`, `PROBE_STACK` in `ha_port.c`)
+  if fewer than about 1 KB is left;
 - the route guard on the panel (the host test runs `muse_ts_lwip_hooks.c`
   against a fake netif list, asked the way `ip4.c` asks, and the build test
   checks lwIP compiles it in the Tailscale build alone): that a tailnet
