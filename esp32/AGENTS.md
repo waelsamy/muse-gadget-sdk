@@ -369,14 +369,15 @@ own form and refuses the rest: `hatch.host` a host name or address,
 `user:password@`, query or fragment, `ha.room` an area id; `hatch.host` and
 `ha.url` refuse anything like a secret too, so a token pasted into the
 phone page's VM ID or Server field is never kept for STATUS to show.
-Any other line, secret, misspelled, unknown or refused, is logged by a name
-that looks like a command (a namespace and the lowercase letters after it),
-or `?`; the STATUS result holds only that name and the result, and every
-line is wiped. A serial line ends at a CR or an LF, so a terminal that
-sends CR alone never joins two. A new setup command's name goes in
-`COMMANDS` (or `NAMES`), and in `VALUE_LOGGED` only if its value is never a
-secret and the command checks its form: `tests/test_muse_home.py` checks
-the lists against the dispatchers. Docs and
+Any other line, secret, misspelled, unknown or refused, is logged by the
+command it starts with, else by its namespace alone (`wifi.pasiloveyou`
+shows `wifi.`) or a plain command's name, else `?`, so a misspelled
+secret's name run into its value shows none of it; the STATUS result holds
+only that name and the result, and every line is wiped. A serial line ends
+at a CR or an LF, so a terminal that sends CR alone never joins two. A new
+setup command's name goes in `COMMANDS` (or `NAMES`), and in `VALUE_LOGGED`
+only if its value is never a secret and the command checks its form:
+`tests/test_muse_home.py` checks the lists against the dispatchers. Docs and
 tests use placeholders: `https://example.ui.nabu.casa`, and for tailnet
 addresses `100.64.0.0/10`, `100.64.0.1`, `100.64.1.2`, `100.101.102.103` or
 `100.x.y.z`. `tests/test_muse_home.py` fails on any other Home Assistant

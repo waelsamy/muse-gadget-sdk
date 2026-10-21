@@ -172,15 +172,14 @@ static const char *const COMMANDS[] = {
     "ha.forget", "ha.status", "ha.req", "ha.test", "ha.drop", "ts.authkey", "sdk_token",
 };
 
-/* Any other name shows only if it looks like a command, as a misspelled one does: one of these namespaces and the
- * lowercase letters after it ("ha.tokn_x" shows "ha.tokn", "home.Abc" "home."), or one of these names exactly. Else
- * "?": a password or a token typed on its own looks like nothing here. */
+/* Any other name shows only what's known in it: the namespace it starts with, alone ("wifi.pasiloveyou", a misspelled
+ * secret's name run into its value, shows "wifi."), or one of these names exactly. Else "?": a password or a token
+ * typed on its own looks like nothing here. */
 static const char *const NAMESPACES[] = { "wifi.", "hatch.", "ha.", "home.", "ts.", "test." };
 static const char *const NAMES[] = { "volume", "speaker", "mic_gain", "brightness", "sleep", "status", "power" };
 
 static const char UNKNOWN_COMMAND[] = "error: unknown command or bad value";
 #define COMMAND_NAME_CHARS "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"
-#define COMMAND_NAME_MAX 16   /* longer than any command's name: a token pasted on its own, say */
 
 static bool listed(const char *const *list, size_t count, const char *name)
 {
@@ -201,12 +200,11 @@ static const char *line_start(const char *line)
     return line;
 }
 
-/* What a line shows of itself, past line_start(): the longest command its name starts with, else, if the name is no
- * longer than any command's, its namespace and the lowercase letters after it or one of NAMES, else "?". Ends what it
- * shows in the line. */
-static const char *shown_name(char *line)
+/* What a line shows of itself, past line_start(): the longest command its name starts with, else the namespace it
+ * starts with or the one of NAMES it is, else "?". Only those lists' own strings: nothing else the line holds. */
+static const char *shown_name(const char *line)
 {
-    char *name = line + (line_start(line) - line);
+    const char *name = line_start(line);
     size_t n = strspn(name, COMMAND_NAME_CHARS);
     const char *command = NULL;
     for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
@@ -218,21 +216,17 @@ static const char *shown_name(char *line)
     if (command) {
         return command;
     }
-    name[n] = '\0';
-    if (n > COMMAND_NAME_MAX) {
-        return "?";
-    }
     for (size_t i = 0; i < sizeof(NAMESPACES) / sizeof(NAMESPACES[0]); i++) {
-        size_t k = strlen(NAMESPACES[i]);
-        if (!strncmp(name, NAMESPACES[i], k)) {
-            while (name[k] >= 'a' && name[k] <= 'z') {
-                k++;
-            }
-            name[k] = '\0';
-            return name;
+        if (!strncmp(name, NAMESPACES[i], strlen(NAMESPACES[i]))) {
+            return NAMESPACES[i];
         }
     }
-    return listed(NAMES, sizeof(NAMES) / sizeof(NAMES[0]), name) ? name : "?";
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
+        if (strlen(NAMES[i]) == n && !strncmp(name, NAMES[i], n)) {
+            return NAMES[i];
+        }
+    }
+    return "?";
 }
 
 /* A value that may be logged: no '=' and no command's name, in any case, so no second command typed on the same line

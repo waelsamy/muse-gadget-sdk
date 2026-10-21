@@ -1893,7 +1893,8 @@ int ble_gatts_notify_custom(uint16_t conn_handle, uint16_t att_handle, struct os
 /* Any piece of a secret a line held. */
 static const char *const LEFT[] = {
     "fake-token", "token-0123", "example", "DUMMYSECRET", "Sunset", "beach", "abcd1234", "hunter2", "Passw0rd",
-    "DUMMYwifiPW", "pa/ss", "tskey", "DUMMYdummy", "CNTRL", "eyJ", "a1b2C3", "89abcdef01", "DUMMYpass",
+    "DUMMYwifiPW", "pa/ss", "tskey", "DUMMYdummy", "CNTRL", "eyJ", "a1b2C3", "89abcdef01", "DUMMYpass", "iloveyou",
+    "password1",
 };
 static void nothing_left(const char *what) {
     char status[512];
@@ -1972,31 +1973,53 @@ static void connect(void) {
     muse_ble_gap_event(&ev);
 }
 
-/* Misspelled and unknown lines, by a name that looks like a command; "?" for a password or a token on its own. */
+/* Misspelled and unknown lines, by a command they start with, else only their namespace or a plain command's name;
+ * "?" for a password or a token on its own. */
 static void unknown_lines(void) {
-    expect("ha.tokn=" TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
-    expect("ha.tokn " TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
-    expect("ha.tokn:" TOKEN, "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
-    expect("ha.remte " REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
-    expect("ha.remte=" REMOTE, "cmd ha.remte -> " UNKNOWN_HA, "ha.remte: " UNKNOWN_HA);
+    expect("ha.tokn=" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.tokn " TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.tokn:" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.remte " REMOTE, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.remte=" REMOTE, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
     expect("ha..token=" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
-    expect("ha.tokn_DUMMY12", "cmd ha.tokn -> " UNKNOWN_HA, "ha.tokn: " UNKNOWN_HA);
-    expect("wifi.pw-DUMMY123", "cmd wifi.pw -> " UNKNOWN, "wifi.pw: " UNKNOWN);
+    expect("ha.tokn_DUMMY12", "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("wifi.pw-DUMMY123", "cmd wifi. -> " UNKNOWN, "wifi.: " UNKNOWN);
     expect("home.DUMMYpw123", "cmd home. -> " UNKNOWN, "home.: " UNKNOWN);
     expect("test.DUMMY12345", "cmd test. -> " UNKNOWN, "test.: " UNKNOWN);
-    expect("hatch.tok+DUMMY1", "cmd hatch.tok -> " UNKNOWN, "hatch.tok: " UNKNOWN);
-    expect("ts.authk3y.DUMMY", "cmd ts.authk -> " UNKNOWN, "ts.authk: " UNKNOWN);
-    expect(" > ha.tokn\t" TOKEN, "cmd ha.tokn -> " UNKNOWN, "ha.tokn: " UNKNOWN);
-    expect("wifi.pas " PASS, "cmd wifi.pas -> " UNKNOWN, "wifi.pas: " UNKNOWN);
-    expect("hatch.tokn=" SDK, "cmd hatch.tokn -> " UNKNOWN, "hatch.tokn: " UNKNOWN);
-    expect("home.tx=" PASS, "cmd home.tx -> " UNKNOWN, "home.tx: " UNKNOWN);
+    expect("hatch.tok+DUMMY1", "cmd hatch. -> " UNKNOWN, "hatch.: " UNKNOWN);
+    expect("ts.authk3y.DUMMY", "cmd ts. -> " UNKNOWN, "ts.: " UNKNOWN);
+    expect(" > ha.tokn\t" TOKEN, "cmd ha. -> " UNKNOWN, "ha.: " UNKNOWN);
+    expect("wifi.pas " PASS, "cmd wifi. -> " UNKNOWN, "wifi.: " UNKNOWN);
+    expect("hatch.tokn=" SDK, "cmd hatch. -> " UNKNOWN, "hatch.: " UNKNOWN);
+    expect("home.tx=" PASS, "cmd home. -> " UNKNOWN, "home.: " UNKNOWN);
     expect("home.tzz=" PASS, "cmd home.tz -> " UNKNOWN, "home.tz: " UNKNOWN);   /* it may be home.tz with its value */
-    expect("test.loopbak " PASS, "cmd test.loopbak -> " UNKNOWN, "test.loopbak: " UNKNOWN);
-    expect("ts.authkye=" SDK, "cmd ts.authkye -> " UNKNOWN, "ts.authkye: " UNKNOWN);
+    expect("test.loopbak " PASS, "cmd test. -> " UNKNOWN, "test.: " UNKNOWN);
+    expect("ts.authkye=" SDK, "cmd ts. -> " UNKNOWN, "ts.: " UNKNOWN);
     expect("volume=" PASS, "cmd volume -> " UNKNOWN, "volume: " UNKNOWN);
     expect("status " PASS, "cmd status -> " UNKNOWN, "status: " UNKNOWN);
-    expect("ha.abcdefghijklm=" TOKEN, "cmd ha.abcdefghijklm -> " UNKNOWN_HA, "ha.abcdefghijklm: " UNKNOWN_HA);
-    expect("ha.abcdefghijklmn=" TOKEN, "cmd ? -> " UNKNOWN_HA, "?: " UNKNOWN_HA);
+    expect("ha.abcdefghijklm=" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("ha.abcdefghijklmn=" TOKEN, "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    expect("wifi.pasiloveyou", "cmd wifi. -> " UNKNOWN, "wifi.: " UNKNOWN);
+    expect("ha.tokepassword1", "cmd ha. -> " UNKNOWN_HA, "ha.: " UNKNOWN_HA);
+    /* Any secret command's name cut short and run into its value shows the namespace alone, or the command itself
+     * where the value completes it ("wifi.pas" "sword1"). */
+    static const char *const secret_names[] = { "wifi.pass", "hatch.token", "ha.token", "ha.remote", "ts.authkey" };
+    static const char *const values[] = { "iloveyou", "password1", "DUMMYwifiPW99", "hunter2", "Sunset" };
+    for (size_t i = 0; i < sizeof(secret_names) / sizeof(secret_names[0]); i++) {
+        size_t full = strlen(secret_names[i]);
+        int ns = (int)(strchr(secret_names[i], '.') - secret_names[i]) + 1;
+        for (int k = ns; k < (int)full; k++) {
+            for (size_t j = 0; j < sizeof(values) / sizeof(values[0]); j++) {
+                char line[64], log_line[96], kept[64];
+                const char *answer = strncmp(secret_names[i], "ha.", 3) ? UNKNOWN : UNKNOWN_HA;
+                snprintf(line, sizeof(line), "%.*s%s", k, secret_names[i], values[j]);
+                int shown = strncmp(line, secret_names[i], full) ? ns : (int)full;
+                snprintf(log_line, sizeof(log_line), "cmd %.*s -> %s", shown, secret_names[i], answer);
+                snprintf(kept, sizeof(kept), "%.*s: %s", shown, secret_names[i], answer);
+                expect(line, log_line, kept);
+            }
+        }
+    }
     static const char *const bare[] = {
         "abcd1234", "hunter2hunter", "hunter2hunter2xy", PASS, "Sunset2024 beach", "Passw0rd!", "Passw0rd=hunter2",
         TOKEN, SDK, REMOTE, "=" PASS, "SDK_TOKEN=" SDK, "Sdk_Token " SDK, "WIFI.PASS=" PASS, "Ha.token=" TOKEN,
@@ -2403,6 +2426,10 @@ static void serial_lines(void) {
     assert(strstr(logs, "muse_ble: cmd ts.authkey -> " UNKNOWN "\n"));
     assert(strstr(logs, "muse_ble: cmd hatch.host=hatch.local -> ok\n") && !strcmp(host_set, "hatch.local"));
     assert(strstr(logs, "muse_ble: cmd hatch.token -> ok\n"));
+    nothing_left("serial lines");
+    serial(">wifi.pasiloveyou\r>ha.tokepassword1\r");
+    assert(strstr(logs, "muse_ble: cmd wifi. -> " UNKNOWN "\n"));
+    assert(strstr(logs, "muse_ble: cmd ha. -> " UNKNOWN_HA "\n"));
     nothing_left("serial lines");
 }
 
