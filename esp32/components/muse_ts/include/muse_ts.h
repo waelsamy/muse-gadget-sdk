@@ -52,6 +52,10 @@ bool muse_ts_command(const char *cmd, const char *value, char *res, size_t len);
  * snprintf's length. */
 int muse_ts_status_json(char *out, size_t len);
 
+/* url's host is a tailnet address (100.64.0.0/10): Home Assistant's layer refuses one in ha.url, which would
+ * carry the token in clear by the default route whenever no session can run; ts.ha takes it. */
+bool muse_ts_url_in_tailnet(const char *url);
+
 /*
  * Home Assistant's tailnet endpoint, ha.c's cfg.url_tailnet (HA_SPEC 3.7, 4.2): "http://100.x.y.z:8123",
  * from ts.ha when it's an address, else the address a ts.ha name last resolved to among the tunnel's peers

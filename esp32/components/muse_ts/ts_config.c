@@ -116,6 +116,26 @@ static bool parse_ipv4(const char *s, uint32_t *out)
     return true;
 }
 
+bool ts_url_in_tailnet(const char *url)
+{
+    const char *p = url ? url : "";
+    const char *scheme = strstr(p, "://");
+    p = scheme ? scheme + 3 : p;
+    const char *at = strchr(p, '@');
+    if (at && at < p + strcspn(p, "/")) {
+        p = at + 1;
+    }
+    char host[16];
+    size_t n = strcspn(p, ":/");
+    if (n >= sizeof(host)) {
+        return false;
+    }
+    memcpy(host, p, n);
+    host[n] = '\0';
+    uint32_t ip;
+    return parse_ipv4(host, &ip) && ts_ip_in_tailnet(ip);
+}
+
 static bool starts_with(const char *s, const char *prefix)
 {
     size_t n = strlen(prefix);

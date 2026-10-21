@@ -376,6 +376,8 @@ HA_TAILNET_TESTS = r"""
 #define LOCAL_WS "ws://" LOCAL_HOST ":8123/api/websocket"
 
 /* ---- muse_ts, as Home Assistant's port sees it ---- */
+#include "ts_config.h"
+bool muse_ts_url_in_tailnet(const char *url) { return ts_url_in_tailnet(url); }
 static char ts_endpoint[48];   /* muse_ts_ha_tailnet_url(): "" none */
 static bool ts_up;             /* the tunnel to it: muse_ts_ha_url() answers ts_endpoint */
 static char ts_tunnel[48];     /* or this, the address the tunnel reaches, when it isn't ts_endpoint */
@@ -819,6 +821,31 @@ static void tunnel_elsewhere(void) {
     assert(s_tailnet_up);
 }
 
+/* 9: ha.url never takes a tailnet address, which is ts.ha's: whenever no session can run, the default route would
+ * carry the token there in clear. One stored before this rule, or a seed, is ignored and said so, never the address. */
+static void url_refuses_the_tailnet(void) {
+    char res[48];   /* muse_ble.c's room for it */
+    static const char *const tailnet[] = { TAILNET, "ws://100.64.0.1/api/websocket", "http://user@100.64.1.2:8123" };
+    for (size_t i = 0; i < sizeof(tailnet) / sizeof(tailnet[0]); i++) {
+        assert(muse_home_command("ha.url", tailnet[i], res, sizeof(res)));
+        assert(!strcmp(res, "error: a tailnet address goes in ts.ha") && !nvs_value("ha_url"));
+    }
+    assert(muse_home_command("ha.url", "http://100.128.0.1:8123", res, sizeof(res)));
+    assert(!strcmp(res, "ok: ha.connect applies it"));
+    assert(muse_home_command("ha.url", LOCAL, res, sizeof(res)) && !strcmp(nvs_value("ha_url"), LOCAL));
+    nvs_put("ha_url", TAILNET);
+    nvs_put("ha_token", TOKEN);
+    ts_up = true;
+    ha_port_start();
+    apply_settings();
+    assert(!ha_port_configured() && seen("ha_url is a tailnet address: ignored (ts.ha takes it)"));
+    assert(!strstr(status(), TAILNET_HOST));
+    ep_up[EP_L] = ep_up[EP_T] = true;
+    net_up();
+    run_for(5000);
+    assert(!opens[EP_T] && !opens[EP_L] && !probes_to[EP_T]);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -831,6 +858,7 @@ int main(int argc, char **argv) {
     case 6: open_needs_the_tunnel(); break;
     case 7: no_endpoint(); break;
     case 8: tunnel_elsewhere(); break;
+    case 9: url_refuses_the_tailnet(); break;
     default: return 2;
     }
     assert(!leaks && !tailnet_leaks && !strstr(logs, TAILNET_HOST) && !strstr(logs, "100.64.0.1"));
@@ -998,9 +1026,10 @@ class HomeAssistantTailnet(unittest.TestCase):
                            check=True, capture_output=True)
         # src/ha.c is the simulator's, which builds without -Wextra's unused-parameter warning; the world's
         # helpers the home pages' cases use and these don't are unused here.
-        includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", TS / "include", parser, home.JSON]
-        cls.binary = home.build(tmp, "ha_tailnet_test", [world + HA_TAILNET_TESTS, HOME / "src/ha.c", *objects],
-                                includes, extra=["-Wno-unused-parameter", "-Wno-unused-function"])
+        includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", TS / "include", TS, parser, home.JSON]
+        cls.binary = home.build(tmp, "ha_tailnet_test",
+                                [world + HA_TAILNET_TESTS, HOME / "src/ha.c", TS / "ts_config.c", *objects], includes,
+                                extra=["-Wno-unused-parameter", "-Wno-unused-function"])
 
     @classmethod
     def tearDownClass(cls):
@@ -1036,6 +1065,9 @@ class HomeAssistantTailnet(unittest.TestCase):
 
     def test_a_tunnel_to_another_address_is_down_for_url_tailnet(self):
         self.run_case(8)
+
+    def test_ha_url_refuses_a_tailnet_address_and_ignores_one_kept(self):
+        self.run_case(9)
 
     def test_the_ha_task_checks_the_tunnel_around_each_event(self):
         port = (HOME / "port" / "ha_port.c").read_text()

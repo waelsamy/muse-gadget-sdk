@@ -85,6 +85,10 @@ bool ts_ip_in_tailnet(uint32_t ip);
 /* "a.b.c.d" from a host-order address; out has room for 16 bytes. */
 void ts_ip_str(uint32_t ip, char *out);
 
+/* A URL ("scheme://", user info and port optional) whose host is a 100.64.0.0/10 address, as a dotted quad:
+ * one that belongs in ts.ha, not in ha.url. */
+bool ts_url_in_tailnet(const char *url);
+
 /*
  * Parses what ts.ha takes: an optional http:// or ws://, then a tailnet address or a host name, an
  * optional :port (8123 if none) and an optional trailing '/'. NULL when it's good (out filled), else

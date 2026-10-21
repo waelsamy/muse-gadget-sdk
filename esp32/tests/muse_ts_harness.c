@@ -360,6 +360,27 @@ static void ha_addresses(void)
     CHECK(ts_ha_parse("homeassistant", &ha) == NULL && !ha.is_ip && ha.port == TS_HA_PORT);
     CHECK(ts_ip_in_tailnet(0x64400000u) && ts_ip_in_tailnet(0x647FFFFFu));
     CHECK(!ts_ip_in_tailnet(0x643FFFFFu) && !ts_ip_in_tailnet(0x64800000u));
+
+    /* A URL Home Assistant's layer takes for ha.url, and whether its host is a tailnet address (ts.ha's). */
+    static const struct {
+        const char *url;
+        bool tailnet;
+    } urls[] = {
+        { "http://100.101.102.103:8123", true }, { "ws://100.64.0.1/api/websocket", true },
+        { "https://100.64.0.1", true }, { "http://user:pw@100.64.1.2:8123/", true }, { "100.101.102.103", true },
+        { "HTTP://100.101.102.103:8123", true }, { "http://192.168.1.10:8123", false },
+        { "http://100.128.0.1:8123", false }, { "http://100.63.255.255", false },
+        { "http://homeassistant.local:8123", false }, { "http://100.101.102.103.example:8123", false },
+        { "http://[fd7a:115c:a1e0::1]:8123", false }, { "http://user@host/100.101.102.103", false },
+        { "http://192.168.1.10/@100.64.0.1", false }, { "http://100.101.102.103/a@b", true }, { "", false },
+        { NULL, false },
+    };
+    for (size_t i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
+        if (ts_url_in_tailnet(urls[i].url) != urls[i].tailnet) {
+            fprintf(stderr, "%s: tailnet %d\n", urls[i].url ? urls[i].url : "(null)", !urls[i].tailnet);
+            exit(1);
+        }
+    }
 }
 
 /* 2: ts.name, ts.up and ts.down, ts.status, unknown and other commands. */

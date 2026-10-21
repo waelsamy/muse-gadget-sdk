@@ -109,11 +109,12 @@ Home Assistant already has the Tailscale add-on. Then:
    `ts.name`, `wifi.ssid`, `hatch.token`, `chat=`, none at all) is refused
    with `error: auth keys only as ts.authkey=KEY`, and only its command's
    name is logged.
-5. Keep `ha.url` the LAN address: Home Assistant's layer tries the tailnet
-   address by itself when the LAN address doesn't answer, before Home
-   Assistant Cloud, and only while the tunnel to it is up (Home Assistant,
-   below). The tunnel comes up once the panel has registered, which needs the
-   internet and Tailscale's control server.
+5. Keep `ha.url` the LAN address (it refuses a tailnet one: How it works,
+   the route guard): Home Assistant's layer tries the tailnet address by
+   itself when the LAN address doesn't answer, before Home Assistant Cloud,
+   and only while the tunnel to it is up (Home Assistant, below). The tunnel
+   comes up once the panel has registered, which needs the internet and
+   Tailscale's control server.
 6. The user whose token the panel holds must not be "local only" in Home
    Assistant: a 100.x address isn't on its local network.
 
@@ -324,8 +325,12 @@ The clock), the same in both builds.
   Tailscale on, with an auth key or a joined node key (refused or not), or a
   session that hasn't gone yet (`muse_ts_lwip_set_armed()`, after each pass
   of the task). Off (`ts.down`, `ts.forget`) or never set up, there's no
-  tailnet, and the panel routes 100.64.0.0/10 as the stock build does. One
-  cost while it holds: on a Wi-Fi network that itself uses 100.64.0.0/10
+  tailnet, and the panel routes 100.64.0.0/10 as the stock build does, so
+  `ha.url` refuses a tailnet address in this build (`error: a tailnet
+  address goes in ts.ha`) and ignores one kept from before, or a seed
+  (`muse_ha: ha_url is a tailnet address: ignored (ts.ha takes it)`): its
+  `ws://` would carry the token in clear by the default route. One cost
+  while it holds: on a Wi-Fi network that itself uses 100.64.0.0/10
   (some carrier hotspots), the panel can't reach that network's own hosts in
   it, its router's DNS among them (with the tunnel up, MicroLink's /10 netif
   takes them anyway): use another network, `ts.down`, or the stock build.

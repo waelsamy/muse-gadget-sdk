@@ -996,6 +996,11 @@ int muse_ts_status_json(char *out, size_t len)
     return ts_status_json(&st, out, len);
 }
 
+bool muse_ts_url_in_tailnet(const char *url)
+{
+    return ts_url_in_tailnet(url);
+}
+
 bool muse_ts_ha_tailnet_url(char *out, size_t len)
 {
     portENTER_CRITICAL(&s_lock);
