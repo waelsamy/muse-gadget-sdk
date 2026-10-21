@@ -338,11 +338,14 @@ end of both P4 overlays, which `simulator/lv_conf.h` mirrors
 store, Home Assistant's settings and how a command from Muse would reach the
 store (not built yet).
 
-Home Assistant's URL, token and room seeds (`CONFIG_MUSE_HOME_HA_URL`,
-`_TOKEN` and `_ROOM`) go only in a build directory's `sdkconfig`, never in
-`devices/`: a bin built with a token holds it. The panel keeps its settings
+Home Assistant's URL, token, room and Home Assistant Cloud seeds
+(`CONFIG_MUSE_HOME_HA_URL`, `_TOKEN`, `_ROOM` and `_URL_REMOTE`) go only in
+a build directory's `sdkconfig`, never in `devices/`: a bin built with a
+token holds it, and the Cloud URL is private. The panel keeps its settings
 in NVS (namespace `muse_home`), set with the `ha.*` setup commands, and never
-echoes or logs the token.
+echoes or logs the token or the Cloud URL. Docs and tests use placeholders
+(`https://example.ui.nabu.casa`); `tests/test_muse_home.py` fails on any
+other Home Assistant Cloud host or tailnet address in the tree.
 
 All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board

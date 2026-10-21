@@ -43,7 +43,7 @@ header doesn't start a talk: nothing on the panels connects its slot
 | `src/` | the pages: theme, caches, navigation, springs, the entity model, the five screens, the room picker, the assistant's surfaces, Home Assistant's protocol (`ha.c`) | generated from the room panel's desktop simulator, lvgl-sim-p4, by `tools/muse/sync_home.sh` (below) |
 | `muse_home.c` | starts the pages and bakes them in chunks from an LVGL timer | here |
 | `muse_home_store.c` | the entity store (`include/muse_home.h`), the model's backend in place of the simulator's `fake_backend.c` | here |
-| `port/ha_port.c` | Home Assistant on the device: WebSocket transport, the `muse_ha` task running `src/ha.c`, settings, catalogue cache, `ha.*` commands | here |
+| `port/ha_port.c` | Home Assistant on the device: WebSocket transport and fail-back probe, the `muse_ha` task running `src/ha.c`, settings, catalogue cache, `ha.*` commands | here |
 | `port/ext_ram_bss.py` | a build step that moves the component's zero-initialised statics to PSRAM (see Start-up and memory) | here |
 | `port/pace_device.c` | the clock and refresh hooks the pages use (`src/pace_api.h`): `esp_timer`, real refreshes, no frame-time model | here |
 | `port/model_extra.h` | the board's own entities after the demo ones: the 86 panel's relays | here |
@@ -143,16 +143,65 @@ else the Kconfig seed):
 | `ha_url` | `CONFIG_MUSE_HOME_HA_URL` | `>ha.url=http://192.168.1.10:8123` |
 | `ha_token` | `CONFIG_MUSE_HOME_HA_TOKEN` | `>ha.token=...`, `>ha.token+=...` (chunks, for BLE) |
 | `ha_room` | `CONFIG_MUSE_HOME_HA_ROOM` | `>ha.room=reception` (area id or name), or Settings > Room |
+| `ha_url_remote` | `CONFIG_MUSE_HOME_HA_URL_REMOTE` | `>ha.remote=https://<id>.ui.nabu.casa` (Home Assistant Cloud, below) |
 | `ha_cat` | | the catalogue cache: rooms and names show at boot, states "unknown" until the sync |
 
 The commands work over USB serial and the BLE CMD characteristic.
-`>ha.connect` applies a new URL or token, `>ha.forget` erases the three
-settings, `>ha.status` prints `@ha {...}` (never the token). The token is
-never echoed or logged. Seeds belong only in a build directory's
-`sdkconfig`, never in `devices/`: a bin built with a token seed holds it.
+`>ha.connect` applies a new URL, token or remote URL, `>ha.forget` erases
+the four settings, `>ha.status` prints `@ha {...}` (never the token or the
+remote URL). The token and the remote URL are never echoed or logged.
+Seeds belong only in a build directory's `sdkconfig`, never in `devices/`:
+a bin built with a token seed holds it, and the remote URL is private too.
 `CONFIG_MUSE_HOME_HA_DEBUG` adds `>ha.req=ID,on=1,level=30,ct=2700,sp=215`,
 `>ha.test=1|0` (light.storage_spot) and `>ha.drop`, and logs memory once a
 minute.
+
+### Home Assistant Cloud, the fallback
+
+With a Home Assistant Cloud (Nabu Casa) subscription, the panel can reach
+Home Assistant through its remote URL when the LAN address doesn't answer:
+
+```
+>ha.remote=https://<id>.ui.nabu.casa
+>ha.connect
+```
+
+The URL has to be `https://` or `wss://` (the panel checks the certificate
+against its bundle); `>ha.remote=` clears it and keeps it cleared over a
+seed. The same token is used on both. `@ha` says `"remote":true` and which
+endpoint the link uses (`"via":"local"` or `"remote"`), never the URL.
+
+What fails over (`src/ha.c`, HA_SPEC 3.7):
+
+- Two attempts in a row on the LAN address that fail before Home Assistant
+  answers (refused, unreachable, or nothing within 10 s) move the next one
+  to the cloud. A single failure doesn't, and neither does a rejected
+  token, which stops the panel as before (Home Assistant counts failed
+  logins).
+- On the cloud, any failure or drop sends the next attempt to the LAN
+  address first. A new IP address or a retry from the Settings row starts
+  over there too.
+- Online on the cloud, the panel checks the LAN address 1 minute later, then
+  after 2 and 4 minutes and every 5 (each ±20 %): a WebSocket Upgrade and
+  Home Assistant's `auth_required`, then a close frame, never the token, on
+  a short-lived task with its stack in PSRAM. Once Home Assistant answers
+  there and no call has been sent, answered or timed out for 3 s, the panel
+  reconnects on the LAN: about a second of "Connecting…".
+
+The Settings row names the endpoint while a fallback is set: "Connected ·
+local · 93 devices", "Connected via Home Assistant Cloud" (the count doesn't
+fit), "Connecting via Home Assistant Cloud…". Without one it reads as
+before ("Connected · 93 devices"). The Home header shows "Offline" only
+while Home Assistant isn't online, on either endpoint.
+
+Each endpoint gets its own `esp_websocket_client`: a switch destroys the
+old one once its task has ended (`esp_websocket_client_set_uri()` would
+keep the LAN address's port for the cloud), and retries on one endpoint
+reuse it. While a remote URL is set, the `esp-tls`, `transport_ws` and
+`websocket_client` tags log nothing, since some of their errors name the
+host they connect to; that hides those errors for Muse's own connections
+too. HA_SPEC's tailnet endpoint isn't part of this port: nothing sets
+`url_tailnet`.
 
 ## The AI link (not implemented)
 
@@ -212,6 +261,10 @@ Not verified yet:
 - An unpaired panel staying on the face at boot, a soak with the screen
   awake, a Home Assistant restart with the connection's current timeouts and
   pings, and anything on a 4B.
+- The Home Assistant Cloud fallback: the failover, the probe and the switch
+  back, the TLS session's memory, and the quiet esp-tls log with the
+  remote's host unresolvable. Host tests cover them against fakes
+  (`tests/test_muse_home.py`).
 
 Known gap: nothing in `esp32/` starts SNTP, so the system time is never set
 and the clock on the Home page shows 12:00.

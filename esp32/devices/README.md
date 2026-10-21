@@ -631,7 +631,10 @@ on the panel haven't been checked yet, so read those as what to expect. The
   then `ha.connect` (lines starting with `>` over USB serial, or the Muse
   app's command characteristic). They're kept in NVS, and the token is
   never echoed. Until then the Home page asks for it, or with
-  `CONFIG_MUSE_HOME_DEMO` shows a demo house that switches nothing. See
+  `CONFIG_MUSE_HOME_DEMO` shows a demo house that switches nothing. With
+  Home Assistant Cloud, `ha.remote=REMOTE_URL` (its `https://` remote URL)
+  adds a fallback, which the panel uses while Home Assistant doesn't answer
+  at its own URL and leaves once it does. See
   [`components/muse_home`](../components/muse_home/README.md).
 - **Power.** Neither panel turns itself off, so Settings has no Power off: a
   P4 wakes from deep sleep only on GPIO0 to GPIO15, and BOOT is GPIO35, so
