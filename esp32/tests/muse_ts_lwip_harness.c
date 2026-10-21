@@ -104,6 +104,7 @@ static void netifs(uint32_t wifi_ip, uint32_t wifi_mask, bool with_wg, uint8_t w
     netif_list = with_wg ? &wg : &wifi;
     esp_answer = &wifi;   /* a source address of Wi-Fi's, say */
     esp_calls = 0;
+    muse_ts_lwip_set_armed(true);   /* a session can run */
 }
 
 static const ip4_addr_t ANY = { 0 };
@@ -273,6 +274,28 @@ static void abort_connections(void)
     CHECK(muse_ts_lwip_abort(0x64656667u) == 0 && aborted_n == 2);
 }
 
+/* 6: no session can run (Tailscale off, or never set up): no tailnet, so 100.64.0.0/10 is ESP-IDF's to route,
+ * a carrier hotspot's router included, and lwIP's to forward; armed again, it's held again. */
+static void disarmed(void)
+{
+    netifs(0x64460105u, 0xFFFFFF00u, false, 0, 0);   /* Wi-Fi on a /24 inside 100.64.0.0/10 */
+    muse_ts_lwip_set_armed(false);
+    CHECK(!muse_ts_lwip_armed());
+    uint32_t dropped = muse_ts_lwip_dropped();
+    for (size_t i = 0; i < COUNT(TAILNET); i++) {
+        esp_calls = 0;
+        CHECK(route(&ANY, TAILNET[i]) == esp_answer && esp_calls == 1 && esp_dest == TAILNET[i]);
+        CHECK(LWIP_HOOK_IP4_CANFORWARD(NULL, TAILNET[i]) == -1);
+    }
+    esp_calls = 0;
+    CHECK(route(&ANY, 0x64460101u) == esp_answer && esp_calls == 1);   /* its router */
+    CHECK(muse_ts_lwip_dropped() == dropped);
+    check_elsewhere();
+    muse_ts_lwip_set_armed(true);
+    check_nowhere(&ANY, 0x64460101u);
+    CHECK(LWIP_HOOK_IP4_CANFORWARD(NULL, 0x64656667u) == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -285,6 +308,7 @@ int main(int argc, char **argv)
     case 3: cgnat_network(); break;
     case 4: tunnel_name(); break;
     case 5: abort_connections(); break;
+    case 6: disarmed(); break;
     default: return 2;
     }
     return 0;

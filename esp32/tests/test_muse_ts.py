@@ -196,6 +196,9 @@ class SessionDecisions(unittest.TestCase):
     def test_a_joined_panel_waiting_for_approval_isnt_switched(self):
         self.run_case(16)
 
+    def test_the_route_guard_holds_only_while_a_session_can_run(self):
+        self.run_case(17)
+
     def test_a_refused_first_key_waits_for_a_new_one(self):
         self.run_case(2)
 
@@ -356,6 +359,9 @@ class RouteGuard(unittest.TestCase):
 
     def test_aborting_takes_every_connection_to_that_address_and_nothing_else(self):
         self.run_case(5)
+
+    def test_without_a_session_that_can_run_the_tailnet_is_routed_normally(self):
+        self.run_case(6)
 
 
 # Home Assistant's port (components/muse_home/port/ha_port.c) in the Tailscale build, with src/ha.c, in the

@@ -143,6 +143,10 @@ void ts_settings_load(const ts_store_t *st, const char *seed_key, const char *se
 /* A session can start with an auth key, or without one once the panel has joined (its node key). */
 bool ts_can_start(bool has_key, bool joined);
 
+/* lwIP's tailnet hooks hold 100.64.0.0/10 while a session can run (Tailscale on, and a key or a joined node
+ * key: refused or not) or one hasn't gone yet (session); otherwise lwIP routes it as every other build does. */
+bool ts_guard_armed(bool enabled, bool has_key, bool joined, bool session);
+
 /*
  * The session sends the auth key when there is one and the panel hasn't joined, or key_turn says so:
  * a key ts.authkey just set, or the node key alone that didn't connect (muse_ts.c).

@@ -30,6 +30,7 @@
 #include "muse_ts_lwip_hooks.h"
 
 static volatile uint32_t s_dropped;
+static volatile bool s_armed;   /* a Tailscale session can run: muse_ts.c sets it, lwIP's task reads it */
 
 /* MicroLink's WireGuard netif (wireguardif_init() names it "wg"), while it's up with its tailnet address. */
 static struct netif *tunnel(void)
@@ -59,7 +60,7 @@ static struct netif s_nowhere = { .output = drop, .name = { 'n', 'o' } };
 
 struct netif *muse_ts_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
 {
-    if (dest && MUSE_TS_IN_TAILNET(lwip_ntohl(ip4_addr_get_u32(dest)))) {
+    if (s_armed && dest && MUSE_TS_IN_TAILNET(lwip_ntohl(ip4_addr_get_u32(dest)))) {
         struct netif *wg = tunnel();
         return wg ? wg : &s_nowhere;
     }
@@ -69,6 +70,16 @@ struct netif *muse_ts_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *des
 bool muse_ts_lwip_tunnel_up(void)
 {
     return tunnel() != NULL;
+}
+
+void muse_ts_lwip_set_armed(bool armed)
+{
+    s_armed = armed;
+}
+
+bool muse_ts_lwip_armed(void)
+{
+    return s_armed;
 }
 
 uint32_t muse_ts_lwip_dropped(void)

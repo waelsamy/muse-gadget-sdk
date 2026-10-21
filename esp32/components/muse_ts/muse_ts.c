@@ -860,10 +860,18 @@ static void keep_floor(void)
     s_floor = next;   /* failed or not: the next try is in ten minutes */
 }
 
+/* lwIP's tailnet hooks hold 100.64.0.0/10 while a session can run, and until one that's stopping has gone: set
+ * at the start and after each pass, so after a stop in it and the down event it posted to Home Assistant. */
+static void arm_guard(void)
+{
+    muse_ts_lwip_set_armed(ts_guard_armed(s_set.enabled, s_has_key, s_set.joined, s_ml || s_stuck));
+}
+
 /* The task's start: settings, the time floor, the IP events. */
 static void ts_init(void)
 {
     load_settings();
+    arm_guard();
     s_floor = floor_get();
     if (s_floor) {
         wireguard_platform_set_time_floor(s_floor);
@@ -913,6 +921,7 @@ static void ts_step(uint32_t bits)
     reconcile();
     keep_floor();
     refresh();
+    arm_guard();
     int64_t t = now_ms();
     if (s_ml && t - s_mem_at >= MEM_LOG_MS) {
         s_mem_at = t;

@@ -439,11 +439,13 @@ the setup, the commands and what hasn't been verified.
   build alone. Don't try to block forwarding in a netif's output function:
   lwIP doesn't say there which interface a forwarded packet came in on.
 - The panel's own packets to 100.64.0.0/10 go through MicroLink's netif or
-  nowhere: `muse_ts_lwip_hooks.c`, one of lwIP's sources in that build, takes
+  nowhere while a Tailscale session can run (on, with a key or a joined node
+  key): `muse_ts_lwip_hooks.c`, one of lwIP's sources in that build, takes
   ESP-IDF's place as `LWIP_HOOK_IP4_ROUTE_SRC` and returns a dropping netif
   while the tunnel is down (it is while the panel joins, after a stop, and
   when WireGuard didn't start), so lwIP never sends a tailnet address by the
-  default route. Keep it: Home Assistant's plain `ws://` tailnet endpoint
+  default route. With no session that can run, both hooks leave 100.64.0.0/10
+  to lwIP, as in the stock build. Keep it: Home Assistant's plain `ws://` tailnet endpoint
   carries its token. `tests/muse_ts_lwip_harness.c` runs the guard against a
   fake netif list.
 - `muse_ts.c`'s session decisions (when to join, with which key, refusals,

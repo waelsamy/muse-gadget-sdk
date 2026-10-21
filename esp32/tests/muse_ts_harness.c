@@ -143,6 +143,14 @@ static int erase_all(void *ctx)
 
 static const ts_store_t store = { get_str, set_str, get_u8, set_u8, erase_all, (void *)&slot };
 
+/* lwIP's hooks ask whether they hold the tailnet (muse_ts_lwip_hooks.c has the real flag). */
+static bool guard_armed = true;
+
+bool muse_ts_lwip_armed(void)
+{
+    return guard_armed;
+}
+
 static unsigned applied;
 static int applies;
 
@@ -563,6 +571,13 @@ static void session_rules(void)
     CHECK(ts_next_way(false, true, false, false, false) == TS_WAY_NODE);   /* joined, key cleared */
     CHECK(ts_next_way(false, true, true, false, false) == TS_WAY_NODE);    /* no key to turn to */
     CHECK(ts_next_way(false, true, false, false, true) == TS_WAY_NONE);    /* the machine is gone, no key */
+
+    /* ts_guard_armed(enabled, has_key, joined, session): while a session can run, or one hasn't gone yet. */
+    CHECK(ts_guard_armed(true, true, false, false) && ts_guard_armed(true, false, true, false));
+    CHECK(ts_guard_armed(true, true, true, false));
+    CHECK(!ts_guard_armed(true, false, false, false));   /* never set up */
+    CHECK(!ts_guard_armed(false, true, true, false));    /* ts.down */
+    CHECK(ts_guard_armed(false, true, true, true) && ts_guard_armed(true, false, false, true));   /* still stopping */
 }
 
 /* 7: lwIP's forwarding hook: nothing is forwarded into 100.64.0.0/10, the rest is lwIP's to decide. */
@@ -591,6 +606,11 @@ static void forwarding_hook(void)
             exit(1);
         }
     }
+    guard_armed = false;   /* no session can run: no tailnet, lwIP's own rules for all of it */
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK(LWIP_HOOK_IP4_CANFORWARD(NULL, cases[i].addr) == -1);
+    }
+    guard_armed = true;
 }
 
 /* 8: the time floor: rewritten once the timestamps' clock is within half of it, kept ahead of it. */

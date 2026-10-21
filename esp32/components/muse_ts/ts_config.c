@@ -291,6 +291,11 @@ bool ts_can_start(bool has_key, bool joined)
     return has_key || joined;
 }
 
+bool ts_guard_armed(bool enabled, bool has_key, bool joined, bool session)
+{
+    return (enabled && ts_can_start(has_key, joined)) || session;
+}
+
 bool ts_sends_key(bool has_key, bool joined, bool key_turn)
 {
     return has_key && (!joined || key_turn);

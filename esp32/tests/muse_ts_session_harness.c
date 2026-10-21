@@ -415,6 +415,13 @@ uint32_t muse_ts_lwip_dropped(void)
     return ml.dropped;
 }
 
+static bool guard_armed;   /* what the task told lwIP's tailnet hooks */
+
+void muse_ts_lwip_set_armed(bool armed)
+{
+    guard_armed = armed;
+}
+
 bool muse_ts_lwip_tunnel_name(char *out, size_t len)
 {
     CHECK(ml.locks == 1);
@@ -1248,6 +1255,38 @@ static void joined_waits_for_approval(void)
     CHECK_STR(state(), "waiting for approval");
 }
 
+/* 17: lwIP's tailnet hooks hold 100.64.0.0/10 only while a session can run, and until a stopping one has gone:
+ * not on a panel that was never set up, nor after ts.down or ts.forget. */
+static void guard_follows_the_settings(void)
+{
+    wall = 1800000000;
+    boot();
+    CHECK(!guard_armed);                       /* no key, never joined */
+    wifi(true);
+    step();
+    CHECK(!guard_armed);
+    CHECK_STR(command("ts.authkey", KEY), "ok: saved");
+    step();
+    CHECK(guard_armed && s_ml);
+    connect_session();
+    step();
+    ml.tasks_stuck = true;
+    CHECK_STR(command("ts.down", ""), "ok");
+    step();
+    CHECK(!s_ml && s_stuck && guard_armed);    /* down, but its tasks haven't ended: still held */
+    ml.tasks_stuck = false;
+    ml.tasks_alive = false;
+    step();
+    CHECK(!s_stuck && !guard_armed);
+    CHECK_STR(command("ts.authkey", ""), "ok: cleared");
+    CHECK_STR(command("ts.up", ""), "ok");
+    step();
+    CHECK(guard_armed && s_ml);                /* joined: its node key carries a session */
+    CHECK_STR(command("ts.forget", ""), "ok: leaving the tailnet");
+    step();
+    CHECK(!s_ml && !guard_armed);              /* left the tailnet, no key */
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1271,6 +1310,7 @@ int main(int argc, char **argv)
     case 14: node_key_expired(); break;
     case 15: home_assistant_name(); break;
     case 16: joined_waits_for_approval(); break;
+    case 17: guard_follows_the_settings(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

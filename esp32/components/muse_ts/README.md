@@ -316,11 +316,15 @@ The clock), the same in both builds.
   otherwise to a netif that drops every packet (counted in the `mem` lines);
   anything else goes on to ESP-IDF's own hook. Home Assistant's tunnel counts
   as up only while that netif is up, and its tailnet sockets are bound to it
-  (Home Assistant, below). One cost: on a Wi-Fi network
-  that itself uses 100.64.0.0/10 (some carrier hotspots), the panel can't
-  reach that network's own hosts in it, its router's DNS among them, in this
-  build, Tailscale up or down (up, MicroLink's /10 netif takes them anyway):
-  use another network, or the stock build.
+  (Home Assistant, below). The guard holds only while a session can run:
+  Tailscale on, with an auth key or a joined node key (refused or not), or a
+  session that hasn't gone yet (`muse_ts_lwip_set_armed()`, after each pass
+  of the task). Off (`ts.down`, `ts.forget`) or never set up, there's no
+  tailnet, and the panel routes 100.64.0.0/10 as the stock build does. One
+  cost while it holds: on a Wi-Fi network that itself uses 100.64.0.0/10
+  (some carrier hotspots), the panel can't reach that network's own hosts in
+  it, its router's DNS among them (with the tunnel up, MicroLink's /10 netif
+  takes them anyway): use another network, `ts.down`, or the stock build.
 - **Forwarding.** The firmware forwards between its interfaces
   (`CONFIG_LWIP_IP_FORWARD`, with NAPT on Muse's own tunnel), so lwIP would
   forward a packet that came in on that tunnel or on Wi-Fi for 100.64.0.0/10
@@ -328,7 +332,8 @@ The clock), the same in both builds.
   every machine the panel can. `lwip/muse_ts_lwip_hooks.h` is lwIP's
   `LWIP_HOOK_IP4_CANFORWARD` in this build (`CMakeLists.txt` adds it to lwIP
   with `ESP_IDF_LWIP_HOOK_FILENAME`), so lwIP never forwards to
-  100.64.0.0/10. The panel's own traffic isn't forwarded, so it's untouched,
+  100.64.0.0/10 while a session can run (as for the route guard). The
+  panel's own traffic isn't forwarded, so it's untouched,
   and Muse's tunnel still reaches the LAN. The other way, MicroLink's netif
   takes only packets addressed to the panel, so nothing from the tailnet goes
   on to the LAN or the tunnel.

@@ -37,6 +37,10 @@
  * otherwise a netif whose output drops every packet; anything else goes on to ESP-IDF's hook. lwIP asks it
  * before its own routing for everything the panel sends (ip4_route_src() with the socket's source address,
  * "any" included), so a network that itself uses 100.64.0.0/10 doesn't get those packets either.
+ *
+ * Both hold only while a Tailscale session can run (muse_ts_lwip_set_armed(): Tailscale on, with an auth key
+ * or a joined node key, or a session not yet gone). Otherwise there's no tailnet, and lwIP routes and forwards
+ * 100.64.0.0/10 as in every other build: a network that uses it (a carrier's hotspot) works as it does there.
  */
 
 #include <stdbool.h>
@@ -45,7 +49,13 @@
 
 #define MUSE_TS_IN_TAILNET(addr) ((((uint32_t)(addr)) & 0xFFC00000UL) == 0x64400000UL)   /* 100.64.0.0/10 */
 
-#define LWIP_HOOK_IP4_CANFORWARD(p, addr) (MUSE_TS_IN_TAILNET(addr) ? 0 : -1)
+#define LWIP_HOOK_IP4_CANFORWARD(p, addr) (MUSE_TS_IN_TAILNET(addr) && muse_ts_lwip_armed() ? 0 : -1)
+
+/* For muse_ts.c: a Tailscale session can run, so the hooks hold the tailnet's addresses (above). */
+void muse_ts_lwip_set_armed(bool armed);
+
+/* The hooks hold the tailnet's addresses now. */
+bool muse_ts_lwip_armed(void);
 
 /* For muse_ts.c. With lwIP's core lock held: whether MicroLink's netif is up, which is when the panel's
  * tailnet packets go through it. */
