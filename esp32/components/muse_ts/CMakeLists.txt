@@ -19,7 +19,7 @@ set(srcs)
 # Requirements don't follow the config: they're read before it's settled.
 set(priv_requires esp_timer nvs_flash esp_netif esp_event esp_app_format esp_hw_support)
 if(CONFIG_MUSE_HOME_TAILSCALE)
-    list(APPEND srcs "muse_ts.c" "muse_time.c" "ts_config.c")
+    list(APPEND srcs "muse_ts.c" "ts_config.c")
 endif()
 
 idf_component_register(

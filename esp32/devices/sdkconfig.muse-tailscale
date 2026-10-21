@@ -31,7 +31,3 @@ CONFIG_ML_MAX_PEERS=16
 CONFIG_ML_NVS_MAX_PEERS=16
 CONFIG_ML_H2_BUFFER_SIZE_KB=128
 CONFIG_ML_JSON_BUFFER_SIZE_KB=128
-
-# The Home page's clock in the panel's time zone, the UAE's (UTC+4, no daylight
-# saving). Elsewhere, set yours in the build directory's sdkconfig.
-CONFIG_MUSE_TIME_TZ="<+04>-4"

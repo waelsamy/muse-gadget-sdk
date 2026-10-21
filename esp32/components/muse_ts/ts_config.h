@@ -115,6 +115,13 @@ bool ts_holds_key(const char *text);
  * or its value (a key sent under the wrong command). */
 bool ts_secret(const char *cmd, const char *value);
 
+/* The wall clock counts as set from this Unix time on (2023-11-14), the Home header's rule
+ * (components/muse_home/muse_home_clock.c): before it, nobody has set it since the power came on. */
+#define TS_CLOCK_SET_AFTER 1700000000
+
+/* A session waits for a set clock, so WireGuard never stamps a handshake with a time from before it. */
+bool ts_clock_set(int64_t unix_s);
+
 /* Where the settings are kept: NVS on the device, a table in the tests. */
 typedef struct {
     int (*get_str)(void *ctx, const char *key, char *out, size_t len);   /* 0 found, 1 not there, -1 error */
@@ -200,7 +207,8 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
 /* What the status shows. No secrets: there's no field the key could go in. */
 typedef struct {
     const char *state;              /* "off", "no auth key", "waiting for Wi-Fi", ..., "connected" */
-    bool enabled, key, joined, clock;
+    bool enabled, key, joined;
+    bool clock;                     /* the wall clock is set (ts_clock_set) */
     uint32_t ip;                    /* the panel's tailnet address (host order); 0: none yet */
     char name[64];                  /* its MagicDNS name */
     uint16_t derp;                  /* the home DERP region; 0: none yet */
@@ -211,7 +219,6 @@ typedef struct {
     const char *ha_path;            /* "direct", "derp" or "absent" (not in the netmap); NULL: not set */
     char ha_url[TS_URL_MAX];        /* what muse_ts_ha_url() hands out; "": nothing */
     int64_t key_expiry;             /* the node key's expiry, Unix seconds; 0: none known */
-    const char *time_server;
     uint32_t internal_free, internal_min, psram_free;
 } ts_status_t;
 

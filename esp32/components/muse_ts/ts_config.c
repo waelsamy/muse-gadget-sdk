@@ -425,6 +425,11 @@ ts_way_t ts_next_way(bool has_key, bool joined, bool key_turn, bool refused_key,
     return node_ok ? TS_WAY_NODE : key_ok && joined ? TS_WAY_KEY : TS_WAY_NONE;
 }
 
+bool ts_clock_set(int64_t unix_s)
+{
+    return unix_s >= TS_CLOCK_SET_AFTER;
+}
+
 bool ts_floor_due(uint64_t now_s, uint32_t stored, uint32_t *next)
 {
     if (!now_s || now_s + TS_FLOOR_AHEAD_S / 2 < stored || now_s + TS_FLOOR_AHEAD_S > UINT32_MAX) {
@@ -562,13 +567,12 @@ int ts_status_json(const ts_status_t *s, char *out, size_t len)
                     "{\"state\":\"%s\",\"enabled\":%s,\"key\":%s,\"joined\":%s,\"ip\":\"%s\",\"name\":\"%s\","
                     "\"derp\":{\"region\":%u,\"code\":\"%s\"},\"peers\":%d,"
                     "\"ha\":{\"addr\":\"%s\",\"ip\":\"%s\",\"peer\":\"%s\",\"url\":\"%s\"},"
-                    "\"time\":{\"synced\":%s,\"server\":\"%s\"},\"key_expiry\":%" PRId64 ","
+                    "\"clock\":%s,\"key_expiry\":%" PRId64 ","
                     "\"mem\":{\"internal\":%" PRIu32 ",\"internal_min\":%" PRIu32 ",\"psram\":%" PRIu32 "}}",
                     s->state ? s->state : "off", s->enabled ? "true" : "false", s->key ? "true" : "false",
                     s->joined ? "true" : "false", ip, name, (unsigned)s->derp, code, s->peers, ha, ha_ip,
-                    s->ha_path ? s->ha_path : "", s->ha_url, s->clock ? "true" : "false",
-                    s->time_server ? s->time_server : "", s->key_expiry, s->internal_free, s->internal_min,
-                    s->psram_free);
+                    s->ha_path ? s->ha_path : "", s->ha_url, s->clock ? "true" : "false", s->key_expiry,
+                    s->internal_free, s->internal_min, s->psram_free);
 }
 
 int ts_status_line(const ts_status_t *s, char *out, size_t len)

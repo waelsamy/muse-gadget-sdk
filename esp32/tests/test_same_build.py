@@ -97,7 +97,7 @@ class SameBuild(unittest.TestCase):
             "CONFIG_GADGET_SDK_TOKEN": "sdk-made-up-0123456789",
             "CONFIG_HOMEHUB_WIFI_PASSWORD": "hunter2-made-up",
         }
-        plain = 'CONFIG_A=y\nCONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=7\nCONFIG_MUSE_TIME_TZ="<+04>-4"\n'
+        plain = 'CONFIG_A=y\nCONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=7\nCONFIG_MUSE_HOME_TZ="<+04>-4"\n'
         seeded = "".join(f'{key}="{value}"\n' for key, value in secrets.items())
         with tempfile.TemporaryDirectory() as tmp:
             a = self.build(Path(tmp), "a", app_image(b"\x01" * 200),
@@ -114,7 +114,7 @@ class SameBuild(unittest.TestCase):
                     self.assertNotIn(value[:8], ran.stdout)
             # Values that aren't secrets are still shown, a number under a "TOKEN" name included.
             self.assertIn("  + CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS=8", ran.stdout)
-            self.assertIn('  - CONFIG_MUSE_TIME_TZ="<+04>-4"', ran.stdout)
+            self.assertIn('  - CONFIG_MUSE_HOME_TZ="<+04>-4"', ran.stdout)
 
     def test_not_an_app_image(self):
         sys.path.insert(0, str(TOOL.parent))

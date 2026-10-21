@@ -16,10 +16,11 @@
 
 /*
  * Tailscale on the 86 panel (muse_ts.h): one task, "muse_ts", owns the MicroLink session. It starts
- * one once the panel is on, has an auth key (or has joined) and an IP, and the clock is set (or 20 s
- * have passed), rebinds it when Wi-Fi comes back, and stops it for ts.down, a new key or name, and
- * ts.forget. The setup commands (ts_config.c) only save and nudge the task, and status readers get a
- * copy the task refreshes every second, so nothing else ever waits on MicroLink.
+ * one once the panel is on, has an auth key (or has joined) and an IP, and the clock is set (the home
+ * pages' SNTP, components/muse_home/muse_home_clock.c), rebinds it when Wi-Fi comes back, and stops it
+ * for ts.down, a new key or name, and ts.forget. The setup commands (ts_config.c) only save and nudge
+ * the task, and status readers get a copy the task refreshes every second, so nothing else ever waits
+ * on MicroLink.
  *
  * The auth key goes to Tailscale until the panel has joined (TS_KEY_JOINED), and after that only when
  * ts.authkey sets a new one or the node key alone doesn't connect: an auth key expires (90 days at
@@ -46,9 +47,10 @@
  * on Wi-Fi.
  *
  * WireGuard's handshake timestamps never go back (a peer ignores one that isn't newer than the last it
- * saw): they get a floor kept in NVS (ts/tfloor) ahead of every one sent, so after a restart where SNTP
- * can't set the clock (UDP blocked) they still are. MicroLink's node key must be in NVS before a session
- * registers: without it every start would be a new machine.
+ * saw). No session starts before the clock is set, so none is stamped with a time from before it, and
+ * they get a floor kept in NVS (ts/tfloor) ahead of every one sent, so they still never go back when the
+ * clock does (kept across a reset by the RTC, or set by an NTP server that's wrong). MicroLink's node key
+ * must be in NVS before a session registers: without it every start would be a new machine.
  *
  * microlink_stop() waits a fixed 3 s, but its control task can sit 60 s in a receive, and
  * microlink_destroy() frees the context those tasks use. So a stop here asks the tasks to end, waits
@@ -84,7 +86,6 @@
 #include "wireguard-platform.h"   /* the handshake timestamps' floor (a Muse patch) */
 
 #include "lwip/muse_ts_lwip_hooks.h"
-#include "muse_time.h"
 #include "ts_config.h"
 
 static const char *TAG = "muse_ts";
@@ -94,7 +95,6 @@ static const char *TAG = "muse_ts";
 #define TASK_PRIO 3                  /* below Home Assistant's task (4) and LVGL (5) */
 #define TASK_CORE 0                  /* LVGL and MicroLink's tasks are on the other one */
 #define TICK_MS 1000
-#define CLOCK_WAIT_MS 20000          /* start without SNTP after this long with an IP */
 #define SWITCH_MIN_MS 120000         /* a joined panel not connected this long tries the other way */
 #define SWITCH_MAX_MS (60 * 60 * 1000)
 #define STOP_WAIT_MS 90000           /* its control task can sit 60 s in a receive, its relay task
@@ -120,7 +120,6 @@ _Static_assert(2 * DISCO_HEARTBEAT_MS < ML_DISCO_TRUST_DURATION_MS,
 #define N_KEY (1u << 3)      /* ts.authkey: new_key() */
 #define N_NAME (1u << 4)     /* ts.name: the same */
 #define N_FORGET (1u << 5)
-#define N_CLOCK (1u << 6)
 
 #if CONFIG_MUSE_HOME_TS_VERBOSE
 #define ML_LOG_LEVEL ESP_LOG_INFO
@@ -168,16 +167,20 @@ static uint32_t s_floor;             /* ts/tfloor as stored */
 static int64_t s_switch_ms = SWITCH_MIN_MS;
 static bool s_have_ip;
 static volatile bool s_ip_changed;
-static int64_t s_ip_at;              /* when the IP came */
 static int64_t s_retry_at, s_retry_ms;
 static int64_t s_down_since;         /* the session hasn't been connected since then (0: it is) */
 static bool s_connected_once;        /* this session has been connected */
-static uint32_t s_syncs_logged;
 static int64_t s_mem_at, s_expiry_at;
 
 static int64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+/* The wall clock is set: the home pages' SNTP has set it since the power came on (ts_clock_set). */
+static bool clock_set(void)
+{
+    return ts_clock_set((int64_t)time(NULL));
 }
 
 static void notify(uint32_t bits)
@@ -371,7 +374,7 @@ static const char *state_name(void)
     if (!s_have_ip) {
         return "waiting for Wi-Fi";
     }
-    if (!muse_time_synced() && now_ms() - s_ip_at < CLOCK_WAIT_MS) {
+    if (!clock_set()) {
         return "waiting for the clock";
     }
     return "retrying";
@@ -427,8 +430,7 @@ static void refresh(void)
         .enabled = s_set.enabled,
         .key = s_has_key,
         .joined = s_set.joined,
-        .clock = muse_time_synced(),
-        .time_server = muse_time_server(),
+        .clock = clock_set(),
     };
     if (s_set.ha.host[0]) {
         ts_ha_format(&s_set.ha, st.ha, sizeof(st.ha));
@@ -505,7 +507,7 @@ static void check_expiry(void)
 {
     time_t now = time(NULL);
     int64_t expiry = s_ml ? microlink_get_key_expiry(s_ml) : 0;
-    if (!expiry || now < 1700000000 || now_ms() < s_expiry_at) {
+    if (!expiry || !ts_clock_set((int64_t)now) || now_ms() < s_expiry_at) {
         return;
     }
     s_expiry_at = now_ms() + EXPIRY_CHECK_MS;
@@ -721,7 +723,8 @@ static void finish_forget(void)
     ESP_LOGI(TAG, "left the tailnet: remove the old machine in Tailscale's admin console");
 }
 
-/* Starts, watches or stops the session for what the settings, the network and the clock say now. */
+/* Starts, watches or stops the session for what the settings, the network and the clock say now: never
+ * before the clock is set, however long that takes (a network that blocks NTP keeps Tailscale off). */
 static void reconcile(void)
 {
     int64_t t = now_ms();
@@ -735,8 +738,7 @@ static void reconcile(void)
             s_refused_key = s_refused_node = s_node_expired = false;
             ESP_LOGI(TAG, "trying the refused way again, an hour on");
         }
-        bool clock = muse_time_synced() || t - s_ip_at >= CLOCK_WAIT_MS;
-        if (s_set.enabled && can && next_way() != TS_WAY_NONE && s_have_ip && clock && !s_stuck && !s_forget
+        if (s_set.enabled && can && next_way() != TS_WAY_NONE && s_have_ip && clock_set() && !s_stuck && !s_forget
             && t >= s_retry_at) {
             start_session();
         }
@@ -796,21 +798,14 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
 }
 
-static void on_clock(void)
-{
-    notify(N_CLOCK);
-}
-
 static void ip_up(void)
 {
     bool changed = s_ip_changed;
     s_ip_changed = false;
     if (!s_have_ip) {
         s_have_ip = true;
-        s_ip_at = now_ms();
         changed = true;
     }
-    muse_time_start(on_clock);
     /* Same address and still connected (an AP roam): MicroLink's sockets are fine. */
     if (s_ml && (changed || microlink_get_state(s_ml) != ML_STATE_CONNECTED)) {
         ESP_LOGI(TAG, "network back: rebinding");
@@ -829,24 +824,6 @@ static void update_ip(uint32_t bits)
     }
 }
 
-static void log_clock(void)
-{
-    uint32_t syncs = muse_time_syncs();
-    if (syncs == s_syncs_logged) {
-        return;
-    }
-    bool first = s_syncs_logged == 0;
-    s_syncs_logged = syncs;
-    if (first) {
-        char when[32];
-        time_t t = time(NULL);
-        struct tm tm;
-        gmtime_r(&t, &tm);
-        strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
-        ESP_LOGI(TAG, "clock set: %s UTC (%s)", when, muse_time_server());
-    }
-}
-
 /* While a session runs: ts/tfloor stays ahead of every handshake timestamp it can send (ts_floor_due). */
 static void keep_floor(void)
 {
@@ -855,7 +832,8 @@ static void keep_floor(void)
         return;
     }
     if (!floor_set(next)) {
-        ESP_LOGW(TAG, "time floor not saved (NVS full?): a restart without SNTP may wait for Home Assistant's peer");
+        ESP_LOGW(TAG, "time floor not saved (NVS full?): a clock set back after a restart may hold off "
+                 "Home Assistant's peer");
     }
     s_floor = next;   /* failed or not: the next try is in ten minutes */
 }
@@ -910,7 +888,6 @@ static void ts_step(uint32_t bits)
         ESP_LOGI(TAG, "MicroLink's tasks ended at last");
     }
     finish_forget();
-    log_clock();
     reconcile();
     keep_floor();
     refresh();
@@ -940,7 +917,6 @@ void muse_ts_start(void)
     if (s_task) {
         return;
     }
-    muse_time_set_zone();
     if (xTaskCreatePinnedToCore(ts_task, TASK_NAME, TASK_STACK, NULL, TASK_PRIO, &s_task, TASK_CORE) != pdPASS) {
         s_task = NULL;
         ESP_LOGE(TAG, "can't start");

@@ -41,8 +41,9 @@ menu "Tailscale on the 86 panel (experimental)"
             devices/sdkconfig.muse-tailscale; components/muse_ts/README.md
             has the setup. Set it up with ts.authkey and ts.ha over USB
             serial or the Muse app's BLE command characteristic; the panel
-            joins once it has an IP and a key (none once it has joined), and
-            starts the clock (SNTP) first. Costs about 130 KB of flash and,
+            joins once it has an IP, a key (none once it has joined) and the
+            clock the Home page's SNTP sets (components/muse_home), which
+            WireGuard needs. Costs about 130 KB of flash and,
             by estimate, about 18 KB of internal RAM while it runs
             (components/muse_ts/README.md).
 
@@ -96,22 +97,5 @@ menu "Tailscale on the 86 panel (experimental)"
             MicroLink logs every step of its connections at the info level.
             Off, only its warnings and errors show, beside the panel's own
             Tailscale lines (muse_ts).
-
-    config MUSE_SNTP_SERVER
-        string "Time server (SNTP)"
-        depends on MUSE_HOME_TAILSCALE
-        default "pool.ntp.org"
-        help
-            Asked for the time once the panel has an IP. WireGuard needs a
-            clock that doesn't go back, and the Home page shows it.
-
-    config MUSE_TIME_TZ
-        string "Time zone (POSIX TZ)"
-        depends on MUSE_HOME_TAILSCALE
-        default ""
-        help
-            The Home page's clock time zone, as a POSIX TZ string: <+04>-4 is
-            the UAE (UTC+4), which devices/sdkconfig.muse-tailscale sets.
-            Empty: UTC.
 
 endmenu

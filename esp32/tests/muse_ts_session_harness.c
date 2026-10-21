@@ -16,8 +16,9 @@
 
 /*
  * components/muse_ts/muse_ts.c on the host: the Tailscale task's session decisions, one pass at a time
- * (ts_step), against a fake clock, an in-memory NVS, a fake Wi-Fi netif and a fake MicroLink whose state
- * each case sets. tests/test_muse_ts.py runs one case per test: muse_ts_session_harness CASE.
+ * (ts_step), against a fake clock, a fake wall clock, an in-memory NVS, a fake Wi-Fi netif and a fake
+ * MicroLink whose state each case sets. tests/test_muse_ts.py runs one case per test:
+ * muse_ts_session_harness CASE.
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -25,6 +26,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* The wall clock as muse_ts.c reads it: 1970, nobody has set it, until a case does (the home pages' SNTP). */
+static time_t wall;
+
+static time_t fake_time(time_t *t)
+{
+    if (t) {
+        *t = wall;
+    }
+    return wall;
+}
+#define time(t) fake_time(t)
 
 #include "muse_ts.c"   /* the task itself, statics and all */
 
@@ -579,34 +593,7 @@ size_t heap_caps_get_largest_free_block(int caps)
     return 60000;
 }
 
-/* ---- muse_time.c and the WireGuard timestamps' floor ---- */
-
-static bool synced;
-static uint32_t syncs;
-
-void muse_time_set_zone(void)
-{
-}
-
-void muse_time_start(void (*n)(void))
-{
-    (void)n;
-}
-
-bool muse_time_synced(void)
-{
-    return synced;
-}
-
-uint32_t muse_time_syncs(void)
-{
-    return syncs;
-}
-
-const char *muse_time_server(void)
-{
-    return "pool.ntp.org";
-}
+/* ---- the WireGuard timestamps' floor ---- */
 
 static uint64_t floor_given;   /* what the task handed the timestamps */
 static uint64_t wg_now;        /* the timestamps' clock, Unix seconds (0: not set) */
@@ -691,7 +678,7 @@ static void connect_session(void)
 static void first_join(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     boot();
     step();
     CHECK(ml.starts == 0);                     /* no Wi-Fi yet */
@@ -723,7 +710,7 @@ static void first_join(void)
 static void not_joined_yet(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -747,7 +734,7 @@ static void not_joined_yet(void)
 static void refused_first_key(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -784,7 +771,7 @@ static void joined_node_key_refused(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
     put_u8(TS_KEY_JOINED, 1);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -815,7 +802,7 @@ static void joined_node_key_refused(void)
 static void joined_without_key_refused(void)
 {
     put_u8(TS_KEY_JOINED, 1);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -839,7 +826,7 @@ static void switch_ways(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
     put_u8(TS_KEY_JOINED, 1);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -871,7 +858,7 @@ static void switch_ways(void)
 static void stuck_tasks(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -899,7 +886,7 @@ static void stuck_tasks(void)
 static void forget_waits(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -942,7 +929,7 @@ static void forget_waits(void)
 static void unsaved_node_key(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     ml.save_fails = true;
     boot();
     wifi(true);
@@ -972,7 +959,7 @@ static void time_floor_kept(void)
     run(30 * 60);                              /* no session: nothing written */
     CHECK(stored_u32(TS_KEY_TFLOOR) == 1800000000u);
     put_str(TS_KEY_AUTHKEY, KEY);
-    synced = true;
+    wall = 1800000000;
     wifi(true);
     CHECK_STR(command("ts.up", ""), "ok");
     step();
@@ -987,19 +974,33 @@ static void time_floor_kept(void)
     CHECK(stored_u32(TS_KEY_TFLOOR) == 1800000000u + TS_FLOOR_AHEAD_S / 2 + TS_FLOOR_AHEAD_S);
 }
 
-/* 10: without SNTP it waits 20 s from the IP before it joins. */
+/* 10: no session before the clock is set, however long that takes (WireGuard would stamp its handshakes
+ * with a time from before it): joined, a floor kept and all; the clock set, it joins on the next pass. */
 static void clock_wait(void)
 {
+    nvs_handle_t h;
+    nvs_open(TS_NVS_NS, NVS_READWRITE, &h);
+    nvs_set_u32(h, TS_KEY_TFLOOR, 1800000000u);
     put_str(TS_KEY_AUTHKEY, KEY);
+    put_u8(TS_KEY_JOINED, 1);
+    wall = TS_CLOCK_SET_AFTER - 1;
     boot();
     wifi(true);
     step();
-    CHECK(ml.starts == 0);
+    CHECK(ml.starts == 0 && ml.inits == 0);
     CHECK_STR(state(), "waiting for the clock");
-    run(18);
-    CHECK(ml.starts == 0);
-    run(2);
+    run(3 * 60 * 60);
+    CHECK(ml.starts == 0 && ml.inits == 0);
+    CHECK_STR(state(), "waiting for the clock");
+    char json[768];
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"clock\":false"));
+    wall = TS_CLOCK_SET_AFTER;
+    step();
     CHECK(ml.starts == 1);
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"clock\":true"));
+    CHECK(!logged("clock set"));   /* the home pages' clock says so, not this task */
 }
 
 /* 11: Home Assistant's URL while connected with it in the netmap; the listener on every change. */
@@ -1007,7 +1008,7 @@ static void home_assistant_url(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
     put_str(TS_KEY_HA, "100.101.102.103:8123");
-    synced = true;
+    wall = 1800000000;
     boot();
     char url[48] = "";
     CHECK(!muse_ts_ha_url(url, sizeof(url)));
@@ -1042,7 +1043,7 @@ static void url_needs_the_tunnel(void)
     static const char HA_WS[] = "ws://100.101.102.103:8123/api/websocket";
     put_str(TS_KEY_AUTHKEY, KEY);
     put_str(TS_KEY_HA, "100.101.102.103:8123");
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -1081,7 +1082,7 @@ static void connected_session_kept(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
     put_u8(TS_KEY_JOINED, 1);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();
@@ -1105,7 +1106,7 @@ static void node_key_expired(void)
 {
     put_str(TS_KEY_AUTHKEY, KEY);
     put_u8(TS_KEY_JOINED, 1);
-    synced = true;
+    wall = 1800000000;
     boot();
     wifi(true);
     step();

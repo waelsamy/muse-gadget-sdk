@@ -491,7 +491,6 @@ static void status_text(void)
         .ha_path = "direct",
         .ha_url = "http://100.101.102.103:8123",
         .key_expiry = 1793000000,
-        .time_server = "pool.ntp.org",
         .internal_free = 123456,
         .internal_min = 98765,
         .psram_free = 30000000,
@@ -503,8 +502,8 @@ static void status_text(void)
               "{\"state\":\"connected\",\"enabled\":true,\"key\":true,\"joined\":true,\"ip\":\"100.64.1.2\","
               "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dbi\"},"
               "\"peers\":3,\"ha\":{\"addr\":\"100.101.102.103:8123\",\"ip\":\"100.101.102.103\",\"peer\":\"direct\","
-              "\"url\":\"http://100.101.102.103:8123\"},\"time\":{\"synced\":true,\"server\":\"pool.ntp.org\"},"
-              "\"key_expiry\":1793000000,\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
+              "\"url\":\"http://100.101.102.103:8123\"},\"clock\":true,\"key_expiry\":1793000000,"
+              "\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
     CHECK(!strstr(out, "tskey"));
     char line[56];
     ts_status_line(&st, line, sizeof(line));
@@ -515,6 +514,7 @@ static void status_text(void)
     CHECK(strstr(out, "\"state\":\"no auth key\",\"enabled\":false,\"key\":false"));
     CHECK(strstr(out, "\"ip\":\"\""));
     CHECK(strstr(out, "\"peer\":\"\",\"url\":\"\""));
+    CHECK(strstr(out, "\"clock\":false,"));
     ts_status_line(&off, line, sizeof(line));
     CHECK_STR(line, "no auth key");
     ts_status_t nocode = { .state = "registering", .ip = 0x64400102u, .peers = 0 };
@@ -592,6 +592,9 @@ static void time_floor(void)
     CHECK(ts_floor_due(1900000000u, stored, &next));         /* the clock ran past it (stored long ago) */
     CHECK(next == 1900000000u + TS_FLOOR_AHEAD_S);
     CHECK(!ts_floor_due(UINT32_MAX - 10, 0, &next));         /* past 2106: never a wrapped value */
+    /* A session waits for the clock: set from the Home header's 2023-11-14 on, as muse_home_clock.c has it. */
+    CHECK(!ts_clock_set(0) && !ts_clock_set(TS_CLOCK_SET_AFTER - 1));
+    CHECK(ts_clock_set(TS_CLOCK_SET_AFTER) && ts_clock_set(1800000000));
 }
 
 /* 9: which URLs Home Assistant's layer may open (muse_ts_url_allowed()): a plain tailnet address only when

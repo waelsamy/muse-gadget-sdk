@@ -61,7 +61,6 @@ FRAGMENT_KEYS = {
     "CONFIG_ML_NVS_MAX_PEERS": "16",
     "CONFIG_ML_H2_BUFFER_SIZE_KB": "128",
     "CONFIG_ML_JSON_BUFFER_SIZE_KB": "128",
-    "CONFIG_MUSE_TIME_TZ": '"<+04>-4"',
 }
 SEEDS = ("MUSE_HOME_TS_AUTHKEY", "MUSE_HOME_TS_HA", "MUSE_HOME_TS_HOSTNAME")
 
@@ -217,8 +216,21 @@ class SessionDecisions(unittest.TestCase):
     def test_the_time_floor_is_kept_while_a_session_runs(self):
         self.run_case(9)
 
-    def test_without_sntp_it_waits_twenty_seconds(self):
+    def test_no_session_before_the_clock_is_set(self):
         self.run_case(10)
+
+    def test_the_clock_is_the_home_pages(self):
+        # One SNTP client and one time zone on the panel, the home pages' (components/muse_home/muse_home_clock.c):
+        # muse_ts sets neither, and takes the clock as set by the Home header's own rule.
+        for path in TS.rglob("*.[ch]"):
+            with self.subTest(file=path.name):
+                source = without_comments(path.read_text())
+                self.assertNotRegex(source, r"sntp|setenv\(|tzset\(|settimeofday\(")
+        self.assertFalse((TS / "muse_time.c").exists())
+        clock = (HOME / "muse_home_clock.c").read_text()
+        threshold = re.search(r"#define CLOCK_VALID_AFTER (\d+)", clock).group(1)
+        self.assertIn(f"#define TS_CLOCK_SET_AFTER {threshold}\n", (TS / "ts_config.h").read_text())
+        self.assertNotRegex((TS / "Kconfig").read_text(), r"SNTP_SERVER|_TZ\b")
 
     def test_home_assistants_url_and_its_listener(self):
         self.run_case(11)
@@ -533,7 +545,7 @@ class BuildRules(unittest.TestCase):
 
     def test_sources_build_only_with_the_switch(self):
         cmake = (TS / "CMakeLists.txt").read_text()
-        self.assertRegex(cmake, r'if\(CONFIG_MUSE_HOME_TAILSCALE\)\n    list\(APPEND srcs "muse_ts.c" "muse_time.c" "ts_config.c"\)\nendif\(\)')
+        self.assertRegex(cmake, r'if\(CONFIG_MUSE_HOME_TAILSCALE\)\n    list\(APPEND srcs "muse_ts.c" "ts_config.c"\)\nendif\(\)')
         self.assertRegex(cmake, r"idf_component_register\(\n    SRCS \$\{srcs\}\n")
         for owner in (MUSE, HOME):
             with self.subTest(component=owner.name):
@@ -670,7 +682,7 @@ class BuildRules(unittest.TestCase):
                     self.assertNotRegex(text, r"CONFIG_ML_\w+=")
                 if "CONFIG_MUSE_BOARD_WAVESHARE_P4_86=y" not in text:
                     self.assertNotIn("MUSE_HOME_TAILSCALE", text)
-                    self.assertNotIn("CONFIG_MUSE_SNTP_SERVER", text)
+                    self.assertNotIn("CONFIG_MUSE_HOME_TS_", text)
         if not checked:
             self.skipTest("no build directory")
 

@@ -34,11 +34,10 @@ or changes.
 |---|---|
 | `muse_ts.c` | the `muse_ts` task: starts, watches and stops the MicroLink session; NVS; status; Home Assistant's URL; the time floor |
 | `ts_config.c`, `ts_config.h` | the settings, their checks, the `ts.*` commands, the status text, the session rules, which URLs Home Assistant may open and which commands are secret: plain C, run on the host by `tests/test_muse_ts.py` |
-| `muse_time.c` | SNTP and the time zone |
 | `lwip/muse_ts_lwip_hooks.h`, `lwip/muse_ts_lwip_hooks.c` | lwIP's hooks for 100.64.0.0/10, built into lwIP in this build alone: nothing is forwarded into the tailnet, and the panel's own tailnet packets go through the tunnel or nowhere (How it works: the route guard) |
 | `include/muse_ts.h` | what the rest of the firmware calls |
 | `idf_component.yml` | adds MicroLink (`microlink`, `wireguard_lwip`) by path, for this build alone |
-| `Kconfig` | the switch, build-local seeds, the time server and zone |
+| `Kconfig` | the switch and build-local seeds |
 
 ## Build
 
@@ -50,8 +49,8 @@ MUSE_TAILSCALE=1 tools/muse/board.sh flash p4-86
 `MUSE_TAILSCALE=1` adds
 [`devices/sdkconfig.muse-tailscale`](../../devices/sdkconfig.muse-tailscale)
 (the switch, 16 lwIP sockets, a 4 KB lwIP task stack, MicroLink sized for a
-home tailnet, the UAE's time zone for the Home page's clock) and builds in its
-own directory, so the stock 86 panel build is untouched. Like any build, it
+home tailnet) and builds in its own directory, so the stock 86 panel build is
+untouched. Like any build, it
 needs the SDK token in that directory's `sdkconfig`; Home Assistant's URL and
 token come from NVS, as on the stock build, or from the
 `CONFIG_MUSE_HOME_HA_*` seeds in that same `sdkconfig`.
@@ -184,10 +183,11 @@ connect, so a new key seed waits for that; `ts.authkey` applies a key at
 once. After `ts.forget` the key seed doesn't apply at all (an empty key is
 kept). The other options: `CONFIG_MUSE_HOME_TS_CTRL_TLS` (on: the control
 protocol over TLS on port 443, which gets through networks that block port
-80; Tailscale's own control plane takes either), `CONFIG_MUSE_HOME_TS_VERBOSE`
-(MicroLink's info lines), `CONFIG_MUSE_SNTP_SERVER` (`pool.ntp.org`) and
-`CONFIG_MUSE_TIME_TZ` (the fragment sets `<+04>-4`, the UAE; empty: UTC),
-which only this build has.
+80; Tailscale's own control plane takes either) and
+`CONFIG_MUSE_HOME_TS_VERBOSE` (MicroLink's info lines), which only this build
+has. The clock and its time zone are the home pages' (`home.tz`,
+`CONFIG_MUSE_HOME_SNTP_SERVER`, `CONFIG_MUSE_HOME_TZ`: the muse_home README's
+The clock), the same in both builds.
 
 ## How it works
 
@@ -195,22 +195,27 @@ which only this build has.
   5 KB: MicroLink's start writes NVS), before anything else there, so Home
   Assistant failing to start doesn't stop it. It joins once Tailscale is on,
   there's an auth key (or the panel has joined before) and an IP, and the
-  clock is set or 20 s have passed since the IP came. The first IP starts
-  SNTP (`muse_time: SNTP started (pool.ntp.org)`, then `muse_ts: clock set:
-  ... UTC`); that also gives the Home page its clock, in the fragment's time
-  zone.
+  clock is set. The clock is the home pages' (`muse_home_clock.c`): SNTP from
+  the NTP server the network's DHCP offers, else `pool.ntp.org`, about 1.5 s
+  after the IP comes (`muse_home: clock set: ...`); this task runs no
+  SNTP of its own and sets no time zone. It takes the clock as set the way
+  the Home header does (from 2023-11-14 on: `TS_CLOCK_SET_AFTER`), so a clock
+  the RTC kept through a reset counts, and `@ts` says whether it is
+  (`"clock"`).
 - **The clock and WireGuard.** WireGuard stamps each handshake with the time,
   and a peer ignores one that isn't newer than the last it saw from that node
-  key. So the stamps never go back (a Muse change to wireguard-lwip): they're
-  the greatest of the wall clock, a floor the task keeps in NVS (`tfloor`)
-  plus the uptime since the start, and the last stamp. While a session runs
-  the task keeps `tfloor` 10 to 20 minutes ahead of the stamps (a write about
-  every ten minutes), so after a restart on a network that blocks NTP, where
-  SNTP never sets the clock, the stamps still go on from past the last one
-  sent rather than from 1970. Each restart leaves the stamps up to 20 minutes
-  further ahead of the real time, for good, which WireGuard doesn't mind; the
-  system clock isn't touched. On such a network the Home page keeps showing
-  12:00 and the key expiry warning can't work: only SNTP sets the clock.
+  key. No session starts before the clock is set, however long that takes, so
+  no handshake is ever stamped with a time from before it (MicroLink's own
+  fallback, the uptime since boot, would be 1970). The stamps also never go
+  back (a Muse change to wireguard-lwip): they're the greatest of the wall
+  clock, a floor the task keeps in NVS (`tfloor`) plus the uptime since the
+  start, and the last stamp. While a session runs the task keeps `tfloor` 10
+  to 20 minutes ahead of the stamps (a write about every ten minutes), so a
+  clock that goes back after a restart (the RTC's drift through a reset, an
+  NTP server that's wrong) still gives stamps past the last one sent. The
+  cost: on a network that blocks NTP the panel doesn't join (`ts.status`
+  says `waiting for the clock`), and the Home page shows no time there
+  either.
 - **The key goes once.** The auth key is sent until the panel has joined
   (`joined`); after that the node's own key, kept by MicroLink in NVS, carries
   each registration, and the key goes again only when `ts.authkey` sets a new
@@ -466,9 +471,10 @@ None of this has run on a panel or against a tailnet yet:
 - the forwarding hook against a real packet from Muse's tunnel (the build
   test checks it's compiled into lwIP's `ip4.c`, and a host test checks its
   decisions);
-- the time floor across a real restart on a network that blocks NTP, the
-  add-on's networking mode (Home Assistant should answer on its tailnet
-  address either way), and the clock and its time zone on the Home page.
+- the time floor across a real restart with the clock set back, a join that
+  waits for the clock (the home pages' SNTP set it about 1.5 s after the IP
+  on the 86 panel, so the wait hasn't been seen), and the add-on's networking
+  mode (Home Assistant should answer on its tailnet address either way).
 
 ## Security and license
 
