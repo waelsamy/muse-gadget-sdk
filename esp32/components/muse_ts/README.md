@@ -402,13 +402,19 @@ does) are its own.
 ## Memory and size
 
 Measured from the build (`esp_idf_size` on the map files, Tailscale build
-against the stock 86 panel build on the same commit), not yet on a panel:
+against the stock 86 panel build on the same commit, 1 KB = 1000 bytes),
+not yet on a panel:
 
 | | Stock | Tailscale | Difference |
 |---|---|---|---|
-| Code and read-only data | | | +112.2 KB: MicroLink 46.1 KB, string literals 21.0 KB (the linker merges them, mostly MicroLink's log lines), wireguard-lwip 19.4 KB, this component 13.7 KB, mbedTLS's ChaCha20-Poly1305 and X.509 parts 5.8 KB, lwIP and esp_netif (the bridge, the hooks) 3.9 KB, the rest 2.4 KB |
+| Code and read-only data | 3,806,916 B | 3,917,500 B | +110.6 KB: MicroLink 47.3 KB, string literals 20.7 KB (the linker merges them, mostly MicroLink's log lines), wireguard-lwip 19.8 KB, this component 12.9 KB, mbedTLS's ChaCha20-Poly1305 and X.509 parts 6.1 KB, Home Assistant's port (the tailnet endpoint) 1.5 KB, lwIP and esp_netif (the bridge, the hooks) 0.8 KB, the rest 1.5 KB |
 | App image | `0x3C1000` | `0x3E1000` | +128 KiB (64 KiB pages): `0x3EF000` (3.9 MiB, 50%) left in the 8000 KB (`0x7D0000`) app slot |
-| Static internal RAM | 161,914 B | 165,074 B | +3,160 B: MicroLink's statics 1.4 KB, this component's 0.8 KB, lwIP's 0.7 KB (six more sockets, and the route guard's dropping netif), wireguard-lwip's 0.1 KB |
+| Static internal RAM | 162,074 B | 165,194 B | +3,120 B: MicroLink's statics 1.5 KB, this component's 0.9 KB, lwIP's 0.6 KB (six more sockets, and the route guard's dropping netif), wireguard-lwip's 0.1 KB |
+
+With Tailscale off, the 86 panel's build is the home pages' own:
+`tools/muse/same_build.py` finds the same image (but the build's metadata)
+and the same settings, and the two ELF files have the same symbols, at the
+same addresses and sizes.
 
 At run time, while joined, about 18 KB more internal RAM: `ml_wg_mgr`'s
 8 KB stack, this task's 5 KB, lwIP's task 1 KB more, five task control
@@ -418,7 +424,8 @@ this task and lwIP's larger stack. Everything big is in PSRAM: MicroLink's
 context (24 KB), the WireGuard device (14 KB with its peers), three of
 MicroLink's stacks (28 KB), its queues (9 KB), packet copies, map buffers
 (128 KB each, freed after the first map) and TLS buffers. The home build's
-low-water mark was 111 KB of internal RAM, so about 90 KB is what to expect;
+low-water mark on the panel was 112 KB of internal RAM, so about 90 KB is
+what to expect;
 the `mem` lines the task logs (on connecting, then every 10 minutes) are
 where to check.
 
@@ -450,15 +457,16 @@ None of this has run on a panel or against a tailnet yet:
   on a P4 over Ethernet, and lists a P4 with a C6 as tested, but nobody has
   said Tailscale ran over it);
 - internal RAM at run time (the goal: no lower than 80 KB free at the
-  low-water mark; the home build's was 111 KB), and the stacks of the tasks
-  that encrypt for the tunnel: lwIP's (`tcpip`, 4 KB) and, with core locking,
-  Home Assistant's `muse_ha` (6 KB; 3.7 KB used without Tailscale) and
-  `muse_ha_ws` (4 KB; 1.4 KB used), which now run WireGuard's output path
-  (ChaCha20-Poly1305, a `mem_malloc`, the UDP send to ESP-Hosted) inside each
-  send. The `mem` lines give all three: check them on the bench with Home
-  Assistant connected over the tailnet, a big catalogue syncing, and grow
-  `muse_ha`'s and the client's stacks (`TASK_STACK`, `WS_STACK` in
-  `ha_port.c`) if fewer than about 1 KB is left;
+  low-water mark; the home build's was 112 KB on the panel), and the stacks
+  of the tasks that encrypt for the tunnel: lwIP's (`tcpip`, 4 KB) and, with
+  core locking, Home Assistant's `muse_ha` (6 KB; 3.7 KB used without
+  Tailscale) and `muse_ha_ws` (4 KB; 1.4 KB used), which now run WireGuard's
+  output path (ChaCha20-Poly1305, a `mem_malloc`, the UDP send to
+  ESP-Hosted) inside each send. The `mem` lines give all three: check them
+  on the bench with Home Assistant connected over the tailnet, a big
+  catalogue syncing, and grow `muse_ha`'s and the client's stacks
+  (`TASK_STACK`, `WS_STACK` in `ha_port.c`) if fewer than about 1 KB is
+  left;
 - the route guard on the panel (the host test runs `muse_ts_lwip_hooks.c`
   against a fake netif list, asked the way `ip4.c` asks, and the build test
   checks lwIP compiles it in the Tailscale build alone): that a tailnet

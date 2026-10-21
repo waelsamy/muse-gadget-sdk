@@ -24,7 +24,7 @@ if(CONFIG_MUSE_ENABLED)
 endif()
 # Requirements don't follow the config: they're read before it's settled.
 set(priv_requires esp_timer nvs_flash esp_netif esp_event lwip mbedtls tcp_transport http_parser
-    muse_ts)   # muse_ts: Tailscale's hook
+    muse_ts)   # muse_ts: the tailnet endpoint (CONFIG_MUSE_HOME_TAILSCALE); empty elsewhere
 if(CONFIG_MUSE_HOME_PANEL)
     list(APPEND srcs
         "muse_home.c"
