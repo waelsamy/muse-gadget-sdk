@@ -1955,6 +1955,22 @@ int main(int argc, char **argv) {
 """
 
 
+# Documentation placeholders for tailnet addresses (100.64.0.0/10, Tailscale's
+# range): the range itself and three addresses, with or without a prefix
+# length; 100.x.y.z is no address to the pattern. Any other literal in the
+# range could be someone's own.
+TAILNET_PLACEHOLDERS = ("100.64.0.0/10", "100.64.0.1", "100.64.1.2", "100.101.102.103")
+TAILNET_LITERAL = re.compile(r"(?<!\d)(?<!\d\.)100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?:/\d{1,2})?"
+                             r"(?!\d|\.\d)")
+
+
+def private_tailnet_literals(text):
+    """The 100.64.0.0/10 literals in text that aren't placeholders."""
+    addresses = TAILNET_PLACEHOLDERS[1:]   # the range's own address only as the range
+    return [m.group(0) for m in TAILNET_LITERAL.finditer(text)
+            if m.group(0) not in TAILNET_PLACEHOLDERS and m.group(0).split("/")[0] not in addresses]
+
+
 def build(tmp, name, sources, includes, defines=(), extra=()):
     main = Path(tmp) / f"{name}.c"
     main.write_text(sources[0])
@@ -2114,7 +2130,8 @@ class HomeBuildRules(unittest.TestCase):
 
     def test_no_private_home_assistant_endpoints_in_the_tree(self):
         # The Home Assistant Cloud URL and the tailnet address are private:
-        # the tree has placeholders only (example or xxxx, and 100.64.0.1).
+        # the tree has placeholders only (example or xxxx, and
+        # TAILNET_PLACEHOLDERS).
         try:
             listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True).stdout
             files = [ROOT / name for name in listed.decode().split("\0") if name]
@@ -2122,7 +2139,6 @@ class HomeBuildRules(unittest.TestCase):
             files = [f for f in ROOT.rglob("*") if f.is_file() and not any(
                 part.startswith("build") or part == "managed_components" for part in f.relative_to(ROOT).parts)]
         cloud = re.compile(r"([A-Za-z0-9-]+)\.ui\.nabu\.casa")
-        tailnet = re.compile(r"(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])")
         hits = []
         for f in files:
             if not f.is_file():
@@ -2130,9 +2146,26 @@ class HomeBuildRules(unittest.TestCase):
             text = f.read_bytes().decode("latin-1")
             hits += [f"{f.relative_to(ROOT)}: {m.group(0)}" for m in cloud.finditer(text)
                      if m.group(1) not in ("example", "xxxx")]
-            hits += [f"{f.relative_to(ROOT)}: {m.group(0)}" for m in tailnet.finditer(text)
-                     if m.group(0) != "100.64.0.1"]
+            hits += [f"{f.relative_to(ROOT)}: {literal}" for literal in private_tailnet_literals(text)]
         self.assertEqual(hits, [])
+
+    def test_the_tailnet_check_takes_placeholders_and_flags_addresses(self):
+        # Built here, so that this file holds none of the addresses it checks.
+        def ip(*octets):
+            return ".".join(map(str, octets))
+        placeholders = ("100.64.0.0/10, 100.64.0.1, http://100.64.1.2:8123, 100.101.102.103, 100.64.1.2/32 and "
+                        "http://100.x.y.z:8123.")
+        self.assertEqual(private_tailnet_literals(placeholders), [])
+        for literal in (ip(100, 66, 1, 2), ip(100, 127, 255, 255), ip(100, 64, 0, 0), ip(100, 64, 0, 0) + "/12",
+                        ip(100, 80, 1, 1) + "/24", ip(100, 101, 102, 104)):
+            for text in (literal, f"at {literal}.", f"http://{literal}:8123/", f"({literal})", f"x.{literal}"):
+                with self.subTest(text=text):
+                    self.assertEqual(private_tailnet_literals(text), [literal])
+        # Outside 100.64.0.0/10, or part of a longer number.
+        for text in (ip(100, 63, 255, 255), ip(100, 128, 0, 1), "1." + ip(100, 66, 1, 2), ip(100, 66, 1, 2) + ".5",
+                     "2" + ip(100, 66, 1, 2)):
+            with self.subTest(text=text):
+                self.assertEqual(private_tailnet_literals(text), [])
 
     def test_home_build_starts_on_the_face_tile(self):
         # A tileview has no active tile until a scroll ends, and the pages open

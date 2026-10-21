@@ -343,9 +343,11 @@ Home Assistant's URL, token, room and Home Assistant Cloud seeds
 a build directory's `sdkconfig`, never in `devices/`: a bin built with a
 token holds it, and the Cloud URL is private. The panel keeps its settings
 in NVS (namespace `muse_home`), set with the `ha.*` setup commands, and never
-echoes or logs the token or the Cloud URL. Docs and tests use placeholders
-(`https://example.ui.nabu.casa`); `tests/test_muse_home.py` fails on any
-other Home Assistant Cloud host or tailnet address in the tree.
+echoes or logs the token or the Cloud URL. Docs and tests use placeholders:
+`https://example.ui.nabu.casa`, and for tailnet addresses `100.64.0.0/10`,
+`100.64.0.1`, `100.64.1.2`, `100.101.102.103` or `100.x.y.z`.
+`tests/test_muse_home.py` fails on any other Home Assistant Cloud host or
+100.64.0.0/10 address in the tree.
 
 All boards share `managed_components/` and `dependencies.lock` in this
 directory. If the component manager fails after you switch between a board
