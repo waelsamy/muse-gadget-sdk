@@ -159,10 +159,13 @@ The time zone is a POSIX TZ string, applied at once with `setenv("TZ")` and
 |---|---|---|
 | `tz` | `CONFIG_MUSE_HOME_TZ`, empty: UTC | `>home.tz=<+04>-4` (the UAE, UTC+4), `>home.tz=CET-1CEST,M3.5.0,M10.5.0/3` (Central Europe), `>home.tz=` (UTC) |
 
-Once the key exists it wins, even empty, as Home Assistant's settings do.
-`home.tz` works over USB serial and the BLE CMD characteristic and answers
-`ok`, or `error: not a POSIX TZ (e.g. <+04>-4)`. A Kconfig zone that isn't
-one is logged and UTC is used. `>status` shows the clock:
+Once the key exists it wins, even empty, and one NVS can't read counts as
+empty (logged), as with Home Assistant's settings; without NVS to read,
+`CONFIG_MUSE_HOME_TZ` applies. Unlike Home Assistant's settings
+(`ha.forget`), nothing erases the key: to go back to the Kconfig zone, set
+that zone with `home.tz`. `home.tz` works over USB serial and the BLE CMD
+characteristic and answers `ok`, or `error: not a POSIX TZ (e.g. <+04>-4)`.
+A Kconfig zone that isn't one is logged and UTC is used. `>status` shows the clock:
 `"clock":{"set":true,"time":"2026-10-21 14:03:07","tz":"<+04>-4","syncs":1,"ntp":"pool.ntp.org"}`.
 `set` is false and `time` null until the clock is set, `syncs` counts SNTP's
 syncs since boot, and `ntp` is the server SNTP asks first: DHCP's address

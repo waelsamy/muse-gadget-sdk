@@ -156,14 +156,15 @@ static void apply_zone(const char *tz)
     tzset();
 }
 
-/* NVS's zone if it has one, else the Kconfig default; UTC for one that isn't valid. */
+/* NVS's zone if the key exists (one it can't read is logged and taken as empty, as Home Assistant's settings are), else
+ * the Kconfig default; UTC for one that isn't valid. */
 static void load_zone(void)
 {
     char tz[TZ_MAX] = "";
     size_t n = sizeof(tz);
     nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
-    if (err == ESP_OK) {
+    esp_err_t err = ESP_ERR_NVS_NOT_FOUND;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         err = nvs_get_str(h, TZ_KEY, tz, &n);
         nvs_close(h);
     }

@@ -867,7 +867,9 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NVS_NOT_INITIALIZED 0x1101
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
+#define ESP_ERR_NVS_INVALID_LENGTH 0x110c
 static inline const char *esp_err_to_name(esp_err_t err) { (void)err; return "error"; }
 """,
     # The Home Assistant Cloud seed is a placeholder: the harness checks it's taken while NVS has no key.
@@ -1795,18 +1797,19 @@ static int nvs_slot(const char *key, bool make) {
 }
 static void nvs_put(const char *key, const char *value) { strcpy(nvs[nvs_slot(key, true)].value, value); }
 static const char *nvs_value(const char *key) { int i = nvs_slot(key, false); return i < 0 ? NULL : nvs[i].value; }
+static esp_err_t nvs_open_err;
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
     (void)mode;
     assert(!strcmp(ns, "muse_home"));
     *h = 1;
-    return ESP_OK;
+    return nvs_open_err;
 }
 void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     (void)h;
     int i = nvs_slot(key, false);
     if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
-    if (strlen(nvs[i].value) >= *len) return ESP_ERR_INVALID_SIZE;
+    if (strlen(nvs[i].value) >= *len) return ESP_ERR_NVS_INVALID_LENGTH;
     strcpy(out, nvs[i].value);
     return ESP_OK;
 }
@@ -1957,6 +1960,12 @@ static void zone_settings(void) {
     nvs_put("tz", "Asia/Dubai");
     load_zone();
     assert(!strcmp(zone(), "UTC0") && seen("time zone \"Asia/Dubai\" isn't a POSIX TZ string: UTC"));
+    nvs_put("tz", "<+04>-4,M3.2.0,M11.1.0 from a firmware that took longer zones than this one does");
+    load_zone();   /* a key NVS can't read is there all the same: empty, as Home Assistant's settings are */
+    assert(!strcmp(zone(), "UTC0") && !strcmp(s_tz, "") && seen("time zone unreadable (error): UTC"));
+    nvs_open_err = ESP_ERR_NVS_NOT_INITIALIZED;
+    load_zone();   /* no NVS to read: the Kconfig zone */
+    assert(!strcmp(zone(), "<+04>-4") && !strcmp(s_tz, "<+04>-4"));
 }
 
 /* SNTP is set up once the netif exists, taking DHCP's server, started once there's an address, and the first sync
