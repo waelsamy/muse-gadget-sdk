@@ -43,6 +43,7 @@ header doesn't start a talk: nothing on the panels connects its slot
 | `src/` | the pages: theme, caches, navigation, springs, the entity model, the five screens, the room picker, the assistant's surfaces, Home Assistant's protocol (`ha.c`) | generated from the room panel's desktop simulator, lvgl-sim-p4, by `tools/muse/sync_home.sh` (below) |
 | `muse_home.c` | starts the pages and bakes them in chunks from an LVGL timer | here |
 | `muse_home_store.c` | the entity store (`include/muse_home.h`), the model's backend in place of the simulator's `fake_backend.c` | here |
+| `muse_home_clock.c` | the Home header's clock: SNTP, the time zone and `home.tz` (see The clock) | here |
 | `port/ha_port.c` | Home Assistant on the device: WebSocket transport and fail-back probe, the `muse_ha` task running `src/ha.c`, settings, catalogue cache, `ha.*` commands | here |
 | `port/ext_ram_bss.py` | a build step that moves the component's zero-initialised statics to PSRAM (see Start-up and memory) | here |
 | `port/pace_device.c` | the clock and refresh hooks the pages use (`src/pace_api.h`): `esp_timer`, real refreshes, no frame-time model | here |
@@ -122,6 +123,43 @@ a stray touch never closes one. A card's request goes through
 always shows the relay's real state: after a refused tap, and after a change
 on the Relays page in settings. The backend takes only `MUSE_HOME_SRC_UI`: only a person closes a relay (`AGENTS.md`,
 "The 86 panel's relays").
+
+## The clock
+
+The Home header shows the panel's local time once SNTP has set the clock,
+and no time before that (`muse_home_clock.c`). `muse_app.c` starts it at
+boot. SNTP (esp_netif's) is set up as soon as Link has made the station's
+netif, so lwIP takes the NTP server the network's DHCP offers
+(`CONFIG_LWIP_DHCP_GET_NTP_SRV` and two SNTP servers, in the P4 overlays),
+and starts once the station has an address, with
+`CONFIG_MUSE_HOME_SNTP_SERVER` (`pool.ntp.org`) in the second slot: DHCP's
+server is in the first, or the same one again when DHCP offers none. lwIP
+asks again every hour (`CONFIG_LWIP_SNTP_UPDATE_DELAY`), and once the clock
+is set it slews corrections rather than stepping the clock. The first sync
+logs one line:
+
+```
+muse_home: clock set: 2026-10-21 14:03:07, time zone <+04>-4 (SNTP, pool.ntp.org)
+```
+
+A restart (not a power cut) keeps the clock running, so the time shows again
+before SNTP answers.
+
+The time zone is a POSIX TZ string, applied at once with `setenv("TZ")` and
+`tzset()`; the panel has no zone database, so `Asia/Dubai` isn't one:
+
+| Key (NVS `muse_home`) | Default | Set with |
+|---|---|---|
+| `tz` | `CONFIG_MUSE_HOME_TZ`, empty: UTC | `>home.tz=<+04>-4` (the UAE, UTC+4), `>home.tz=CET-1CEST,M3.5.0,M10.5.0/3` (Central Europe), `>home.tz=` (UTC) |
+
+Once the key exists it wins, even empty, as Home Assistant's settings do.
+`home.tz` works over USB serial and the BLE CMD characteristic and answers
+`ok`, or `error: not a POSIX TZ (e.g. <+04>-4)`. A Kconfig zone that isn't
+one is logged and UTC is used. `>status` shows the clock:
+`"clock":{"set":true,"time":"2026-10-21 14:03:07","tz":"<+04>-4","syncs":1,"ntp":"pool.ntp.org"}`.
+`set` is false and `time` null until the clock is set, `syncs` counts SNTP's
+syncs since boot, and `ntp` is the server SNTP asks first: DHCP's address
+when it offered one.
 
 ## Home Assistant
 
@@ -265,6 +303,3 @@ Not verified yet:
   back, the TLS session's memory, and the quiet esp-tls log with the
   remote's host unresolvable. Host tests cover them against fakes
   (`tests/test_muse_home.py`).
-
-Known gap: nothing in `esp32/` starts SNTP, so the system time is never set
-and the clock on the Home page shows 12:00.
