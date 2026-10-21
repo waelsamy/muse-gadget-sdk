@@ -29,9 +29,10 @@ extern "C" {
 
 /*
  * The room panel: five swiped pages (Home, Dimmer, Climate, Settings and the
- * Effects lab) on a screen of their own beside Muse's face, and the entity
- * store behind them. The pages are the desktop simulator's, copied unchanged
- * into src/ by tools/muse/sync_home.sh.
+ * Effects lab) on a screen of their own beside Muse's face, the assistant's
+ * orb and voice sheet on them, and the entity store behind them. The pages
+ * are the desktop simulator's, copied unchanged into src/ by
+ * tools/muse/sync_home.sh.
  */
 
 typedef enum {
@@ -75,6 +76,51 @@ void muse_home_set_status(int brightness, int rssi);
 void muse_home_set_clock(int minutes);
 /* The Settings page's brightness slider moved: `pct` is 0..100. */
 void muse_home_set_brightness_cb(void (*cb)(int pct));
+
+/* ---- The assistant (CONFIG_MUSE_HOME_ASSIST): from the LVGL task ---- */
+
+/*
+ * The orb in the middle of the Home header and the voice sheet, a glass card
+ * that rises over the page shown with the orb, the mode as its title and a
+ * caption; Muse drives both. A hold on the orb (in the header, or in the
+ * sheet) calls `talk` with true, then false when it ends: lifted, lost, or the
+ * assistant made inactive. A press on the orb never swipes the page.
+ *
+ * The sheet rises when the mode goes from idle or error to listening,
+ * thinking or speaking while the assistant and the pages are active. It goes
+ * `return_s` after the mode returns to idle or turns to error (0: it stays),
+ * on a tap outside it or a drag down (then it stays down until the mode is
+ * idle again), and at once when the pages go inactive, on a page change
+ * (muse_home_show() too), in the off mode or by muse_home_assist_hide(). It
+ * is drawn on the pages' own overlay, under everything on lv_layer_top().
+ */
+typedef enum {
+    MUSE_HOME_ASSIST_IDLE,
+    MUSE_HOME_ASSIST_LISTENING,     /* the level is the microphone's */
+    MUSE_HOME_ASSIST_THINKING,
+    MUSE_HOME_ASSIST_SPEAKING,      /* the level is the speech's */
+    MUSE_HOME_ASSIST_ERROR,
+    MUSE_HOME_ASSIST_OFF,
+} muse_home_assist_mode_t;
+
+/* After muse_home_start(). `name` is the sheet's title outside a turn. */
+void muse_home_assist_init(void (*talk)(bool down), const char *name, int return_s);
+void muse_home_assist_set_name(const char *name);   /* copied, 31 bytes at most */
+/* The assistant can take a turn (paired, with a microphone): only while this
+ * and muse_home_set_active() are both true does the orb take presses and move,
+ * and the sheet rise. Starts false. */
+void muse_home_assist_set_active(bool active);
+void muse_home_assist_set_mode(muse_home_assist_mode_t mode);   /* cheap when unchanged */
+void muse_home_assist_set_level(float level);                   /* 0..1, smoothed */
+/* Wrapped to muse_home_assist_page(): a line too wide wraps, and what passes
+ * the last line is cut off. "": none (while listening the sheet asks the user
+ * to go ahead). */
+void muse_home_assist_set_caption(const char *text);
+/* The sheet's caption page: up to `lines` lines of `cols` characters (by
+ * count). Zero before the pages are ready. */
+void muse_home_assist_page(int *cols, int *lines);
+void muse_home_assist_hide(bool anim);   /* anim: it falls, else it goes at once */
+bool muse_home_assist_shown(void);       /* rising or up (false once it falls) */
 
 /* ---- The clock: from any task ---- */
 

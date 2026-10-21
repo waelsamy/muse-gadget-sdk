@@ -207,6 +207,13 @@ static int s_home_brightness = -1;      /* moved on the pages, not saved yet */
 static float s_home_brightness_at;
 static int s_home_wanted = -1;          /* the page asked for while they bake */
 static bool s_home_at_boot = HOME_AT_BOOT;  /* to show once paired, if they haven't been */
+#if CONFIG_MUSE_HOME_ASSIST
+#define SHEET_PAGE 2                    /* s_page_for: the voice sheet reads the captions */
+static bool s_sheet_turn;               /* a talk began on the pages: the sheet takes it, or the face */
+static float s_sheet_level;
+static char *s_sheet_caption;           /* MUSE_CAPTION_MAX, in PSRAM */
+static uint32_t s_sheet_caption_version;
+#endif
 
 /* Their screen has slid in and stays: the pages may take the touch and run. */
 static bool home_settled(void)
@@ -1138,6 +1145,9 @@ static void image_sync(void)
         s_image_dsc.data = (const uint8_t *)s_image_buf;
         muse_menu_close();
 #if CONFIG_MUSE_HOME_PANEL
+#if CONFIG_MUSE_HOME_ASSIST
+        muse_home_assist_hide(false);
+#endif
         muse_ui_show_face();   /* the image is on the face's screen, not the pages' */
 #endif
         lv_image_set_src(s_image, &s_image_dsc);
@@ -1525,6 +1535,11 @@ static void update_chrome(float now)
     if (s_mic_icon && !muse_board->rim_controls && s_answer < 0 && mic == lv_obj_is_hidden(s_mic_icon)) {
         lv_obj_set_hidden(s_mic_icon, !mic);
     }
+#if CONFIG_MUSE_HOME_ASSIST
+    if (s_home_scr) {
+        muse_home_assist_set_active(mic);   /* the orb talks when the face's microphone would */
+    }
+#endif
 }
 
 /* One area for the whole meter before its segments change: LVGL won't join
@@ -1661,6 +1676,11 @@ static void update_status(muse_mode_t mode, float now)
         /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
         int layout = muse_board->audio_init && muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
         if (layout != s_page_for) {
+#if CONFIG_MUSE_HOME_ASSIST
+            if (s_page_for == SHEET_PAGE) {
+                muse_state_set_cjk_page(0, 0);   /* the sheet's: the face's full layout has none */
+            }
+#endif
             muse_state_set_page(s_answers[layout].cols, s_answers[layout].lines);
             s_page_for = layout;
         }
@@ -1744,6 +1764,16 @@ static void send_snapshot(void)
 void muse_ui_request_snapshot(void)
 {
     s_snapshot = true;
+}
+
+/* A talk shows the face, which goes back to the pages after the turn if it was
+ * opened from them (home_tick()). */
+static void face_takes_turn(void)
+{
+#if CONFIG_MUSE_HOME_PANEL
+    s_home_return = s_home || s_from_home || (HOME_AT_BOOT && is_paired());
+#endif
+    muse_ui_show_face();
 }
 
 #if CONFIG_MUSE_HOME_PANEL
@@ -1843,6 +1873,59 @@ static const char *home_board_name(void)
 #endif
 }
 
+#if CONFIG_MUSE_HOME_ASSIST
+/* A hold on the orb: the face's microphone's path. */
+static void on_home_talk(bool down)
+{
+    muse_input_touch_talk(down);
+}
+
+static const muse_home_assist_mode_t ASSIST_MODES[MUSE_MODE_COUNT] = {
+    [MUSE_MODE_BOOT] = MUSE_HOME_ASSIST_IDLE,
+    [MUSE_MODE_IDLE] = MUSE_HOME_ASSIST_IDLE,
+    [MUSE_MODE_LISTENING] = MUSE_HOME_ASSIST_LISTENING,
+    [MUSE_MODE_THINKING] = MUSE_HOME_ASSIST_THINKING,
+    [MUSE_MODE_SPEAKING] = MUSE_HOME_ASSIST_SPEAKING,
+    [MUSE_MODE_ERROR] = MUSE_HOME_ASSIST_ERROR,
+    [MUSE_MODE_OFF] = MUSE_HOME_ASSIST_OFF,
+};
+
+/*
+ * Muse's state to the orb and the voice sheet, each frame awake. The sheet
+ * reads the captions with a version of its own; while it's up the replies are
+ * paged to fit it, until the face reads them again (update_status()).
+ */
+static void home_assist_feed(muse_mode_t mode)
+{
+    if (!muse_home_ready()) {
+        return;
+    }
+    muse_home_assist_set_mode(ASSIST_MODES[mode]);
+    float level = mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING ? muse_state_level() : 0.0f;
+    s_sheet_level += (level - s_sheet_level) * (level > s_sheet_level ? 0.6f : 0.2f);
+    muse_home_assist_set_level(s_sheet_level);
+    /* A turn's last words stay on the sheet until it goes. */
+    if (s_sheet_caption && muse_state_caption(s_sheet_caption, MUSE_CAPTION_MAX, &s_sheet_caption_version)
+        && (s_sheet_caption[0] || mode != MUSE_MODE_IDLE)) {
+        muse_home_assist_set_caption(s_sheet_caption);
+    }
+    bool shown = muse_home_assist_shown();
+    if (shown && s_page_for != SHEET_PAGE) {
+        int cols, lines;
+        muse_home_assist_page(&cols, &lines);
+        muse_state_set_page(cols, lines);
+        muse_state_set_cjk_page(cols, lines);
+        s_page_for = SHEET_PAGE;
+    }
+    if (s_sheet_turn) {
+        s_sheet_turn = false;
+        if (!shown && s_home) {
+            face_takes_turn();   /* the sheet couldn't rise: the pages still sliding in, say */
+        }
+    }
+}
+#endif
+
 static void home_build(void)
 {
     s_face_scr = lv_screen_active();
@@ -1850,6 +1933,10 @@ static void home_build(void)
     muse_home_set_edge_cb(on_home_edge);
     muse_home_set_brightness_cb(on_home_brightness);
     muse_home_start(s_home_scr, s_indev, home_board_name(), on_home_ready);
+#if CONFIG_MUSE_HOME_ASSIST
+    s_sheet_caption = heap_caps_malloc(MUSE_CAPTION_MAX, MUSE_BIG_CAPS);
+    muse_home_assist_init(on_home_talk, CONFIG_MUSE_ASSISTANT_NAME, CONFIG_MUSE_HOME_RETURN_S);
+#endif
     lv_obj_add_event_cb(s_home_scr, on_home_loaded, LV_EVENT_SCREEN_LOADED, NULL);
     /* Gestures on Muse and its icons end at the face tile, which takes a swipe right. */
     lv_obj_set_gesture_bubble(s_face, false);
@@ -1885,6 +1972,9 @@ static bool home_tick(muse_mode_t mode, float now)
     } else if (s_home_at_boot && quiet >= CONFIG_MUSE_HOME_RETURN_S && on_face && muse_home_ready() && is_paired()) {
         home_enter(MUSE_HOME_PAGE_HOME, true);
     }
+#if CONFIG_MUSE_HOME_ASSIST
+    home_assist_feed(mode);
+#endif
     return s_home;
 }
 #endif
@@ -1911,11 +2001,15 @@ static void frame_tick(lv_timer_t *timer)
 
     if (mode != s_last_mode) {
         if (mode == MUSE_MODE_LISTENING) {
-#if CONFIG_MUSE_HOME_PANEL
-            s_home_return = s_home || s_from_home || (HOME_AT_BOOT && is_paired());
-#endif
             image_hide_locked();
-            muse_ui_show_face();
+#if CONFIG_MUSE_HOME_ASSIST
+            s_sheet_turn = s_home;   /* home_tick() raises the voice sheet, else the face takes it */
+            if (!s_sheet_turn) {
+                face_takes_turn();
+            }
+#else
+            face_takes_turn();
+#endif
         }
         s_last_mode = mode;
     }

@@ -3087,6 +3087,232 @@ int main(int argc, char **argv) {
 }
 """
 
+# What muse_home.c takes from the pages (src/ui.h and the headers it pulls in),
+# declarations only: ASSIST_TESTS records the calls.
+ASSIST_FAKE_HEADERS = {
+    "ui.h": r"""
+#pragma once
+#include "lvgl.h"
+typedef enum { NAV_HOME, NAV_DIMMER, NAV_CLIMATE, NAV_SETTINGS, NAV_LAB, NAV_COUNT } nav_id_t;
+typedef bool (*nav_edge_cb_t)(int dir);
+typedef enum {
+    PRESENCE_IDLE, PRESENCE_LISTENING, PRESENCE_THINKING, PRESENCE_SPEAKING, PRESENCE_ERROR, PRESENCE_OFF,
+} presence_state_t;
+typedef void (*assist_talk_cb_t)(bool down);
+extern lv_subject_t *model_brightness, *model_wifi_rssi, *model_clock_min;
+lv_display_t *lv_obj_get_display(const lv_obj_t *obj);
+int32_t lv_display_get_horizontal_resolution(const lv_display_t *disp);
+int32_t lv_display_get_vertical_resolution(const lv_display_t *disp);
+void theme_init(int32_t w, int32_t h);
+void cache_init(void);
+void model_init(void);
+void ui_create(lv_obj_t *root, lv_indev_t *indev);
+bool ui_bake_step(uint32_t budget_us);
+void cache_print_report(void);
+size_t cache_mem_bytes(void);
+void nav_set_active(bool on);
+void nav_start(nav_id_t id);
+void nav_set_edge_cb(nav_edge_cb_t cb);
+void nav_goto(nav_id_t id, bool anim);
+nav_id_t nav_current(void);
+void assist_set_talk_cb(assist_talk_cb_t cb);
+void assist_set_name(const char *name);
+void assist_set_hold_ms(uint32_t ms);
+void assist_set_active(bool on);
+void assist_set_mode(presence_state_t mode);
+void assist_set_level(float level);
+void assist_set_caption(const char *text);
+void assist_page(int32_t *cols, int32_t *lines);
+void assist_hide(bool anim);
+bool assist_sheet_shown(void);
+""",
+    "pace_device.h": r"""
+#pragma once
+#include <stdint.h>
+#include "lvgl.h"
+uint64_t pace_now_ns(void);
+void pace_device_init(lv_display_t *disp, const char *board);
+""",
+}
+
+ASSIST_TESTS = COMMON_FAKES + r"""
+#include "muse_home.h"
+#include "ui.h"
+
+bool on_lvgl_task = true;
+int subject_calls_off_task, subject_sets, critical;
+struct lv_observer_t { lv_subject_t *s; lv_observer_cb_t cb; };
+static lv_subject_t brightness, rssi, clock_min;
+lv_subject_t *model_brightness = &brightness, *model_wifi_rssi = &rssi, *model_clock_min = &clock_min;
+int32_t lv_subject_get_int(lv_subject_t *s) { return s->v; }
+void lv_subject_set_int(lv_subject_t *s, int32_t v) { s->v = v; }
+lv_observer_t *lv_subject_add_observer(lv_subject_t *s, lv_observer_cb_t cb, void *user_data) {
+    (void)user_data;
+    static lv_observer_t o;
+    o.s = s;
+    o.cb = cb;
+    return &o;
+}
+lv_display_t *lv_obj_get_display(const lv_obj_t *obj) { (void)obj; return NULL; }
+int32_t lv_display_get_horizontal_resolution(const lv_display_t *d) { (void)d; return 720; }
+int32_t lv_display_get_vertical_resolution(const lv_display_t *d) { (void)d; return 720; }
+uint64_t pace_now_ns(void) { return 0; }
+void pace_device_init(lv_display_t *d, const char *b) { (void)d; (void)b; }
+void muse_home_store_init(void) {}
+void theme_init(int32_t w, int32_t h) { (void)w; (void)h; }
+void cache_init(void) {}
+void model_init(void) {}
+void ui_create(lv_obj_t *root, lv_indev_t *indev) { (void)root; (void)indev; }
+bool ui_bake_step(uint32_t budget_us) { (void)budget_us; return true; }
+void cache_print_report(void) {}
+size_t cache_mem_bytes(void) { return 0; }
+void nav_start(nav_id_t id) { (void)id; }
+void nav_set_edge_cb(nav_edge_cb_t cb) { (void)cb; }
+nav_id_t nav_current(void) { return NAV_HOME; }
+
+/* What the pages were told, in order: N nav_set_active, A assist_set_active, H assist_hide, G nav_goto. */
+static char order[64];
+static void note(char c) {
+    size_t n = strlen(order);
+    if (n + 1 < sizeof(order)) {
+        order[n] = c;
+        order[n + 1] = '\0';
+    }
+}
+static bool nav_on, assist_on;
+static int nav_calls, assist_active_calls, mode_calls, hides;
+static presence_state_t mode;
+static assist_talk_cb_t talk_cb;
+static char name[32];
+static uint32_t hold_ms = 1;
+void nav_set_active(bool on) { nav_on = on; nav_calls++; note('N'); }
+void nav_goto(nav_id_t id, bool anim) { (void)id; (void)anim; note('G'); }
+void assist_set_talk_cb(assist_talk_cb_t cb) { talk_cb = cb; }
+void assist_set_name(const char *text) { snprintf(name, sizeof(name), "%s", text); }
+void assist_set_hold_ms(uint32_t ms) { hold_ms = ms; }
+void assist_set_active(bool on) { assist_on = on; assist_active_calls++; note('A'); }
+void assist_set_mode(presence_state_t m) { mode = m; mode_calls++; }
+void assist_set_level(float level) { (void)level; }
+void assist_set_caption(const char *text) { (void)text; }
+void assist_page(int32_t *cols, int32_t *lines) { *cols = 34; *lines = 5; }
+void assist_hide(bool anim) { (void)anim; hides++; note('H'); }
+bool assist_sheet_shown(void) { return false; }
+
+static void ready(void) {}
+
+/* The pages baked: their bake timer run until it's gone. */
+static void bake(void) {
+    muse_home_start((lv_obj_t *)1, NULL, "test", ready);
+    while (timers_with(5)) {
+        run_timers(5);
+    }
+    assert(muse_home_ready());
+}
+
+#if CONFIG_MUSE_HOME_ASSIST
+static void talk(bool down) { (void)down; }
+
+/* The talk callback, the name and the wait after a turn go to assist; the log names the assistant. */
+static void init_hands_over(void) {
+    muse_home_assist_init(talk, "Nova", 8);
+    assert(talk_cb == talk && !strcmp(name, "Nova") && hold_ms == 8000 && strstr(log_buf, "Nova"));
+    muse_home_assist_init(talk, "Assistant", 0);   /* 0: the sheet stays */
+    assert(hold_ms == 0 && !strcmp(name, "Assistant"));
+    hold_ms = 1;
+    muse_home_assist_init(talk, "Assistant", -3);
+    assert(hold_ms == 0);
+    muse_home_assist_set_name("Juniper");
+    assert(!strcmp(name, "Juniper") && talk_cb == talk);
+}
+
+/* The orb takes presses and the sheet rises only while the pages and the assistant are both active, never before
+ * the pages are ready; going inactive drops the sheet before the pages park. */
+static void active_needs_both(void) {
+    muse_home_assist_set_active(true);
+    muse_home_set_active(true);
+    assert(assist_active_calls == 0);
+    bake();
+    assert(assist_on && assist_active_calls == 1);
+    muse_home_assist_set_active(false);
+    assert(!assist_on);
+    muse_home_assist_set_active(true);
+    assert(assist_on);
+    order[0] = '\0';
+    muse_home_set_active(false);
+    assert(!assist_on && !nav_on && !strcmp(order, "AN"));
+    muse_home_assist_set_active(true);
+    assert(!assist_on);
+    muse_home_set_active(true);
+    assert(assist_on && nav_on);
+}
+
+/* Each mode is its presence state, sent once per change: a repeated idle would restart the sheet's wait. */
+static void modes_map_once(void) {
+    static const struct { muse_home_assist_mode_t m; presence_state_t p; } map[] = {
+        { MUSE_HOME_ASSIST_LISTENING, PRESENCE_LISTENING }, { MUSE_HOME_ASSIST_THINKING, PRESENCE_THINKING },
+        { MUSE_HOME_ASSIST_SPEAKING, PRESENCE_SPEAKING },   { MUSE_HOME_ASSIST_ERROR, PRESENCE_ERROR },
+        { MUSE_HOME_ASSIST_IDLE, PRESENCE_IDLE },           { MUSE_HOME_ASSIST_OFF, PRESENCE_OFF },
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        int calls = mode_calls;
+        muse_home_assist_set_mode(map[i].m);
+        assert(mode == map[i].p && mode_calls == calls + 1);
+        muse_home_assist_set_mode(map[i].m);
+        assert(mode_calls == calls + 1);
+    }
+    int calls = mode_calls;
+    muse_home_assist_set_mode((muse_home_assist_mode_t)6);
+    muse_home_assist_set_mode((muse_home_assist_mode_t)-1);
+    assert(mode_calls == calls && mode == PRESENCE_OFF);
+}
+
+/* muse_home_show() hides the sheet first, the page shown too; the caption page once the pages are ready. */
+static void show_hides_first(void) {
+    int cols = -1, lines = -1;
+    muse_home_assist_page(&cols, &lines);
+    assert(cols == 0 && lines == 0);
+    bake();
+    muse_home_assist_page(&cols, &lines);
+    assert(cols == 34 && lines == 5);
+    order[0] = '\0';
+    muse_home_show(MUSE_HOME_PAGE_DIMMER, true);
+    muse_home_show(MUSE_HOME_PAGE_HOME, false);
+    assert(!strcmp(order, "HGHG"));
+    order[0] = '\0';
+    muse_home_show((muse_home_page_t)NAV_COUNT, true);
+    assert(!order[0]);
+}
+#else
+/* Off: the pages never make assist active (it starts inactive, so the sheet can't rise and the orb takes no
+ * presses), and nothing else of it is called. */
+static void off_leaves_assist_alone(void) {
+    bake();
+    muse_home_set_active(true);
+    muse_home_set_active(false);
+    muse_home_set_active(true);
+    muse_home_show(MUSE_HOME_PAGE_DIMMER, true);
+    assert(nav_calls == 4 && nav_on);
+    assert(assist_active_calls == 0 && !assist_on && hides == 0 && mode_calls == 0 && !talk_cb && hold_ms == 1);
+}
+#endif
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    switch (atoi(argv[1])) {
+#if CONFIG_MUSE_HOME_ASSIST
+    case 0: init_hands_over(); break;
+    case 1: active_needs_both(); break;
+    case 2: modes_map_once(); break;
+    case 3: show_hides_first(); break;
+#else
+    case 10: off_leaves_assist_alone(); break;
+#endif
+    default: return 2;
+    }
+    return 0;
+}
+"""
+
 
 # Documentation placeholders for tailnet addresses (100.64.0.0/10, Tailscale's
 # range): the range itself and three addresses, with or without a prefix
@@ -3102,6 +3328,39 @@ def private_tailnet_literals(text):
     addresses = TAILNET_PLACEHOLDERS[1:]   # the range's own address only as the range
     return [m.group(0) for m in TAILNET_LITERAL.finditer(text)
             if m.group(0) not in TAILNET_PLACEHOLDERS and m.group(0).split("/")[0] not in addresses]
+
+
+def unifdef(text, macro, value):
+    """text as the preprocessor leaves it for `#if macro` (and `#if !macro`,
+    `#ifdef`, `#ifndef`) when macro is value; every other directive is kept."""
+    out, stack, keep = [], [], True
+    for line in text.splitlines():
+        m = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if m:
+            kw, cond = m.group(1), m.group(2).split("/*")[0].strip()
+            if kw in ("if", "ifdef", "ifndef") and cond in (macro, "!" + macro):
+                on = bool(value) != (cond.startswith("!") or kw == "ifndef")
+                stack.append((on, keep))
+                keep = keep and on
+                continue
+            if kw in ("if", "ifdef", "ifndef"):
+                stack.append(None)
+            elif kw == "elif" and stack[-1] is not None:
+                raise ValueError(f"#elif in #if {macro}")
+            elif kw == "else" and stack[-1] is not None:
+                on, outer = stack[-1]
+                stack[-1] = (not on, outer)
+                keep = outer and not on
+                continue
+            elif kw == "endif":
+                top = stack.pop()
+                if top is not None:
+                    keep = top[1]
+                    continue
+        if keep:
+            out.append(line)
+    assert not stack, f"unbalanced #if in the text for {macro}"
+    return "\n".join(out)
 
 
 def build(tmp, name, sources, includes, defines=(), extra=()):
@@ -3308,6 +3567,94 @@ class HomeBuildRules(unittest.TestCase):
         build = re.search(r"^static void home_build\(void\)\n\{\n(.*?)^\}$", ui, re.M | re.S)
         self.assertIsNotNone(build)
         self.assertIn("lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);", build.group(1))
+
+
+class HomeAssist(unittest.TestCase):
+    """The assistant on the home pages (CONFIG_MUSE_HOME_ASSIST): muse_home.c's
+    wrappers against fakes of the pages, with it on and off, and muse_ui.c's
+    wiring read as the preprocessor leaves it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        fakes = Path(cls.tmp.name) / "fakes"
+        for name, text in {**FAKE_HEADERS, **ASSIST_FAKE_HEADERS}.items():
+            (fakes / name).parent.mkdir(parents=True, exist_ok=True)
+            (fakes / name).write_text(text)
+        srcs = [ASSIST_TESTS, HOME / "muse_home.c"]
+        incs = [fakes, HOME / "include", HOME, HOME / "src"]
+        cls.on = build(cls.tmp.name, "assist_on", srcs, incs, ["CONFIG_MUSE_HOME_PANEL", "CONFIG_MUSE_HOME_ASSIST"])
+        cls.off = build(cls.tmp.name, "assist_off", srcs, incs, ["CONFIG_MUSE_HOME_PANEL"])
+        cls.ui = (MUSE / "muse_ui.c").read_text()
+        cls.ui_off = unifdef(cls.ui, "CONFIG_MUSE_HOME_ASSIST", False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, binary, case):
+        subprocess.run([str(binary), str(case)], check=True)
+
+    def function(self, text, name):
+        body = re.search(rf"^static \w+ \*?{name}\([^)]*\)\n\{{\n(.*?)^\}}$", text, re.M | re.S)
+        self.assertIsNotNone(body, name)
+        return body.group(1)
+
+    def test_init_gives_assist_the_talk_callback_the_name_and_the_wait(self):
+        self.run_case(self.on, 0)
+
+    def test_the_orb_and_the_sheet_need_the_pages_and_the_assistant_active(self):
+        self.run_case(self.on, 1)
+
+    def test_each_mode_reaches_the_presence_once(self):
+        self.run_case(self.on, 2)
+
+    def test_showing_a_page_hides_the_sheet_first(self):
+        self.run_case(self.on, 3)
+
+    def test_with_assist_off_the_sheet_never_shows(self):
+        self.run_case(self.off, 10)
+        for name in ("muse_home_assist", "s_sheet", "SHEET_PAGE", "on_home_talk"):
+            self.assertNotIn(name, self.ui_off)
+
+    def test_assist_off_builds_as_before(self):
+        # A talk shows the face, from the pages too, and the pages come back after it.
+        listening = re.search(r"if \(mode == MUSE_MODE_LISTENING\) \{\n(.*?)\n        \}", self.ui_off, re.S)
+        self.assertEqual([line.strip() for line in listening.group(1).splitlines()],
+                         ["image_hide_locked();", "face_takes_turn();"])
+        turn = self.function(self.ui_off, "face_takes_turn")
+        self.assertIn("s_home_return = s_home || s_from_home || (HOME_AT_BOOT && is_paired());", turn)
+        self.assertTrue(turn.rstrip().endswith("muse_ui_show_face();"))
+        self.assertNotRegex(unifdef((HOME / "muse_home.c").read_text(), "CONFIG_MUSE_HOME_ASSIST", False), r"\bassist_")
+        # The dot without it, as before; the orb with it, at the two sizes the pages show.
+        cmake = (HOME / "CMakeLists.txt").read_text()
+        self.assertRegex(cmake, r"if\(CONFIG_MUSE_HOME_ASSIST\)\n\s+set\(orb 1\)\n\s+else\(\)\n\s+set\(orb 0\)\n")
+        self.assertRegex(cmake, r"UI_ORB=\$\{orb\}\s+ORB_BAKE_MASK=0x5\)")
+
+    def test_the_name_defaults_to_assistant(self):
+        kconfig = (HOME / "Kconfig").read_text()
+        for option, settings in (("MUSE_HOME_ASSIST", ("bool", "depends on MUSE_HOME_PANEL", "default y")),
+                                 ("MUSE_ASSISTANT_NAME", ("string", "depends on MUSE_HOME_ASSIST",
+                                                          'default "Assistant"'))):
+            block = kconfig[kconfig.index(f"config {option}\n"):]
+            block = block[:block.index("help")]
+            for setting in settings:
+                self.assertIn(setting, block, option)
+        self.assertIn("muse_home_assist_init(on_home_talk, CONFIG_MUSE_ASSISTANT_NAME, CONFIG_MUSE_HOME_RETURN_S);",
+                      self.function(self.ui, "home_build"))
+
+    def test_a_hold_on_the_orb_talks_as_the_face_microphone_does(self):
+        self.assertEqual(self.function(self.ui, "on_home_talk").strip(), "muse_input_touch_talk(down);")
+        mic = self.function(self.ui, "on_touch_mic")
+        self.assertIn("muse_input_touch_talk(true);", mic)
+        self.assertIn("muse_input_touch_talk(false);", mic)
+        # Only once paired, with a microphone, as the face's microphone shows.
+        chrome = self.function(self.ui, "update_chrome")
+        self.assertIn("bool mic = paired && (muse_board->audio_init || muse_board->mic_init);", chrome)
+        self.assertIn("muse_home_assist_set_active(mic);", chrome)
+        # The input task takes the edges on every board, a BOOT one like the 4B too.
+        task = self.function((MUSE / "muse_input.c").read_text(), "input_task")
+        self.assertIn("unsigned ev = muse_board->poll_buttons() | atomic_exchange(&s_touch_talk_events, 0);", task)
 
 
 class SetupCommandLog(unittest.TestCase):

@@ -40,6 +40,18 @@ static uint64_t s_start_ns;
 static muse_home_edge_cb_t s_edge_cb;
 static void (*s_brightness_cb)(int pct);
 static int s_shown_brightness = -1;     /* the last brightness Muse and the page agreed on */
+#if CONFIG_MUSE_HOME_ASSIST
+static bool s_pages_active;             /* muse_home_set_active() */
+static bool s_assist_active;            /* muse_home_assist_set_active() */
+static int s_assist_mode = -1;
+
+static void assist_sync(void)
+{
+    if (s_ready) {
+        assist_set_active(s_pages_active && s_assist_active);
+    }
+}
+#endif
 
 static bool on_edge(int dir)
 {
@@ -94,6 +106,9 @@ static void bake(lv_timer_t *timer)
     s_shown_brightness = lv_subject_get_int(model_brightness);
     lv_subject_add_observer(model_brightness, on_brightness, NULL);
     s_ready = true;
+#if CONFIG_MUSE_HOME_ASSIST
+    assist_sync();
+#endif
     cache_print_report();
     ESP_LOGI(TAG, "pages ready in %u ms, %u KB of caches", (unsigned)((pace_now_ns() - s_start_ns) / 1000000),
              (unsigned)(cache_mem_bytes() / 1024));
@@ -122,6 +137,10 @@ bool muse_home_ready(void)
 
 void muse_home_set_active(bool active)
 {
+#if CONFIG_MUSE_HOME_ASSIST
+    s_pages_active = active;
+    assist_sync();   /* first: the sheet goes while its page is still live */
+#endif
     if (s_ready) {
         nav_set_active(active);
     }
@@ -135,6 +154,9 @@ void muse_home_set_edge_cb(muse_home_edge_cb_t cb)
 void muse_home_show(muse_home_page_t page, bool anim)
 {
     if (s_ready && (int)page < NAV_COUNT) {
+#if CONFIG_MUSE_HOME_ASSIST
+        assist_hide(false);
+#endif
         nav_goto((nav_id_t)page, anim);
     }
 }
@@ -169,3 +191,72 @@ void muse_home_set_brightness_cb(void (*cb)(int pct))
 {
     s_brightness_cb = cb;
 }
+
+#if CONFIG_MUSE_HOME_ASSIST
+void muse_home_assist_init(void (*talk)(bool down), const char *name, int return_s)
+{
+    assist_set_talk_cb(talk);
+    assist_set_name(name);
+    assist_set_hold_ms(return_s > 0 ? (uint32_t)return_s * 1000 : 0);
+    ESP_LOGI(TAG, "assistant on the home pages: %s", name);
+}
+
+void muse_home_assist_set_name(const char *name)
+{
+    assist_set_name(name);
+}
+
+void muse_home_assist_set_active(bool active)
+{
+    s_assist_active = active;
+    assist_sync();
+}
+
+void muse_home_assist_set_mode(muse_home_assist_mode_t mode)
+{
+    static const presence_state_t STATES[] = {
+        [MUSE_HOME_ASSIST_IDLE] = PRESENCE_IDLE,
+        [MUSE_HOME_ASSIST_LISTENING] = PRESENCE_LISTENING,
+        [MUSE_HOME_ASSIST_THINKING] = PRESENCE_THINKING,
+        [MUSE_HOME_ASSIST_SPEAKING] = PRESENCE_SPEAKING,
+        [MUSE_HOME_ASSIST_ERROR] = PRESENCE_ERROR,
+        [MUSE_HOME_ASSIST_OFF] = PRESENCE_OFF,
+    };
+    /* Only a change: a repeated idle would restart the sheet's wait. */
+    if ((int)mode == s_assist_mode || (unsigned)mode >= sizeof(STATES) / sizeof(STATES[0])) {
+        return;
+    }
+    s_assist_mode = (int)mode;
+    assist_set_mode(STATES[mode]);
+}
+
+void muse_home_assist_set_level(float level)
+{
+    assist_set_level(level);
+}
+
+void muse_home_assist_set_caption(const char *text)
+{
+    assist_set_caption(text);
+}
+
+void muse_home_assist_page(int *cols, int *lines)
+{
+    int32_t c = 0, l = 0;
+    if (s_ready) {
+        assist_page(&c, &l);
+    }
+    *cols = (int)c;
+    *lines = (int)l;
+}
+
+void muse_home_assist_hide(bool anim)
+{
+    assist_hide(anim);
+}
+
+bool muse_home_assist_shown(void)
+{
+    return assist_sheet_shown();
+}
+#endif

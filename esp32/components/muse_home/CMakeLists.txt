@@ -65,14 +65,21 @@ idf_component_register(
 if(CONFIG_MUSE_HOME_PANEL)
     # The pages are the simulator's, built as it builds them: no deprecated
     # LVGL names, and the Effects lab only when it's wanted. The assistant's
-    # presence is the dot: the orb's bakes cost PSRAM and boot time, and
-    # nothing drives the assistant here yet (Muse's face does the talking).
+    # presence is the orb with CONFIG_MUSE_HOME_ASSIST, baked only at the two
+    # sizes the pages show (ORB_BAKE_MASK: 96 px in the Home header, 176 px in
+    # the voice sheet and the Lab); without it, the dot, which nothing drives.
     if(CONFIG_MUSE_HOME_LAB)
         set(lab 1)
     else()
         set(lab 0)
     endif()
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_DISABLE_API_MAPPING UI_LAB=${lab} UI_ORB=0)
+    if(CONFIG_MUSE_HOME_ASSIST)
+        set(orb 1)
+    else()
+        set(orb 0)
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_DISABLE_API_MAPPING UI_LAB=${lab} UI_ORB=${orb}
+                               ORB_BAKE_MASK=0x5)
 endif()
 
 if(CONFIG_MUSE_HOME_PANEL AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY AND NOT CMAKE_BUILD_EARLY_EXPANSION)

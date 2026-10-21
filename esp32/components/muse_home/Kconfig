@@ -59,7 +59,35 @@ menu "Muse home panel"
             Talking shows the face. Once the turn is over and the screen
             hasn't been touched for this long, the panel goes back to the
             Home page, if the face was opened from it or the panel starts on
-            it.
+            it. With MUSE_HOME_ASSIST a turn started on the pages raises the
+            voice sheet over them instead, which goes this long after the
+            turn (0: it stays until tapped away).
+
+    config MUSE_HOME_ASSIST
+        bool "The assistant on the home pages"
+        depends on MUSE_HOME_PANEL
+        default y
+        help
+            Holding the orb in the Home header talks, as the face's
+            microphone does. A voice turn that starts while a home page
+            shows (from the orb, BOOT or the Muse app) raises a voice sheet
+            over the page instead of switching to the face: the orb, what
+            it's doing and Muse's captions. The sheet goes
+            MUSE_HOME_RETURN_S after the turn or an error, on a tap outside
+            it or a drag down, and at once on sleep, a page change or an
+            image from Muse. A turn started on the face stays there. The
+            orb's sprites take about 0.3 MB of PSRAM and 0.15 s of the
+            pages' bake. Muse can't switch the house's devices by voice yet.
+            Off: a still dot in the header, and a talk shows the face, as
+            before.
+
+    config MUSE_ASSISTANT_NAME
+        string "The assistant's name"
+        depends on MUSE_HOME_ASSIST
+        default "Assistant"
+        help
+            The voice sheet's title once a turn is over. The panel's own
+            name and the Muse app's keep theirs.
 
     config MUSE_HOME_SNTP_SERVER
         string "Time server (SNTP) besides the one DHCP offers"
