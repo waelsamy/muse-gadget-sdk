@@ -545,6 +545,9 @@ class BuildRules(unittest.TestCase):
                 source = path.read_text()
                 self.assertIn("#if CONFIG_MUSE_HOME_TAILSCALE\n", source)
                 rest = without_comments(outside_tailscale_blocks(source))
+                # muse_ble.c's secret-command list names ts.authkey in every build, so a line that starts with it
+                # never reaches the log, whichever build reads it.
+                rest = re.sub(r"static const char \*const SECRET_COMMANDS\[\] = \{.*?\};", "", rest, flags=re.S)
                 self.assertNotRegex(rest, r"muse_ts|EV_TAILNET|on_tailnet|tailnet_kick|ts_res|\"ts\.|ts\.authkey")
 
     def test_the_auth_key_is_never_echoed_and_its_buffers_are_wiped(self):
@@ -552,12 +555,11 @@ class BuildRules(unittest.TestCase):
         # it logs or answers, hides a command that is itself a key, and wipes both command buffers.
         ble = (MUSE / "muse_ble.c").read_text()
         run = function_body(ble, "static void run_command(char *cmd)\n")
-        block = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    secret = secret \|\| muse_ts_secret\(cmd, v\);[^\n]*\n"
-                          r"    if \(muse_ts_holds_key\(cmd\)\) \{\n(.*?)    \}\n#endif\n", run, re.S)
+        block = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    if \(!secret && muse_ts_secret\(cmd, v\)\) \{[^\n]*\n"
+                          r"        secret = cmd;\n    \}\n    if \(muse_ts_holds_key\(cmd\)\) \{\n(.*?)    \}\n#endif\n", run, re.S)
         self.assertIsNotNone(block)
-        self.assertIn("cmd[0] = '?';", block.group(1))
-        self.assertIn("cmd[1] = '\\0';", block.group(1))
-        self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index('snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);'))
+        self.assertIn('shown = secret = "?";', block.group(1))
+        self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index('snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);'))
         self.assertLess(run.index("muse_ts_holds_key(cmd)"), run.index('ESP_LOGI(TAG, "cmd %s%s%s -> %s"'))
         access = function_body(ble, "static int on_access(")
         self.assertRegex(access, r"run_command\(cmd\);\n        \}\n#if CONFIG_MUSE_HOME_TAILSCALE\n"

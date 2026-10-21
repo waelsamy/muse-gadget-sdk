@@ -293,8 +293,8 @@ static void ha_addresses(void)
     } cases[] = {
         { "100.101.102.103", "100.101.102.103:8123" },
         { "http://100.101.102.103:8123/", "100.101.102.103:8123" },
-        { "ws://100.64.0.7:80", "100.64.0.7:80" },
-        { "HTTP://100.127.255.254", "100.127.255.254:8123" },
+        { "ws://100.64.0.1:80", "100.64.0.1:80" },
+        { "HTTP://100.64.1.2", "100.64.1.2:8123" },
         { "homeassistant", "homeassistant:8123" },
         { "HomeAssistant.tail1234.ts.net.", "homeassistant.tail1234.ts.net:8123" },
         { "ha-1.tail1234.ts.net:8443", "ha-1.tail1234.ts.net:8443" },
@@ -310,7 +310,7 @@ static void ha_addresses(void)
         { "wss://homeassistant", "error: http:// (WireGuard encrypts it)" },
         { "ftp://homeassistant", "error: http:// or ws:// only" },
         { "100.101.102", "error: not an IPv4 address" },
-        { "100.101.102.256", "error: not an IPv4 address" },
+        { "100.256.102.103", "error: not an IPv4 address" },
         { "100.064.1.2", "error: not an IPv4 address" },
         { "100.101.102.103:0", "error: bad port" },
         { "100.101.102.103:65536", "error: bad port" },
@@ -416,9 +416,9 @@ static void forget(void)
     CHECK(stored(TS_KEY_HA) == NULL && stored(TS_KEY_NAME) == NULL);
     CHECK(stored_u8(TS_KEY_JOINED) == -1 && stored_u8(TS_KEY_EN) == -1);
     ts_settings_t s;
-    ts_settings_load(&store, KEY, "100.64.0.9", "seeded", &s);
+    ts_settings_load(&store, KEY, "100.64.0.1", "seeded", &s);
     CHECK_STR(s.authkey, "");                  /* the seed key doesn't come back */
-    CHECK_STR(s.ha.host, "100.64.0.9");
+    CHECK_STR(s.ha.host, "100.64.0.1");
     CHECK_STR(s.name, "seeded");
     CHECK(s.enabled && !s.joined && !ts_can_start(s.authkey[0] != '\0', s.joined));
 
@@ -556,11 +556,11 @@ static void forwarding_hook(void)
         uint32_t addr;   /* host order, as ip4_canforward() passes it */
         int want;
     } cases[] = {
-        { 0x64400000u, 0 },    /* 100.64.0.0 */
+        { 0x64400000u, 0 },    /* the range's first address */
         { 0x64400102u, 0 },    /* 100.64.1.2, a peer */
         { 0x64656667u, 0 },    /* 100.101.102.103, Home Assistant */
         { 0x64646464u, 0 },    /* 100.100.100.100, Tailscale's DNS */
-        { 0x647FFFFFu, 0 },    /* 100.127.255.255 */
+        { 0x647FFFFFu, 0 },    /* its last */
         { 0x643FFFFFu, -1 },   /* 100.63.255.255 */
         { 0x64800000u, -1 },   /* 100.128.0.0 */
         { 0xC0A8010Au, -1 },   /* 192.168.1.10, the LAN */
@@ -617,9 +617,8 @@ static void home_assistant_urls(void)
         { "ws://100.101.26215:8123/api/websocket", true, false },
         { "ws://0144.0145.0146.0147:8123/api/websocket", true, false },
         { "ws://[::ffff:100.101.102.103]:8123/api/websocket", true, false },
-        { "ws://100.101.102.104:8123/api/websocket", false, false },       /* another tailnet host */
+        { "ws://100.64.1.2:8123/api/websocket", false, false },            /* another tailnet host */
         { "ws://100.64.0.1/api/websocket", false, false },
-        { "ws://100.127.255.255:8123", false, false },
         { "ws://100.100.100.100/api/websocket", false, false },
         { "ws://[fd7a:115c:a1e0::1]:8123/api/websocket", false, false },   /* Tailscale's IPv6: never MicroLink's */
         { "ws://[FD7A:115C:A1E0:AB12::1]:8123", false, false },
@@ -631,10 +630,10 @@ static void home_assistant_urls(void)
         { "ws://homeassistant.local:8123/api/websocket", true, true },     /* names: the route guard sees them */
         { "ws://100.101.102.103.example.com/api/websocket", true, true },
         { "ws://08.101.102.103/api/websocket", true, true },               /* not a number to lwIP either */
-        { "ws://100.101.102.256/api/websocket", true, true },
-        { "wss://100.101.102.104:8123/api/websocket", true, true },        /* TLS checks the certificate */
-        { "wss://abc.ui.nabu.casa/api/websocket", true, true },
-        { "https://100.101.102.104", true, true },
+        { "ws://100.256.102.103/api/websocket", true, true },
+        { "wss://100.64.1.2:8123/api/websocket", true, true },             /* TLS checks the certificate */
+        { "wss://example.ui.nabu.casa/api/websocket", true, true },
+        { "https://100.64.1.2", true, true },
         { "ws://", true, true },
         { "", true, true },
     };

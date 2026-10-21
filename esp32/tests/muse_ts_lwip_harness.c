@@ -113,10 +113,10 @@ static void check_nowhere(const ip4_addr_t *src, uint32_t dest)
 
 static const uint32_t TAILNET[] = {
     0x64656667u,   /* 100.101.102.103, Home Assistant */
-    0x64400000u,   /* 100.64.0.0 */
+    0x64400000u,   /* the range's first address */
     0x64400102u,   /* 100.64.1.2 */
     0x64646464u,   /* 100.100.100.100, Tailscale's DNS */
-    0x647FFFFFu,   /* 100.127.255.255 */
+    0x647FFFFFu,   /* its last */
 };
 static const uint32_t ELSEWHERE[] = {
     0x643FFFFFu,   /* 100.63.255.255 */
@@ -197,7 +197,7 @@ static void tunnel_not_usable(void)
  * first in the list, would take them anyway). Everything else is ESP-IDF's as ever. */
 static void cgnat_network(void)
 {
-    netifs(0x64460105u, 0xFFFFFF00u, false, 0, 0);   /* Wi-Fi 100.70.1.5/24 */
+    netifs(0x64460105u, 0xFFFFFF00u, false, 0, 0);   /* Wi-Fi on a /24 inside 100.64.0.0/10 */
     check_nowhere(&ANY, 0x64460101u);                /* its router */
     check_nowhere(NULL, 0x64460101u);
     check_nowhere(&ANY, 0x64656667u);

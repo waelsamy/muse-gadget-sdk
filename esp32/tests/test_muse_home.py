@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """Compile the home pages' entity store and the relay cards' backend against fakes."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -4043,9 +4044,13 @@ TAILNET_LITERAL = re.compile(r"(?<!\d)(?<!\d\.)100\.(?:6[4-9]|[7-9]\d|1[01]\d|12
                              r"(?!\d|\.\d)")
 
 
+# Tailscale's own DNS address, the same on every tailnet: nobody's private configuration.
+TAILSCALE_DNS = "100.100.100.100"
+
+
 def private_tailnet_literals(text):
-    """The 100.64.0.0/10 literals in text that aren't placeholders."""
-    addresses = TAILNET_PLACEHOLDERS[1:]   # the range's own address only as the range
+    """The 100.64.0.0/10 literals in text that aren't placeholders (or Tailscale's DNS)."""
+    addresses = (*TAILNET_PLACEHOLDERS[1:], TAILSCALE_DNS)   # the range's own address only as the range
     return [m.group(0) for m in TAILNET_LITERAL.finditer(text)
             if m.group(0) not in TAILNET_PLACEHOLDERS and m.group(0).split("/")[0] not in addresses]
 
@@ -4081,6 +4086,18 @@ def unifdef(text, macro, value):
             out.append(line)
     assert not stack, f"unbalanced #if in the text for {macro}"
     return "\n".join(out)
+
+
+def unmodified_upstream_files():
+    """Vendored files exactly as their upstream has them (third_party/*/UPSTREAM.sha256): their text isn't ours."""
+    same = set()
+    for listing in ROOT.glob("third_party/*/UPSTREAM.sha256"):
+        for line in listing.read_text().splitlines():
+            digest, name = line.split("  ", 1)
+            path = listing.parent / name
+            if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                same.add(path)
+    return same
 
 
 def build(tmp, name, sources, includes, defines=(), extra=()):
@@ -4251,9 +4268,10 @@ class HomeBuildRules(unittest.TestCase):
             files = [f for f in ROOT.rglob("*") if f.is_file() and not any(
                 part.startswith("build") or part == "managed_components" for part in f.relative_to(ROOT).parts)]
         cloud = re.compile(r"([A-Za-z0-9-]+)\.ui\.nabu\.casa")
+        upstream = unmodified_upstream_files()
         hits = []
         for f in files:
-            if not f.is_file():
+            if not f.is_file() or f in upstream:
                 continue
             text = f.read_bytes().decode("latin-1")
             hits += [f"{f.relative_to(ROOT)}: {m.group(0)}" for m in cloud.finditer(text)

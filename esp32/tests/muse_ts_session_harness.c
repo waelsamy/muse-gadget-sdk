@@ -1057,7 +1057,7 @@ static void url_needs_the_tunnel(void)
     CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 0);
     CHECK(!muse_ts_url_allowed(HA_WS));
     CHECK(muse_ts_url_allowed("ws://192.168.1.10:8123/api/websocket"));     /* the LAN isn't the tailnet */
-    CHECK(muse_ts_url_allowed("wss://abc.ui.nabu.casa/api/websocket"));
+    CHECK(muse_ts_url_allowed("wss://example.ui.nabu.casa/api/websocket"));
     ml.wg_ready = true;                                              /* started, but not up in lwIP */
     step();
     CHECK(!muse_ts_ha_url(url, sizeof(url)));
@@ -1066,7 +1066,7 @@ static void url_needs_the_tunnel(void)
     CHECK(muse_ts_ha_url(url, sizeof(url)) && ha_calls == 1);
     CHECK(muse_ts_url_allowed(HA_WS));
     CHECK(muse_ts_url_allowed("http://100.101.102.103:8124"));            /* that host, through the tunnel */
-    CHECK(!muse_ts_url_allowed("ws://100.101.102.104:8123/api/websocket"));  /* another tailnet host */
+    CHECK(!muse_ts_url_allowed("ws://100.64.1.2:8123/api/websocket"));       /* another tailnet host */
     ml.wg_up = false;                                                /* set down: a stop on its way */
     step();
     CHECK(!muse_ts_ha_url(url, sizeof(url)) && ha_calls == 2);
