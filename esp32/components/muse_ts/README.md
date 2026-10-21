@@ -129,7 +129,7 @@ key out of both the bin and the log.
 | Command | What it does | Answer |
 |---|---|---|
 | `ts.authkey=K` | saves the auth key (`tskey-`, letters, digits, `-`, `_`; 20 to 127 characters; not one of Tailscale's OAuth, API, SCIM or webhook secrets, which can't register a machine) and restarts the session with it, joined or not; empty clears it, and a panel that has joined stays on the tailnet with its node key | `ok: saved`, `ok: cleared`, `error: an OAuth or API secret, not an auth key`; never the key |
-| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address (better) or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none | `ok: http://A:8123`, or `ok: saved (ts.status shows it)` for a name too long to fit a BLE answer |
+| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address (better) or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none. Private, like `ha.remote`'s URL: logged and kept in the BLE status by its name alone | `ok: saved`, `ok: none`; never the address |
 | `ts.name=N` | the panel's tailnet name (one DNS label); empty: `muse-p4-86-` and the end of its MAC | `ok` |
 
 Every command but `ts.authkey`, `ts.*` or not, refuses a line whose name or
@@ -149,11 +149,14 @@ again with), `node key expired` (only a new machine helps: `ts.forget`, then
 `retrying`, and `not started` before the task runs.
 
 `@ts` has `state`, `enabled`, `key` (set or not), `joined`, the panel's
-`ip` and MagicDNS `name`, the home DERP `region` and `code`, `peers`,
-Home Assistant's `addr`, what it resolved to, how it's reached (`direct`,
-`derp`, or `absent` from the netmap) and the `url` handed out, whether the
-clock is set, the node key's expiry, and free internal RAM and PSRAM. No
-secrets: the status has no field the key could go in.
+`ip` and MagicDNS `name`, the home DERP `region` and `code`, `peers`, what
+the panel knows of Home Assistant's address but never the address (`ha`:
+`set`, `address` for an address rather than a name, `resolved`, `peer`,
+how it's reached: `direct`, `derp`, or `absent` from the netmap,
+`endpoint`, whether ha.c has a tailnet URL, and `reachable`, whether the
+tunnel carries it), whether the clock is set, the node key's expiry, and
+free internal RAM and PSRAM. No secrets: the status has no field the key
+could go in.
 
 ## Settings
 
@@ -382,12 +385,14 @@ does) are its own.
   on retransmitting what wasn't acknowledged, the token included), and so is
   a tailnet probe in flight. lwIP aborting the tunnel's connections when its
   netif goes, and the route guard, stay as the last lines.
-- **The address stays private.** It isn't logged: `muse_ts` logs `Home
-  Assistant reachable over the tailnet (direct)` and the like, ha.c says
-  `tailnet`, and while a tailnet URL is set the `esp-tls`, `transport_ws` and
-  `websocket_client` tags log nothing (some of their errors name the host),
-  as for Home Assistant Cloud. Only `ts.ha`'s answer, `ts.status` and `@ts`
-  show it.
+- **The address stays private.** Nothing logs or shows it: `ts.ha` is
+  logged and kept in the BLE status by its name alone, whatever follows it,
+  and answers `ok: saved`; `@ts` says only what the panel knows of it;
+  `muse_ts` logs `Home Assistant reachable over the tailnet (direct)` and
+  the like, ha.c says `tailnet`, and while a tailnet URL is set the
+  `esp-tls`, `transport_ws` and `websocket_client` tags log nothing (some of
+  their errors name the host), as for Home Assistant Cloud. To change it,
+  set it again.
 - **Give `ts.ha` an address.** A MagicDNS name resolves only among the
   peers MicroLink holds right then (`microlink_resolve()` looks at its active
   WireGuard peers, `CONFIG_ML_MAX_PEERS` of them, 16 here, filled as the map

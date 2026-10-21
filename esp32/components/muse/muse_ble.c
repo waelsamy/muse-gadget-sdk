@@ -149,11 +149,15 @@ static const char *const VALUE_LOGGED[] = {
 
 /* Every command's name in a namespace, with the console's sdk_token (sdk_token_console.c) and the Tailscale build's
  * ts.authkey: a line starting with one shows that name, whatever follows it ("wifi.passhunter2" shows "wifi.pass").
- * A value holding one isn't logged. */
+ * A value holding one isn't logged. The Tailscale build's ts.ha, Home Assistant's tailnet address, is listed in that
+ * build alone, and never in VALUE_LOGGED: it's private. */
 static const char *const COMMANDS[] = {
     "wifi.ssid", "wifi.pass", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.token", "hatch.token+",
     "hatch.test", "test.loopback", "home.tz", "ha.url", "ha.token", "ha.token+", "ha.room", "ha.remote", "ha.connect",
     "ha.forget", "ha.status", "ha.req", "ha.test", "ha.drop", "ts.authkey", "sdk_token",
+#if CONFIG_MUSE_HOME_TAILSCALE
+    "ts.ha",
+#endif
 };
 
 /* Any other name shows only what's known in it: the namespace it starts with, alone ("wifi.pasiloveyou", a misspelled

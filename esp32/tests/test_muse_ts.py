@@ -930,15 +930,27 @@ int main(void) {
     key_line("ts.auth=@", true, "ts.auth");
     key_line("@", true, "?");                         /* no command at all */
     key_line(" @", true, "?");
-    key_line("ts.ha @", true, "?");
+    key_line("ts.ha @", true, "ts.ha");               /* Home Assistant's address is private: its name alone */
     key_line("wifi.pass=@", true, "wifi.pass");       /* a secret's command too: a key there is still misplaced */
     key_line("hatch.token=@", true, "hatch.token");   /* and would be sent on */
     key_line("ha.token+=@", true, "ha.token+");
-    /* Without a key, other commands log their value as ever and keep their line. */
-    char line[64] = "ts.ha=100.101.102.103";
+    /* Home Assistant's tailnet address runs, by its command's name alone, and goes; other commands log their value as
+     * ever and keep their line. */
+    static const char *const ha[] = { "ts.ha=100.101.102.103", "ts.ha 100.101.102.103", "TS.HA=100.101.102.103",
+                                      " ts.ha=100.101.102.103" };
+    for (size_t i = 0; i < sizeof(ha) / sizeof(ha[0]); i++) {
+        char line[64];
+        snprintf(line, sizeof(line), "%s", ha[i]);
+        size_t len = strlen(line);
+        int before = dispatched;
+        run_command(line);
+        assert(!strcmp(logged, "cmd ts.ha -> ok") && !strcmp(s_last, "ts.ha: ok") && dispatched == before + 1);
+        for (size_t j = 0; j < len; j++) assert(line[j] == '\0');
+    }
+    char line[64] = "ts.name=kitchen";
     int before = dispatched;
     run_command(line);
-    assert(!strcmp(logged, "cmd ts.ha=100.101.102.103 -> ok") && dispatched == before + 1 && line[0] == 't');
+    assert(!strcmp(logged, "cmd ts.name=kitchen -> ok") && dispatched == before + 1 && line[0] == 't');
     return 0;
 }
 """

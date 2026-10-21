@@ -194,8 +194,7 @@ typedef struct {
  * command but ts.authkey whose name or value holds one answers TS_ANSWER_KEY_ELSEWHERE and does nothing.
  *   ts.authkey=K  saves the key, one write; the task's next session sends it. Empty clears it: a
  *                 panel that has joined stays on the tailnet without it. Never echoed
- *   ts.ha=A       saves Home Assistant's address (empty: none); answers with the URL it makes when
- *                 that fits, else just that it's saved
+ *   ts.ha=A       saves Home Assistant's address (empty: none); never answers with it (private)
  *   ts.name=N     the panel's tailnet name (empty: the default)
  *   ts.up/down    on or off (kept)
  *   ts.status     the one-line state
@@ -206,7 +205,8 @@ typedef struct {
 bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, const char *value, char *res,
                 size_t len);
 
-/* What the status shows. No secrets: there's no field the key could go in. */
+/* What the status is made from. No secrets: there's no field the key could go in; Home Assistant's address is
+ * here, but the status never shows it. */
 typedef struct {
     const char *state;              /* "off", "no auth key", "waiting for Wi-Fi", ..., "connected" */
     bool enabled, key, joined;
@@ -217,6 +217,7 @@ typedef struct {
     char derp_code[8];
     int peers;
     char ha[TS_HA_MAX];             /* ts.ha, "host:port"; "": not set */
+    bool ha_is_ip;                  /* ts.ha is set, and an address rather than a name */
     uint32_t ha_ip;                 /* what it resolves to; 0: not (yet) */
     const char *ha_path;            /* "direct", "derp" or "absent" (not in the netmap); NULL: not set */
     char ha_url[TS_URL_MAX];        /* what muse_ts_ha_url() hands out; "": nothing */
@@ -225,7 +226,8 @@ typedef struct {
     uint32_t internal_free, internal_min, psram_free;
 } ts_status_t;
 
-/* The console's @ts JSON. Returns snprintf's length. */
+/* The console's @ts JSON: Home Assistant's whether it's set, an address, resolved, how it's reached, whether
+ * there's an endpoint and the tunnel carries it, never the address. Returns snprintf's length. */
 int ts_status_json(const ts_status_t *s, char *out, size_t len);
 
 /* One line, for the BLE command's result: "connected 100.64.1.2 dbi 3 peers". */

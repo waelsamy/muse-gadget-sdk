@@ -451,6 +451,7 @@ static void refresh(void)
     };
     if (s_set.ha.host[0]) {
         ts_ha_format(&s_set.ha, st.ha, sizeof(st.ha));
+        st.ha_is_ip = s_set.ha.is_ip;
     }
     if (s_ml) {
         st.ip = microlink_get_vpn_ip(s_ml);

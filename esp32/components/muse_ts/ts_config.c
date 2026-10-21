@@ -342,7 +342,6 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
     }
     const char *c = cmd + 3;
     const char *v = value ? value : "";
-    char buf[TS_HA_MAX + 16];
     const char *out = "ok";
     if (ts_misplaced_key(cmd, v)) {
         out = TS_ANSWER_KEY_ELSEWHERE;   /* a ts.ha or ts.name would take a key as a name, and say it back */
@@ -372,13 +371,7 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
                 out = "error: not saved";
             } else {
                 apply(hooks, TS_APPLY_HA);
-                if (!*v) {
-                    out = "ok: none";
-                } else if (snprintf(buf, sizeof(buf), "ok: http://%s", stored) < (int)len) {
-                    out = buf;
-                } else {
-                    out = "ok: saved (ts.status shows it)";   /* a long name: never a cut-off URL */
-                }
+                out = *v ? "ok: saved" : "ok: none";   /* never the address: it's private, like ha.remote's URL */
             }
         }
     } else if (!strcmp(c, "name")) {
@@ -439,28 +432,32 @@ static void json_safe(char *dst, const char *src, size_t len)
     dst[i] = '\0';
 }
 
+static const char *json_bool(bool b)
+{
+    return b ? "true" : "false";
+}
+
 int ts_status_json(const ts_status_t *s, char *out, size_t len)
 {
-    char ip[16] = "", ha_ip[16] = "", name[sizeof(s->name)], code[sizeof(s->derp_code)], ha[TS_HA_MAX];
+    char ip[16] = "", name[sizeof(s->name)], code[sizeof(s->derp_code)];
     if (s->ip) {
         ts_ip_str(s->ip, ip);
     }
-    if (s->ha_ip) {
-        ts_ip_str(s->ha_ip, ha_ip);
-    }
     json_safe(name, s->name, sizeof(name));
     json_safe(code, s->derp_code, sizeof(code));
-    json_safe(ha, s->ha, sizeof(ha));
+    /* Home Assistant's tailnet address is private (HA_SPEC 3.7): what the panel knows of it, never the address. */
     return snprintf(out, len,
                     "{\"state\":\"%s\",\"enabled\":%s,\"key\":%s,\"joined\":%s,\"ip\":\"%s\",\"name\":\"%s\","
                     "\"derp\":{\"region\":%u,\"code\":\"%s\"},\"peers\":%d,"
-                    "\"ha\":{\"addr\":\"%s\",\"ip\":\"%s\",\"peer\":\"%s\",\"url\":\"%s\",\"endpoint\":\"%s\"},"
+                    "\"ha\":{\"set\":%s,\"address\":%s,\"resolved\":%s,\"peer\":\"%s\",\"endpoint\":%s,"
+                    "\"reachable\":%s},"
                     "\"clock\":%s,\"key_expiry\":%" PRId64 ","
                     "\"mem\":{\"internal\":%" PRIu32 ",\"internal_min\":%" PRIu32 ",\"psram\":%" PRIu32 "}}",
-                    s->state ? s->state : "off", s->enabled ? "true" : "false", s->key ? "true" : "false",
-                    s->joined ? "true" : "false", ip, name, (unsigned)s->derp, code, s->peers, ha, ha_ip,
-                    s->ha_path ? s->ha_path : "", s->ha_url, s->ha_tailnet, s->clock ? "true" : "false", s->key_expiry,
-                    s->internal_free, s->internal_min, s->psram_free);
+                    s->state ? s->state : "off", json_bool(s->enabled), json_bool(s->key), json_bool(s->joined), ip,
+                    name, (unsigned)s->derp, code, s->peers, json_bool(s->ha[0]), json_bool(s->ha_is_ip),
+                    json_bool(s->ha_ip), s->ha_path ? s->ha_path : "", json_bool(s->ha_tailnet[0]),
+                    json_bool(s->ha_url[0]), json_bool(s->clock), s->key_expiry, s->internal_free, s->internal_min,
+                    s->psram_free);
 }
 
 int ts_status_line(const ts_status_t *s, char *out, size_t len)

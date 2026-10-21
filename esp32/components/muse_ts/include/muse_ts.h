@@ -43,12 +43,13 @@ void muse_ts_start(void);
 /*
  * A "ts.*" setup command (cmd without the '=', value after it): ts.authkey, ts.ha, ts.name, ts.up,
  * ts.down, ts.status and ts.forget. False for any other command. The result fits res (56 bytes is
- * enough) and never holds the key.
+ * enough) and never holds the key, nor Home Assistant's address.
  */
 bool muse_ts_command(const char *cmd, const char *value, char *res, size_t len);
 
-/* The console's @ts line: state, tailnet address and name, DERP region, peers, Home Assistant's
- * address and path, the clock, memory. No secrets. Returns snprintf's length. */
+/* The console's @ts line: state, tailnet address and name, DERP region, peers, what the panel knows of
+ * Home Assistant's address (never the address: it's private), the clock, memory. No secrets. Returns
+ * snprintf's length. */
 int muse_ts_status_json(char *out, size_t len);
 
 /*

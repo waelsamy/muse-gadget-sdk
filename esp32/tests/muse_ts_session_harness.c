@@ -1066,6 +1066,10 @@ static void home_assistant_url(void)
     CHECK_STR(url, "http://100.101.102.103:8123");
     CHECK(ha_calls == 2 && muse_ts_ha_epoch() == 2);
     CHECK(!logged("100.101.102.103"));          /* never the address in the log */
+    char json[768];
+    muse_ts_status_json(json, sizeof(json));    /* nor in @ts: what's known of it */
+    CHECK(strstr(json, "\"ha\":{\"set\":true,\"address\":true,\"resolved\":true,\"peer\":\"direct\","
+                       "\"endpoint\":true,\"reachable\":true}") && !strstr(json, "100.101.102.103"));
     run(5);
     CHECK(ha_calls == 2);
     ml.last->state = ML_STATE_RECONNECTING;     /* the control connection lost, WireGuard carrying on */
@@ -1142,6 +1146,10 @@ static void home_assistant_name(void)
     connect_session();
     step();
     CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)));   /* not among the peers yet */
+    char json[768];
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"ha\":{\"set\":true,\"address\":false,\"resolved\":false,\"peer\":\"absent\","
+                       "\"endpoint\":false,\"reachable\":false}") && !strstr(json, "homeassistant"));
     ml.ha_ip = 0x64656667u;
     ml.ha_online = true;
     step();
@@ -1160,7 +1168,7 @@ static void home_assistant_name(void)
     CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
     CHECK_STR(url, "http://100.64.0.1:8123");
     CHECK(ha_calls == 3);
-    CHECK_STR(command("ts.ha", "ha-kitchen"), "ok: http://ha-kitchen:8123");
+    CHECK_STR(command("ts.ha", "ha-kitchen"), "ok: saved");
     step();
     CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)) && ha_calls == 4);
 }

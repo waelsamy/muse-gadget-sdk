@@ -810,7 +810,7 @@ static bool console_command(char *line, bool whole)
 #endif
 #if CONFIG_MUSE_HOME_TAILSCALE
     if (!strcmp(line, "ts.status")) {
-        size_t cap = 768;   /* a long MagicDNS name and Home Assistant's: past 512 */
+        size_t cap = 768;   /* a long MagicDNS name, escaped, and every number at its longest */
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
         if (json) {
             muse_ts_status_json(json, cap);
