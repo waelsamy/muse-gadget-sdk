@@ -70,9 +70,9 @@ void muse_ble_status(muse_ble_status_t *out);
 void muse_ble_forget_all(void);
 /* Runs one CMD line ("key=value", no newline) as if written over BLE; the
  * serial console uses it for USB setup. A secret command's line (wifi.pass,
- * hatch.token, ha.token, ha.remote, ts.authkey, whatever follows the name)
- * reaches the log and the STATUS result by its name alone, and is wiped once
- * run. */
+ * hatch.token, ha.token, ha.remote, ts.authkey, sdk_token, whatever follows
+ * the name) reaches the log and the STATUS result by its name alone, a line
+ * no command took by the name it starts with, and either is wiped once run. */
 void muse_ble_command(char *cmd);
 /* The STATUS characteristic's JSON; returns its length, as snprintf does. */
 int muse_ble_status_json(char *out, size_t len);

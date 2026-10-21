@@ -728,37 +728,63 @@ static char s_last[64];
 
 @SECRETS@
 
+/* The commands this run_command() takes, by their exact name: any other line is one no command took. */
+static const char *const KNOWN[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token", "hatch.token+",
+                                     "ts.authkey", "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host",
+                                     "home.tz" };
+static bool known(const char *cmd) {
+    for (size_t i = 0; i < sizeof(KNOWN) / sizeof(KNOWN[0]); i++) {
+        if (!strcmp(cmd, KNOWN[i])) return true;
+    }
+    return false;
+}
+
 static void run_command(char *cmd) {
 @HEAD@
-    const char *res = "ok";
+    const char *res = known(cmd) ? "ok" : UNKNOWN_COMMAND;
 @TAIL@
 }
+
+@ONE_LINE@
 
 /* A line's secret, after the name and any separator, and the Home Assistant Cloud URL. */
 #define SECRET "s3cr3t-https://example.ui.nabu.casa"
 
-static void secret_line(const char *prefix, const char *name, const char *sep) {
-    char line[160];
-    snprintf(line, sizeof(line), "%s%s%s%s", prefix, name, sep, SECRET);
-    size_t len = strlen(line);
-    run_command(line);
+static void unseen(const char *was) {
     if (strstr(logged, "s3cr3t") || strstr(logged, "nabu") || strstr(s_last, "s3cr3t") || strstr(s_last, "nabu")) {
-        printf("leaked: \"%s\" -> \"%s\" / \"%s\"\n", name, logged, s_last);
+        printf("leaked: \"%s\" -> \"%s\" / \"%s\"\n", was, logged, s_last);
         assert(0);
     }
-    char want[32];
-    snprintf(want, sizeof(want), "cmd %s -> ok", name);
-    assert(!strcmp(logged, want));
-    snprintf(want, sizeof(want), "%s: ok", name);
+}
+
+/* The line runs, nothing of the secret shows, `name` and `res` do, and the line is wiped. */
+static void hidden_line(const char *text, const char *name, const char *res) {
+    char line[200];
+    snprintf(line, sizeof(line), "%s", text);
+    size_t len = strlen(line);
+    run_command(line);
+    unseen(text);
+    char want[96];
+    snprintf(want, sizeof(want), "cmd %s -> %s", name, res);
+    if (strcmp(logged, want)) { printf("logged \"%s\", not \"%s\"\n", logged, want); assert(0); }
+    snprintf(want, sizeof(want), "%s: %s", name, res);
     assert(!strcmp(s_last, want));
     for (size_t i = 0; i < len; i++) assert(line[i] == '\0');   /* gone once run */
 }
 
+static void secret_line(const char *prefix, const char *name, const char *sep) {
+    char line[200];
+    snprintf(line, sizeof(line), "%s%s%s%s", prefix, name, sep, SECRET);
+    /* Only the exact name before '=' is the command itself. */
+    bool exact = !*prefix && !strcmp(sep, "=") && known(name);
+    hidden_line(line, name, exact ? "ok" : UNKNOWN_COMMAND);
+}
+
 int main(void) {
     static const char *const secrets[] = { "ha.token", "ha.token+", "ha.remote", "wifi.pass", "hatch.token",
-                                           "hatch.token+", "ts.authkey" };
+                                           "hatch.token+", "ts.authkey", "sdk_token" };
     static const char *const seps[] = { "=", " ", ":", "\t", "", " = " };
-    static const char *const prefixes[] = { "", " ", ">", "> " };
+    static const char *const prefixes[] = { "", " ", ">", "> ", "\r\n", "\n", "\xc2\xa0", "\x01", "\x7f" };
     for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
         for (size_t j = 0; j < sizeof(seps) / sizeof(seps[0]); j++) {
             for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
@@ -772,6 +798,30 @@ int main(void) {
         run_command(line);
         assert(!strstr(logged, "s3cr3t") && !strstr(s_last, "s3cr3t") && strstr(logged, secrets[i]));
     }
+
+    /* The console's own SDK token command takes only its exact form: every other spelling of it comes here. */
+    static const char *const sdk[] = { "sdk_token " SECRET, "sdk_token:" SECRET, "sdk_token\t" SECRET,
+                                       " sdk_token=" SECRET, "SDK_TOKEN=" SECRET, "Sdk_Token " SECRET,
+                                       ">sdk_token=" SECRET, "sdk_token = " SECRET };
+    for (size_t i = 0; i < sizeof(sdk) / sizeof(sdk[0]); i++) {
+        assert(strncmp(sdk[i], SDK_TOKEN_COMMAND, strlen(SDK_TOKEN_COMMAND)) != 0);   /* the console's hook refuses it */
+        hidden_line(sdk[i], "sdk_token", UNKNOWN_COMMAND);
+    }
+    hidden_line(SDK_TOKEN_COMMAND SECRET, "sdk_token", UNKNOWN_COMMAND);   /* over BLE, which has no hook */
+
+    /* A line no command took shows the name it starts with, never what follows, and a name longer than any command's
+     * not at all. */
+    static const char *const unknown[][2] = {
+        { "ha.tokn=" SECRET, "ha.tokn" }, { "wifi.pas " SECRET, "wifi.pas" }, { "hatch.tokn:" SECRET, "hatch.tokn" },
+        { "remote," SECRET, "remote" }, { " > ha.tokn\t" SECRET, "ha.tokn" }, { "volume=" SECRET, "volume" },
+        { "https://example.ui.nabu.casa", "https" }, { "=" SECRET, "" }, { "ha.forget.later=x", "ha.forget.later" },
+        { "abcdefghijklmnop=x", "abcdefghijklmnop" }, { "abcdefghijklmnopq=x", "?" },
+        { "s3cr3t_0123456789-abcdefghijklmnopqrstuvwxyzABCDEF", "?" }, { "s3cr3t.ey0123456789.abcdef-_", "?" },
+    };
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        hidden_line(unknown[i][0], unknown[i][1], UNKNOWN_COMMAND);
+    }
+
     /* Any other command logs its value and keeps its line: only the name makes a secret. */
     static const char *const others[] = { "ha.url", "ha.room", "ha.connect", "wifi.ssid", "hatch.host", "home.tz" };
     for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
@@ -785,6 +835,24 @@ int main(void) {
     char line[64] = "wifi.ssid=ha.token";
     run_command(line);
     assert(!strcmp(logged, "cmd wifi.ssid=ha.token -> ok"));
+
+    /* A BLE write is one line: its trailing line breaks go, and one with another line break is refused. */
+    static const char *const ones[][2] = {
+        { "ha.token=x\r\n", "ha.token=x" }, { "wifi.ssid=Home\n\r\n", "wifi.ssid=Home" }, { "home.tz=", "home.tz=" },
+        { "\r\n", "" }, { "", "" },
+    };
+    for (size_t i = 0; i < sizeof(ones) / sizeof(ones[0]); i++) {
+        char buf[64];
+        strcpy(buf, ones[i][0]);
+        assert(one_line(buf) && !strcmp(buf, ones[i][1]));
+    }
+    static const char *const many[] = { "wifi.ssid=Home\nwifi.pass=" SECRET, "\r\nwifi.pass=" SECRET,
+                                        "\nha.token " SECRET, "ha.url=a\rha.token=b", "x\n\ny" };
+    for (size_t i = 0; i < sizeof(many) / sizeof(many[0]); i++) {
+        char buf[96];
+        strcpy(buf, many[i]);
+        assert(!one_line(buf));
+    }
     return 0;
 }
 """
@@ -2699,26 +2767,37 @@ class HomeBuildRules(unittest.TestCase):
 
 class TokenStaysOutOfLogs(unittest.TestCase):
     """Home Assistant's token never reaches the log: muse_ble.c names a
-    secret command (ha.remote's URL too) and nothing after the name, in its
-    log line and its STATUS result, whatever separator the line has, and
-    src/ha.c logs what it sends but not the auth message."""
+    secret command (ha.remote's URL and the SDK token too) and nothing after
+    the name, in its log line and its STATUS result, whatever separator or
+    leading bytes the line has; a line no command took shows only its name;
+    a BLE write is one line; and src/ha.c logs what it sends but not the
+    auth message."""
 
     def test_a_secret_command_is_logged_and_kept_by_name_whatever_follows(self):
-        # muse_ble.c's own list, matcher, and the start and end of run_command(): everything a line goes through
-        # but the commands themselves.
+        # muse_ble.c's own list, matchers, the start and end of run_command() and one_line(): everything a line goes
+        # through but the commands themselves; and the console's SDK token command, whose other spellings come here.
         ble = (MUSE / "muse_ble.c").read_text()
-        secrets = re.search(r"^static const char \*const SECRET_COMMANDS\[\] = \{\n.*?^\};\n\n"
-                            r"(?:/\*.*?\*/\n)?^static const char \*secret_command\(const char \*line\)\n\{\n.*?^\}$",
-                            ble, re.M | re.S)
+        secrets = re.search(r"^/\* Commands whose value is a secret.*?^static const char \*secret_command\(const char "
+                            r"\*line\)\n\{\n.*?^\}$", ble, re.M | re.S)
         run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S)
-        self.assertIsNotNone(secrets)
-        self.assertIsNotNone(run)
+        one_line = re.search(r"^static bool one_line\(char \*cmd\)\n\{\n.*?^\}$", ble, re.M | re.S)
+        sdk = re.search(r'^#define COMMAND ("[^"]*")$', (ROOT / "main/sdk_token_console.c").read_text(), re.M)
+        for found in (secrets, run, one_line, sdk):
+            self.assertIsNotNone(found)
         head = run.group(1)[:run.group(1).index("    int n;\n")]
         tail = run.group(1)[run.group(1).index("    /* Never echo"):run.group(1).index("    muse_state_poke();")]
-        source = (BLE_LOG_TESTS.replace("@SECRETS@", secrets.group(0)).replace("@HEAD@", head)
-                  .replace("@TAIL@", tail))
+        source = (BLE_LOG_TESTS.replace("@SECRETS@", f"#define SDK_TOKEN_COMMAND {sdk.group(1)}\n{secrets.group(0)}")
+                  .replace("@HEAD@", head).replace("@TAIL@", tail).replace("@ONE_LINE@", one_line.group(0)))
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([str(build(tmp, "ble_log", [source], []))], check=True)
+
+    def test_a_ble_write_runs_only_as_one_line(self):
+        ble = (MUSE / "muse_ble.c").read_text()
+        access = re.search(r"^static int on_access\(.*?^\}$", ble, re.M | re.S)
+        self.assertIsNotNone(access)
+        self.assertRegex(access.group(0), r"one = one_line\(cmd\);\n\s*if \(one\) \{\n\s*run_command\(cmd\);\n"
+                                          r"\s*\} else \{\n[^}]*memset\(cmd, 0, len\);")
+        self.assertIn("one ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED", access.group(0))
 
     def test_serial_setup_lines_take_the_same_path(self):
         # The console's setup lines run through muse_ble_command(), so the same rule keeps their secrets.

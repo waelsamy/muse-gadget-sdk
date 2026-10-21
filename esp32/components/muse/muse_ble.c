@@ -130,17 +130,29 @@ static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
 /* Commands whose value is a secret, or private (the Home Assistant Cloud URL), by the name their line starts with,
- * whatever follows it: '=', a space or nothing. Longer names first. ts.authkey is the Tailscale build's. */
+ * whatever follows it: '=', a space or nothing. Longer names first. ts.authkey is the Tailscale build's; sdk_token is
+ * the console's (sdk_token_console.c), which takes only "sdk_token=" and leaves any other spelling to run_command(). */
 static const char *const SECRET_COMMANDS[] = {
-    "wifi.pass", "hatch.token+", "hatch.token", "ha.token+", "ha.token", "ha.remote", "ts.authkey",
+    "wifi.pass", "hatch.token+", "hatch.token", "ha.token+", "ha.token", "ha.remote", "ts.authkey", "sdk_token",
 };
 
-/* The secret command a line holds (in any case, after any spaces or '>'), or NULL. */
-static const char *secret_command(const char *line)
+static const char UNKNOWN_COMMAND[] = "error: unknown command or bad value";
+#define COMMAND_NAME_CHARS "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"
+#define COMMAND_NAME_MAX 16   /* longer than any command's name: a token pasted on its own, say */
+
+/* Past the spaces, line breaks, other control or non-ASCII bytes and '>' a line may start with. */
+static const char *line_start(const char *line)
 {
-    while (*line == ' ' || *line == '\t' || *line == '>') {
+    while (*line && ((unsigned char)*line <= ' ' || (unsigned char)*line >= 0x7f || *line == '>')) {
         line++;
     }
+    return line;
+}
+
+/* The secret command a line holds (in any case, after line_start()), or NULL. */
+static const char *secret_command(const char *line)
+{
+    line = line_start(line);
     for (size_t i = 0; i < sizeof(SECRET_COMMANDS) / sizeof(SECRET_COMMANDS[0]); i++) {
         if (strncasecmp(line, SECRET_COMMANDS[i], strlen(SECRET_COMMANDS[i])) == 0) {
             return SECRET_COMMANDS[i];
@@ -217,14 +229,23 @@ static void run_command(char *cmd)
         res = clock_res;
 #endif
     } else {
-        res = "error: unknown command or bad value";
+        res = UNKNOWN_COMMAND;
     }
 
-    /* Never echo or log a secret, nor the Home Assistant Cloud URL: a secret command's name alone, and its line goes. */
+    /* Never echo or log a secret, nor the Home Assistant Cloud URL: a secret command's name alone, and its line goes. A
+     * line no command took may be a secret one mistyped: only the name it starts with ("?" for one longer than any
+     * command's), and it goes too. */
+    bool hidden = secret || res == UNKNOWN_COMMAND;
     const char *shown = secret ? secret : cmd;
+    if (!secret && hidden) {
+        char *name = cmd + (line_start(cmd) - cmd);
+        size_t n = strspn(name, COMMAND_NAME_CHARS);
+        name[n] = '\0';
+        shown = n <= COMMAND_NAME_MAX ? name : "?";
+    }
     snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);
-    ESP_LOGI(TAG, "cmd %s%s%s -> %s", shown, secret ? "" : "=", secret ? "" : v, res);
-    if (secret) {
+    ESP_LOGI(TAG, "cmd %s%s%s -> %s", shown, hidden ? "" : "=", hidden ? "" : v, res);
+    if (hidden) {
         memset(cmd, 0, len);
     }
     muse_state_poke();
@@ -247,6 +268,17 @@ int muse_ble_status_json(char *out, size_t len)
     return build_status(out, len);
 }
 
+/* A CMD write's line, without the line break it may end with; false for one holding another line break: one command
+ * per write, so no second line rides on the first one's logged value, nor starts before a secret's name. */
+static bool one_line(char *cmd)
+{
+    size_t len = strlen(cmd);
+    while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r')) {
+        cmd[--len] = '\0';
+    }
+    return !strpbrk(cmd, "\r\n");
+}
+
 static int on_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)conn;
@@ -265,15 +297,19 @@ static int on_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         }
         uint16_t len = 0;
         int rc = ble_hs_mbuf_to_flat(ctxt->om, cmd, CMD_MAX, &len);
+        bool one = false;
         if (rc == 0) {
             cmd[len] = '\0';
-            while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r')) {
-                cmd[--len] = '\0';
+            one = one_line(cmd);
+            if (one) {
+                run_command(cmd);
+            } else {
+                ESP_LOGW(TAG, "cmd refused: more than one line");
+                memset(cmd, 0, len);
             }
-            run_command(cmd);
         }
         free(cmd);
-        return rc == 0 ? 0 : BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        return rc != 0 ? BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN : one ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     }
     return BLE_ATT_ERR_UNLIKELY;
 }
