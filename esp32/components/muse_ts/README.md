@@ -221,10 +221,14 @@ The clock), the same in both builds.
   start, and the last stamp. While a session runs the task keeps `tfloor` 10
   to 20 minutes ahead of the stamps (a write about every ten minutes), so a
   clock that goes back after a restart (the RTC's drift through a reset, an
-  NTP server that's wrong) still gives stamps past the last one sent. The
-  cost: on a network that blocks NTP the panel doesn't join (`ts.status`
-  says `waiting for the clock`), and the Home page shows no time there
-  either.
+  NTP server that's wrong) still gives stamps past the last one sent. Once a
+  floor is stored, the stamps would stay ahead without the clock too (the
+  floor plus the uptime), so for a panel that has run a session the wait
+  adds no replay safety; it's kept anyway, one rule for every start, the
+  first one included, when there's no floor yet. The cost: on a network that
+  blocks NTP the panel doesn't join (`ts.status` says `waiting for the
+  clock`), though Home Assistant Cloud still works there, and the Home page
+  shows no time either.
 - **The key goes once.** The auth key is sent until the panel has joined
   (`joined`); after that the node's own key, kept by MicroLink in NVS, carries
   each registration, and the key goes again only when `ts.authkey` sets a new
