@@ -429,9 +429,9 @@ not yet on a panel:
 
 | | Stock | Tailscale | Difference |
 |---|---|---|---|
-| Code and read-only data | 3,806,916 B | 3,917,500 B | +110.6 KB: MicroLink 47.3 KB, string literals 20.7 KB (the linker merges them, mostly MicroLink's log lines), wireguard-lwip 19.8 KB, this component 12.9 KB, mbedTLS's ChaCha20-Poly1305 and X.509 parts 6.1 KB, Home Assistant's port (the tailnet endpoint) 1.5 KB, lwIP and esp_netif (the bridge, the hooks) 0.8 KB, the rest 1.5 KB |
+| Code and read-only data | 3,807,548 B | 3,918,476 B | +110.9 KB: MicroLink 47.3 KB, string literals 20.8 KB (the linker merges them, mostly MicroLink's log lines), wireguard-lwip 19.8 KB, this component 13.1 KB, mbedTLS's ChaCha20-Poly1305 and X.509 parts 6.1 KB, Home Assistant's port (the tailnet endpoint) 1.9 KB, lwIP and esp_netif (the bridge, the hooks) 0.8 KB, the rest 1.1 KB |
 | App image | `0x3C1000` | `0x3E1000` | +128 KiB (64 KiB pages): `0x3EF000` (3.9 MiB, 50%) left in the 8000 KB (`0x7D0000`) app slot |
-| Static internal RAM | 162,074 B | 165,194 B | +3,120 B: MicroLink's statics 1.5 KB, this component's 0.9 KB, lwIP's 0.6 KB (six more sockets, and the route guard's dropping netif), wireguard-lwip's 0.1 KB |
+| Static internal RAM | 162,320 B | 165,440 B | +3,120 B: MicroLink's statics 1.5 KB, this component's 0.9 KB, lwIP's 0.6 KB (six more sockets, and the route guard's dropping netif), wireguard-lwip's 0.1 KB |
 
 With Tailscale off, the 86 panel's build is the home pages' own:
 `tools/muse/same_build.py` finds the same image (but the build's metadata)
