@@ -235,6 +235,11 @@ bool ts_holds_key(const char *text)
     return false;
 }
 
+bool ts_misplaced_key(const char *cmd, const char *value)
+{
+    return (ts_holds_key(cmd) || ts_holds_key(value)) && !(cmd && strcmp(cmd, "ts.authkey") == 0);
+}
+
 bool ts_secret(const char *cmd, const char *value)
 {
     const char *c = cmd ? cmd : "";
@@ -334,7 +339,9 @@ bool ts_command(const ts_store_t *st, const ts_hooks_t *hooks, const char *cmd, 
     const char *v = value ? value : "";
     char buf[TS_HA_MAX + 16];
     const char *out = "ok";
-    if (!strcmp(c, "authkey")) {
+    if (ts_misplaced_key(cmd, v)) {
+        out = TS_ANSWER_KEY_ELSEWHERE;   /* a ts.ha or ts.name would take a key as a name, and say it back */
+    } else if (!strcmp(c, "authkey")) {
         /* Never echoed: no answer below holds any of v. One write, so it's saved or it isn't: the
          * task sends a new key on its next session (TS_APPLY_KEY) whether or not the panel joined. */
         const char *problem = *v ? ts_authkey_problem(v) : NULL;

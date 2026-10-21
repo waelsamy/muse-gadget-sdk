@@ -104,8 +104,10 @@ Home Assistant already has the Tailscale add-on. Then:
    refused` for a key Tailscale turned down (wrong, used, expired or revoked:
    make a new one), and `waiting for approval` if the tailnet wants new
    machines approved and the key wasn't pre-approved. Keys are only for
-   `ts.authkey`: the console hides any line holding one, but don't send one
-   under another command.
+   `ts.authkey=`: a line holding one under any other command (`ts.ha`,
+   `ts.name`, `wifi.ssid`, `hatch.token`, `chat=`, none at all) is refused
+   with `error: auth keys only as ts.authkey=KEY`, and only its command's
+   name is logged.
 5. Keep `ha.url` the LAN address: Home Assistant's layer tries the tailnet
    address by itself when the LAN address doesn't answer, before Home
    Assistant Cloud, and only while the tunnel to it is up (Home Assistant,
@@ -128,6 +130,11 @@ key out of both the bin and the log.
 | `ts.authkey=K` | saves the auth key (`tskey-`, letters, digits, `-`, `_`; 20 to 127 characters; not one of Tailscale's OAuth, API, SCIM or webhook secrets, which can't register a machine) and restarts the session with it, joined or not; empty clears it, and a panel that has joined stays on the tailnet with its node key | `ok: saved`, `ok: cleared`, `error: an OAuth or API secret, not an auth key`; never the key |
 | `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none | `ok: http://A:8123`, or `ok: saved (ts.status shows it)` for a name too long to fit a BLE answer |
 | `ts.name=N` | the panel's tailnet name (one DNS label); empty: `muse-p4-86-` and the end of its MAC | `ok` |
+
+Every command but `ts.authkey`, `ts.*` or not, refuses a line whose name or
+value holds a tailnet key (`tskey-`, any case) with `error: auth keys only
+as ts.authkey=KEY`, and does nothing else: `ts.ha` and `ts.name` would take
+one for a host or a name and say it back, `hatch.token` would send it on.
 | `ts.up`, `ts.down` | on or off, kept across restarts | `ok` |
 | `ts.status` | the state; over serial `>ts.status` prints `@ts {json}` instead | `connected 100.64.1.2 dbi 3 peers` |
 | `ts.forget` | leaves the tailnet: stops, wipes MicroLink's keys and peer cache and the `ts` settings, then keeps an empty auth key there (so a key seed doesn't join again at once as a new machine) and `ts.down` if Tailscale was down; `ts.ha` and `ts.name` go back to their seeds. The panel joins again, as a new machine, once `ts.authkey` sets a key; delete the old machine in the admin console | `ok: leaving the tailnet`, or `error: leaving, but a key seed may join again` if the empty key couldn't be saved |
@@ -467,7 +474,10 @@ one-off key that's been used can't add another machine, and clearing it once
 the panel has joined leaves only the panel's own node key (remove the machine
 in the admin console if a panel goes missing). The key never reaches a log,
 an answer or the status, not even sent under the wrong command or with no
-command at all (the console then hides the command too); the serial and BLE
+command at all (the console then hides the command too), and a line holding
+one under any command but `ts.authkey` is refused, so it's never saved as
+something else or sent on (the serial console's own commands, `face=` and
+`chat=` among them, never see such a line); the serial and BLE
 command buffers are wiped before they're freed; and MicroLink's copies of it
 in the registration are wiped before they're freed. Two changes close paths
 that forwarding would open: lwIP never forwards into the tailnet

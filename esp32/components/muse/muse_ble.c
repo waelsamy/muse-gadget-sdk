@@ -348,6 +348,12 @@ static void run_command(char *cmd)
     char ts_res[56];
 #endif
 
+#if CONFIG_MUSE_HOME_TAILSCALE
+    const char *misplaced = muse_ts_misplaced_key(cmd, v);   /* a key under any command but ts.authkey */
+    if (misplaced) {
+        res = misplaced;
+    } else
+#endif
     if (!strcmp(cmd, "wifi.ssid")) {
         const char *err = strlen(v) > MUSE_SSID_MAX ? "error: SSID too long" : ssid_error(v);
         if (err) {

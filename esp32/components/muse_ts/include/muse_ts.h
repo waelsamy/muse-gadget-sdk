@@ -87,6 +87,11 @@ bool muse_ts_secret(const char *cmd, const char *value);
 /* text holds a tailnet key ("tskey-", any case): a key sent without its command. */
 bool muse_ts_holds_key(const char *text);
 
+/* The answer that refuses a line whose command or value holds a tailnet key when the command isn't
+ * ts.authkey, whatever the command, so the key is neither saved (as a name, a host or an SSID), shown nor
+ * sent on (a chat=); NULL for any other line. */
+const char *muse_ts_misplaced_key(const char *cmd, const char *value);
+
 /* Zeroes buf (NULL: nothing) in a way the compiler keeps: a command buffer that may have held a key,
  * before it's freed. */
 void muse_ts_wipe(void *buf, size_t len);

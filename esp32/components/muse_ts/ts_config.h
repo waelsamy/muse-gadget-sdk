@@ -105,6 +105,13 @@ bool ts_holds_key(const char *text);
  * or its value (a key sent under the wrong command). */
 bool ts_secret(const char *cmd, const char *value);
 
+/* What every command but ts.authkey answers when it or its value holds a tailnet key: it's refused, so a key
+ * sent under the wrong command is neither saved, shown nor sent on (ts_misplaced_key()). */
+#define TS_ANSWER_KEY_ELSEWHERE "error: auth keys only as ts.authkey=KEY"
+
+/* cmd or value holds a tailnet key and cmd isn't exactly ts.authkey: the line is refused (TS_ANSWER_KEY_ELSEWHERE). */
+bool ts_misplaced_key(const char *cmd, const char *value);
+
 /* The wall clock counts as set from this Unix time on (2023-11-14), the Home header's rule
  * (components/muse_home/muse_home_clock.c): before it, nobody has set it since the power came on. */
 #define TS_CLOCK_SET_AFTER 1700000000
@@ -179,7 +186,8 @@ typedef struct {
 
 /*
  * Runs a ts.* setup command: cmd is the part before '=', value the rest. False when cmd isn't one.
- * Answers fit muse_ble.c's 56-byte result and its 64-byte "cmd: answer" line, and never hold the key.
+ * Answers fit muse_ble.c's 56-byte result and its 64-byte "cmd: answer" line, and never hold the key: any
+ * command but ts.authkey whose name or value holds one answers TS_ANSWER_KEY_ELSEWHERE and does nothing.
  *   ts.authkey=K  saves the key, one write; the task's next session sends it. Empty clears it: a
  *                 panel that has joined stays on the tailnet without it. Never echoed
  *   ts.ha=A       saves Home Assistant's address (empty: none); answers with the URL it makes when

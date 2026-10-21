@@ -1037,6 +1037,11 @@ bool muse_ts_holds_key(const char *text)
     return ts_holds_key(text);
 }
 
+const char *muse_ts_misplaced_key(const char *cmd, const char *value)
+{
+    return ts_misplaced_key(cmd, value) ? TS_ANSWER_KEY_ELSEWHERE : NULL;
+}
+
 void muse_ts_wipe(void *buf, size_t len)
 {
     if (buf) {

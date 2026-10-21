@@ -613,6 +613,38 @@ static void time_floor(void)
     CHECK(ts_clock_set(TS_CLOCK_SET_AFTER) && ts_clock_set(1800000000));
 }
 
+/* 9: a key under any ts.* command but ts.authkey, in its name or its value, is refused: ts.ha and ts.name
+ * would otherwise take it for a host or a name and say it back; nothing saved, nothing applied. */
+static void misplaced_keys(void)
+{
+    static const char *const cmds[] = { "ts.ha", "ts.name", "ts.up", "ts.down", "ts.status", "ts.forget", "ts.reboot" };
+    char value[96];
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        for (int form = 0; form < 2; form++) {
+            reset();
+            snprintf(value, sizeof(value), form ? "http://%s:8123" : "%s", KEY);
+            CHECK(run(cmds[i], value));
+            CHECK_STR(res, TS_ANSWER_KEY_ELSEWHERE);
+            CHECK(writes == 0 && applies == 0);
+            check_no_key(res, KEY);
+        }
+    }
+    char cmd[96];
+    snprintf(cmd, sizeof(cmd), "ts.authkey %s", KEY);   /* '=' missing: muse_ble.c shows its name alone */
+    reset();
+    applies = 0;
+    CHECK(ts_command(&store, &hooks, cmd, "", res, sizeof(res)));
+    CHECK_STR(res, TS_ANSWER_KEY_ELSEWHERE);
+    CHECK(stored(TS_KEY_AUTHKEY) == NULL && applies == 0);
+    CHECK(run("ts.authkey", KEY));                       /* its own command takes it */
+    CHECK_STR(res, "ok: saved");
+    CHECK(!ts_misplaced_key("ts.authkey", KEY) && !ts_misplaced_key("ts.ha", "100.101.102.103"));
+    CHECK(ts_misplaced_key("TS.AUTHKEY", KEY) && ts_misplaced_key(" ts.authkey", KEY));
+    CHECK(ts_misplaced_key("wifi.ssid", "TSKEY-AUTH-X") && ts_misplaced_key("chat", "hi tskey-x"));
+    CHECK(ts_misplaced_key(KEY, "") && ts_misplaced_key(KEY, NULL));
+    CHECK(!ts_misplaced_key(NULL, NULL) && !ts_misplaced_key("wifi.ssid", "home") && !ts_misplaced_key("tskey", ""));
+}
+
 /* 10: what a setup command never logs or echoes: ts.authkey however it's typed, and a tailnet key under any
  * command, or none at all (then the command itself is hidden: ts_holds_key). */
 static void secrets(void)
@@ -662,6 +694,7 @@ int main(int argc, char **argv)
     case 6: session_rules(); break;
     case 7: forwarding_hook(); break;
     case 8: time_floor(); break;
+    case 9: misplaced_keys(); break;
     case 10: secrets(); break;
     default: return 2;
     }

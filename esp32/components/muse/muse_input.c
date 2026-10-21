@@ -880,6 +880,11 @@ static void serial_task(void *arg)
             char *line = heap_caps_malloc(SERIAL_LINE, MUSE_BIG_CAPS);
             char none[1];   /* no room: the line is read and dropped */
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
+#if CONFIG_MUSE_HOME_TAILSCALE
+            if (line && muse_ts_holds_key(line)) {
+                muse_ble_command(line);   /* only ts.authkey takes a key: never face= or chat=, which say or send it */
+            } else
+#endif
             if (line && !console_command(line, whole)) {
                 muse_ble_command(line);
             }

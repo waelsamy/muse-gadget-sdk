@@ -143,6 +143,9 @@ class SetupCommands(unittest.TestCase):
     def test_the_time_floor_stays_ahead(self):
         self.run_case(8)
 
+    def test_a_key_under_another_ts_command_is_refused(self):
+        self.run_case(9)
+
     def test_an_auth_key_under_any_command_is_a_secret(self):
         self.run_case(10)
 
@@ -827,6 +830,111 @@ int main(int argc, char **argv) {
 """
 
 
+# muse_ble.c's run_command() in the Tailscale build, as test_muse_home.py's BLE_LOG_TESTS takes it apart: its
+# secret-command list and matcher, its start, the Tailscale build's refusal of a misplaced key in front of the
+# commands (here one stub for all of them) and its end, with ts_config.c's checks behind muse_ts's names.
+BLE_KEY_TESTS = r"""
+#include <assert.h>
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include "ts_config.h"
+
+#define CONFIG_MUSE_HOME_TAILSCALE 1
+static const char *TAG = "muse_ble";
+static char logged[256];
+static char s_last[64];
+static int dispatched;
+#define ESP_LOGI(tag, ...) ((void)(tag), (void)snprintf(logged, sizeof(logged), __VA_ARGS__))
+static bool muse_ts_secret(const char *cmd, const char *value) { return ts_secret(cmd, value); }
+static bool muse_ts_holds_key(const char *text) { return ts_holds_key(text); }
+static const char *muse_ts_misplaced_key(const char *cmd, const char *value) {
+    return ts_misplaced_key(cmd, value) ? TS_ANSWER_KEY_ELSEWHERE : NULL;
+}
+
+@SECRETS@
+
+static void run_command(char *cmd) {
+@HEAD@
+    const char *res = "ok";
+@MISPLACED@
+    {
+        dispatched++;
+    }
+@TAIL@
+}
+
+static const char KEY[] = "tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghijKLMNOPqrst";
+
+static void no_key(const char *where) {
+    for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {
+        char piece[9];
+        memcpy(piece, KEY + i, 8);
+        piece[8] = '\0';
+        if (strstr(where, piece)) {
+            printf("a piece of the key in \"%s\"\n", where);
+            assert(0);
+        }
+    }
+}
+
+/* line (with @ for the key) runs: refused or not, shown under that name, nothing of the key in the log or
+ * the status, and the line wiped. */
+static void key_line(const char *line, bool refused, const char *shown) {
+    char buf[200], pre[200];
+    const char *at = strchr(line, '@');
+    snprintf(pre, sizeof(pre), "%.*s", (int)(at - line), line);
+    snprintf(buf, sizeof(buf), "%s%s%s", pre, KEY, at + 1);
+    size_t len = strlen(buf);
+    int before = dispatched;
+    run_command(buf);
+    no_key(logged);
+    no_key(s_last);
+    char want[160];
+    snprintf(want, sizeof(want), "cmd %s -> %s", shown, refused ? TS_ANSWER_KEY_ELSEWHERE : "ok");
+    if (strcmp(logged, want) != 0) {
+        printf("\"%s\": logged \"%s\", not \"%s\"\n", line, logged, want);
+        assert(0);
+    }
+    assert(dispatched == before + (refused ? 0 : 1));
+    for (size_t i = 0; i < len; i++) assert(buf[i] == '\0');
+}
+
+int main(void) {
+    key_line("ts.authkey=@", false, "ts.authkey");
+    /* Under any other command, in its name or its value: refused, never run. */
+    static const char *const others[] = { "ts.ha", "ts.name", "ts.up", "ts.status", "ts.forget", "wifi.ssid",
+                                          "hatch.host", "hatch.vm", "ha.url", "ha.room", "home.tz", "chat", "face",
+                                          "volume" };
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        char line[64];
+        snprintf(line, sizeof(line), "%s=@", others[i]);
+        key_line(line, true, others[i]);
+        snprintf(line, sizeof(line), "%s=my @ key", others[i]);
+        key_line(line, true, others[i]);
+    }
+    key_line("ts.authkey @", true, "ts.authkey");   /* '=' missing: its name alone, and refused */
+    key_line("ts.authkey:@", true, "ts.authkey");
+    key_line("TS.AUTHKEY=@", true, "ts.authkey");
+    key_line("ts.auth=@", true, "ts.auth");
+    key_line("@", true, "?");                         /* no command at all */
+    key_line(" @", true, "?");
+    key_line("ts.ha @", true, "?");
+    key_line("wifi.pass=@", true, "wifi.pass");       /* a secret's command too: a key there is still misplaced */
+    key_line("hatch.token=@", true, "hatch.token");   /* and would be sent on */
+    key_line("ha.token+=@", true, "ha.token+");
+    /* Without a key, other commands log their value as ever and keep their line. */
+    char line[64] = "ts.ha=100.101.102.103";
+    int before = dispatched;
+    run_command(line);
+    assert(!strcmp(logged, "cmd ts.ha=100.101.102.103 -> ok") && dispatched == before + 1 && line[0] == 't');
+    return 0;
+}
+"""
+
+
 class HomeAssistantTailnet(unittest.TestCase):
     """ha_port.c's tailnet endpoint (HA_SPEC 3.7, 4.2) in the Tailscale build, with src/ha.c, against a fake
     muse_ts: url_tailnet from muse_ts after every ha_init with the tunnel's state, the tunnel's events to the front
@@ -1093,8 +1201,9 @@ class BuildRules(unittest.TestCase):
         # it logs or answers, hides a command that is itself a key, and wipes both command buffers.
         ble = (MUSE / "muse_ble.c").read_text()
         run = function_body(ble, "static void run_command(char *cmd)\n")
-        block = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    if \(!secret && muse_ts_secret\(cmd, v\)\) \{[^\n]*\n"
-                          r"        secret = cmd;\n    \}\n    if \(muse_ts_holds_key\(cmd\)\) \{\n(.*?)    \}\n#endif\n", run, re.S)
+        block = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    if \(!secret && muse_ts_holds_key\(cmd\)\) \{\n(.*?)"
+                          r"    \} else if \(!secret && muse_ts_secret\(cmd, v\)\) \{\n        secret = cmd;[^\n]*\n    \}\n#endif\n",
+                          run, re.S)
         self.assertIsNotNone(block)
         self.assertIn('shown = secret = "?";', block.group(1))
         self.assertLess(run.index("muse_ts_secret(cmd, v)"), run.index('snprintf(s_last, sizeof(s_last), "%s: %s", shown, res);'))
@@ -1147,6 +1256,36 @@ class BuildRules(unittest.TestCase):
                     self.assertIn("__idf_lwip.dir", guard[0].get("output", "") + guard[0].get("command", ""))
         if not checked:
             self.skipTest("no build directory")
+
+    def test_a_key_under_any_other_command_is_refused_and_never_shown(self):
+        ble = (MUSE / "muse_ble.c").read_text()
+        secrets = re.search(r"^static const char \*const SECRET_COMMANDS\[\] = \{\n.*?^\};\n\n"
+                            r"(?:/\*.*?\*/\n)?^static const char \*secret_command\(const char \*line\)\n\{\n.*?^\}$",
+                            ble, re.M | re.S)
+        run = re.search(r"^static void run_command\(char \*cmd\)\n\{\n(.*?)^\}$", ble, re.M | re.S).group(1)
+        head = run[:run.index("    int n;\n")]
+        misplaced = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    const char \*misplaced = .*?    \} else\n#endif\n",
+                              run, re.S)
+        self.assertIsNotNone(misplaced)
+        self.assertTrue(run[misplaced.end():].startswith('    if (!strcmp(cmd, "wifi.ssid")) {'))   # before every command
+        tail = run[run.index("    /* Never echo"):run.index("    muse_state_poke();")]
+        source = (BLE_KEY_TESTS.replace("@SECRETS@", secrets.group(0)).replace("@HEAD@", head)
+                  .replace("@MISPLACED@", misplaced.group(0)).replace("@TAIL@", tail))
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "ble_key.c"
+            main.write_text(source)
+            binary = Path(tmp) / "ble_key"
+            subprocess.run([*compiler(), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                            "-include", str(HERE / "host_compat.h"), f"-I{TS}", str(main), str(TS / "ts_config.c"),
+                            "-o", str(binary)], check=True, capture_output=True)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        # The serial console hands a line holding a key to that path alone, never to its own commands (face=, chat=
+        # print or send what they're given).
+        serial = function_body((MUSE / "muse_input.c").read_text(), "static void serial_task(void *arg)\n")
+        self.assertRegex(serial, r"#if CONFIG_MUSE_HOME_TAILSCALE\n            if \(line && muse_ts_holds_key\(line\)\) \{\n"
+                                 r"                muse_ble_command\(line\);[^\n]*\n            \} else\n#endif\n"
+                                 r"            if \(line && !console_command\(line, whole\)\) \{")
 
     def test_validate_config_refuses_what_microlink_cant_run_on(self):
         source = (ROOT / "cmake" / "validate_config.cmake").read_text()
