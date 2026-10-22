@@ -132,27 +132,6 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
-/* A VM's id as fetch_vms names it, a UUID (noise_upgrade.h; the first label of the VM's wss:// URL is the same id),
- * or empty for the account's default VM, as the phone page sends it. */
-static bool vm_id(const char *v)
-{
-    static const size_t groups[] = { 8, 4, 4, 4, 12 };
-    if (!*v) {
-        return true;
-    }
-    for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
-        if (strspn(v, "0123456789abcdefABCDEF") != groups[i]) {
-            return false;
-        }
-        v += groups[i];
-        if (*v != (i + 1 < sizeof(groups) / sizeof(groups[0]) ? '-' : '\0')) {
-            return false;
-        }
-        v += *v == '-';
-    }
-    return true;
-}
-
 /* The only commands whose value is logged, once the command has taken it ("ok"), unless it holds an '=' or a command's
  * name (a second command on the line) or looks like a secret (loggable()), and through muse_home_redact(): none of
  * them takes a secret, each takes only values of its own form (hatch.host a host name or address, hatch.vm a VM's
@@ -293,18 +272,16 @@ static void run_command(char *cmd)
             muse_settings_set_wifi("", "");   /* every saved network */
         }
     } else if (!strcmp(cmd, "hatch.host")) {
-        if (strlen(v) > MUSE_HOST_MAX) {
-            res = "error: host too long";
-        } else if (*v && (!muse_home_host_ok(v, strlen(v)) || muse_home_looks_secret(v))) {
-            res = "error: not a host name";   /* never kept for STATUS to show */
+        const char *err = strlen(v) > MUSE_HOST_MAX ? "error: host too long" : muse_home_hatch_host_error(v);
+        if (err) {
+            res = err;   /* never kept for STATUS to show */
         } else {
             muse_settings_set_hatch_host(v);
         }
     } else if (!strcmp(cmd, "hatch.vm")) {
-        if (strlen(v) > MUSE_VM_MAX) {
-            res = "error: VM too long";
-        } else if (!vm_id(v)) {
-            res = "error: not a VM id";
+        const char *err = strlen(v) > MUSE_VM_MAX ? "error: VM too long" : muse_home_hatch_vm_error(v);
+        if (err) {
+            res = err;
         } else {
             muse_settings_set_hatch_vm(v);
         }

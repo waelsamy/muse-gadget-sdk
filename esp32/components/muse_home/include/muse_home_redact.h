@@ -33,8 +33,9 @@ extern "C" {
  * also no user:password@ (up to the last '@' after the scheme; without a
  * scheme, only a "user:password@"), and a numeric host other than a plain
  * dotted quad (100.64.1, 1681915905, 0x64.0x40.0.1: forms lwIP reads as an
- * address) shows as x.x.x.x. Built on every board with Muse: the setup
- * commands' log (muse_ble.c) and the console's @ha line use it.
+ * address; a bare IPv6 address isn't one) shows as x.x.x.x. Built on every
+ * board with Muse: the setup commands' log (muse_ble.c) and the console's
+ * @ha line use it.
  */
 void muse_home_redact(char *text, bool url);
 
@@ -45,10 +46,18 @@ void muse_home_redact(char *text, bool url);
  * '_') in a row, or 20 letters and digits in a row with capitals, small
  * letters and digits among them. A UUID, Home Assistant's area ids and
  * hyphenated names ("Network-name-that-is-32-bytes-ok") are none of these.
- * The setup commands refuse such a value where one is never right
- * (hatch.host, ha.url) and never log it (muse_ble.c).
+ * The setup commands never log such a value (muse_ble.c).
  */
 bool muse_home_looks_secret(const char *text);
+
+/*
+ * As muse_home_looks_secret(), for a host name or a URL, where '-' joins
+ * words ("homeassistant-raspberrypi-living-room-01"): its 40 in a row are
+ * letters, digits and '_'. hatch.host and ha.url refuse what this flags, a
+ * CamelCase host name of 20 or more letters and digits among them: DNS
+ * takes it in small letters.
+ */
+bool muse_home_name_looks_secret(const char *text);
 
 /*
  * Whether host[0, n) is a host name, dot-separated labels of up to 63
@@ -58,6 +67,26 @@ bool muse_home_looks_secret(const char *text);
  * ha.url's host (an IPv6 one in its brackets).
  */
 bool muse_home_host_ok(const char *host, size_t n);
+
+/*
+ * The Muse server setting's check, for every way a value comes in (the setup
+ * commands, the panel's Settings, one kept from before): NULL for a host
+ * name or an address it takes (empty: the default server), else the error
+ * the setup commands answer. Refused: what isn't a host name or an address,
+ * or is a numeric host lwIP reads its own way (not a plain dotted quad: "not
+ * a host name"), what muse_home_name_looks_secret() flags ("looks like a
+ * secret"), and anything muse_home_redact() masks, a tailnet address, a
+ * MagicDNS name or a Home Assistant Cloud host ("private address, not a Muse
+ * server"): STATUS shows the setting as it is.
+ */
+const char *muse_home_hatch_host_error(const char *host);
+
+/*
+ * The VM setting's: NULL for empty (the account's default VM) or a VM's id
+ * as fetch_vms names it, a UUID (noise_upgrade.h; the first label of the
+ * VM's wss:// URL is the same id), else "error: not a VM id".
+ */
+const char *muse_home_hatch_vm_error(const char *vm);
 
 #ifdef __cplusplus
 }

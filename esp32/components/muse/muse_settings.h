@@ -76,7 +76,9 @@ void muse_settings_set_ble_on(bool on);
 /* A network name is remembered first among the saved ones and joined now;
  * an empty ssid forgets every saved network. */
 void muse_settings_set_wifi(const char *ssid, const char *pass);
-void muse_settings_set_hatch_host(const char *host);
-void muse_settings_set_hatch_vm(const char *vm);
+/* Only what muse_home_hatch_host_error() and _vm_error() take (muse_home_redact.h), from any caller: false, and the
+ * setting as it was, for the rest. One kept from before them that they refuse is dropped at boot. */
+bool muse_settings_set_hatch_host(const char *host);
+bool muse_settings_set_hatch_vm(const char *vm);
 /* append=true adds to the stored token (for chunked BLE writes). */
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append);

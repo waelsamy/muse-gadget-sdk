@@ -1554,12 +1554,15 @@ static void local_url_command(void) {
     static const char *const refused[] = {
         "192.0.2.10:8123", "DUMMYwifiPW99", "u:Passw0rd@192.0.2.10:8123", "ftp://192.0.2.10", "http://", "wss://",
         "HTTP://192.0.2.10:8123", "http://u:Passw0rd@192.0.2.10:8123", "http://192.0.2.10:8123/?token=x",
-        "http://192.0.2.10:8123/mgst_DUMMYSECRET0123456789", "http://192.0.2.10:99999", "http://192.0.2.10:8123 x",
+        "http://192.0.2.10:99999", "http://192.0.2.10:8123 x",
     };
     for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         assert(!strcmp(command("ha.url", refused[i]), "error: not an http(s) or ws(s) URL"));
         assert(!nvs_value("ha_url"));
     }
+    assert(!strcmp(command("ha.url", "http://192.0.2.10:8123/mgst_DUMMYSECRET0123456789"),
+                   "error: looks like a secret"));
+    assert(!nvs_value("ha_url"));
     static const char *const cloud[] = {
         REMOTE, "http://example.ui.nabu.casa:8123", "wss://u:p@example.ui.NABU.CASA./api/websocket",
         "https://example.ui.nabu.casa?x=1",
@@ -1820,8 +1823,17 @@ void muse_settings_set_wifi(const char *ssid, const char *pass) {
     snprintf(ssid_set, sizeof(ssid_set), "%s", ssid);
 }
 void muse_wifi_forget(const char *ssid) { snprintf(forgot, sizeof(forgot), "%s", ssid); }
-void muse_settings_set_hatch_host(const char *host) { snprintf(host_set, sizeof(host_set), "%s", host); }
-void muse_settings_set_hatch_vm(const char *vm) { snprintf(vm_set, sizeof(vm_set), "%s", vm); }
+/* As muse_settings.c's, which take only what the checks take. */
+bool muse_settings_set_hatch_host(const char *host) {
+    assert(!muse_home_hatch_host_error(host));
+    snprintf(host_set, sizeof(host_set), "%s", host);
+    return true;
+}
+bool muse_settings_set_hatch_vm(const char *vm) {
+    assert(!muse_home_hatch_vm_error(vm));
+    snprintf(vm_set, sizeof(vm_set), "%s", vm);
+    return true;
+}
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
 void muse_hatch_test(void) {}
 void muse_voice_request_loopback(void) {}
@@ -1910,13 +1922,20 @@ static const char *const LEFT[] = {
     "password1",
 };
 static void nothing_left(const char *what) {
-    char status[512];
+    char status[512], shown[512];
     muse_ble_status_json(status, sizeof(status));
     for (size_t i = 0; i < sizeof(LEFT) / sizeof(LEFT[0]); i++) {
         if (strstr(logs, LEFT[i]) || strstr(s_last, LEFT[i]) || strstr(notified, LEFT[i]) || strstr(status, LEFT[i])) {
             printf("%s left \"%s\": log \"%s\", kept \"%s\", notified \"%s\"\n", what, LEFT[i], logs, s_last, notified);
             abort();
         }
+    }
+    /* Nor a tailnet address, a MagicDNS name or a Home Assistant Cloud host in STATUS. */
+    snprintf(shown, sizeof(shown), "%s", status);
+    muse_home_redact(shown, false);
+    if (strcmp(shown, status)) {
+        printf("%s left a private host in STATUS: %s\n", what, status);
+        abort();
     }
     assert(!leaks);
 }
@@ -1964,7 +1983,7 @@ static void by_name(const char *text, const char *name) {
         "error: not an https or wss URL", "error: not an http(s) or ws(s) URL", "error: not a POSIX TZ (e.g. <+04>-4)",
         "error: too long", "error: SSID too long", "error: host too long", "error: VM too long",
         "error: Home Assistant Cloud: use ha.remote", "error: not a host name", "error: not an area id",
-        "error: not a VM id",
+        "error: not a VM id", "error: looks like a secret", "error: private address, not a Muse server",
     };
     const char *got = run(text);
     size_t n = strlen(name);
@@ -2191,19 +2210,33 @@ static void value_lines(void) {
            "ha.url: error: Home Assistant Cloud: use ha.remote");
 }
 
-/* In a logged value a URL's user:password@ goes, and a tailnet address (100.64.0.0/10) shows as 100.x.y.z. */
+#define PRIVATE_HOST "error: private address, not a Muse server"
+#define NOT_A_HOST "error: not a host name"
+/* hatch.host refusing a value with this error, and keeping the host it had. */
+static void host_refused(const char *host, const char *error) {
+    char line[128], log_line[128], kept[96], had[sizeof(host_set)];
+    snprintf(had, sizeof(had), "%s", host_set);
+    snprintf(line, sizeof(line), "hatch.host=%s", host);
+    snprintf(log_line, sizeof(log_line), "cmd hatch.host -> %s", error);
+    snprintf(kept, sizeof(kept), "hatch.host: %s", error);
+    expect(line, log_line, kept);
+    assert(!strcmp(host_set, had));
+}
+
+/* In a logged value a URL's user:password@ goes, and a tailnet address (100.64.0.0/10) shows as 100.x.y.z. hatch.host
+ * takes no such private host, which STATUS would show as it is, nor a numeric host lwIP reads its own way. */
 static void redacted_values(void) {
     expect("ha.url=http://100.64.0.1:8123", "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
     expect("ha.url=https://100.64.1.2:8123/x/100.101.102.103",
            "cmd ha.url=https://100.x.y.z:8123/x/100.x.y.z -> ok: ha.connect applies it",
            "ha.url: ok: ha.connect applies it");
-    expect("hatch.host=100.101.102.103", "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
-    assert(!strcmp(host_set, "100.101.102.103"));
+    expect("hatch.host=hatch.local", "cmd hatch.host=hatch.local -> ok", "hatch.host: ok");
+    host_refused("100.101.102.103", PRIVATE_HOST);
     char line[96];
     for (int b = 64; b <= 127; b++) {   /* the range's every second octet, written only here */
-        snprintf(line, sizeof(line), "hatch.host=100.%d.%d.%d", b, 255 - b, b - 64);
-        expect(line, "cmd hatch.host=100.x.y.z -> ok", "hatch.host: ok");
+        snprintf(line, sizeof(line), "100.%d.%d.%d", b, 255 - b, b - 64);
+        host_refused(line, PRIVATE_HOST);
         snprintf(line, sizeof(line), "ha.url=http://100.%d.%d.%d:8123", b, 255 - b, b - 64);
         expect(line, "cmd ha.url=http://100.x.y.z:8123 -> ok: ha.connect applies it",
                "ha.url: ok: ha.connect applies it");
@@ -2215,27 +2248,34 @@ static void redacted_values(void) {
         snprintf(want, sizeof(want), "cmd hatch.host=%s -> ok", outside[i]);
         expect(line, want, "hatch.host: ok");
     }
-    /* Numeric hosts that aren't plain dotted quads, which lwIP may read as a tailnet address, all masked. */
+    /* Numeric hosts that aren't plain dotted quads, which lwIP may read as a tailnet address: masked in ha.url's
+     * value, refused by hatch.host. */
     static const char *const numeric[] = {
         "100.64.1", "1681915905", "0x64.0x40.0.1", "100.0100.0.1", "0144.0100.0.1", "2100.65.0.1", "100.64.0.1000",
     };
     for (size_t i = 0; i < sizeof(numeric) / sizeof(numeric[0]); i++) {
-        snprintf(line, sizeof(line), "hatch.host=%s", numeric[i]);
-        expect(line, "cmd hatch.host=x.x.x.x -> ok", "hatch.host: ok");
+        host_refused(numeric[i], NOT_A_HOST);
         snprintf(line, sizeof(line), "ha.url=http://%s:8123", numeric[i]);
         expect(line, "cmd ha.url=http://x.x.x.x:8123 -> ok: ha.connect applies it",
                "ha.url: ok: ha.connect applies it");
     }
-    expect("hatch.host=1.2.3", "cmd hatch.host=x -> ok", "hatch.host: ok");
+    host_refused("1.2.3", NOT_A_HOST);
+    /* An IPv6 address's first group is no numeric host. */
+    expect("hatch.host=2001:db8::10", "cmd hatch.host=2001:db8::10 -> ok", "hatch.host: ok");
     /* Elsewhere a number is a number. */
     expect("wifi.ssid=1681915905", "cmd wifi.ssid=1681915905 -> ok", "wifi.ssid: ok");
     /* Tailscale's IPv6 range, MagicDNS names and Home Assistant Cloud hosts, in any value. */
     expect("ha.url=http://[fd7a:115c:a1e0:beef:cafe::1]:8123", "cmd ha.url=http://[fd7a:115c:a1e0:x]:8123 -> ok: "
            "ha.connect applies it", "ha.url: ok: ha.connect applies it");
-    expect("hatch.host=FD7A:115C:A1E0::beef", "cmd hatch.host=FD7A:115C:A1E0:x -> ok", "hatch.host: ok");
-    expect("hatch.host=panel.tailnet-abc.ts.net", "cmd hatch.host=x.ts.net -> ok", "hatch.host: ok");
     expect("ha.url=https://panel.tailnet-abc.TS.NET.:8123", "cmd ha.url=https://x.TS.NET.:8123 -> ok: ha.connect "
            "applies it", "ha.url: ok: ha.connect applies it");
+    static const char *const private_hosts[] = {
+        "FD7A:115C:A1E0::beef", "::ffff:100.101.102.103", "panel.tailnet-abc.ts.net", "PANEL.TAILNET-ABC.TS.NET.",
+        "example.ui.nabu.casa", "example.ui.NABU.CASA.",
+    };
+    for (size_t i = 0; i < sizeof(private_hosts) / sizeof(private_hosts[0]); i++) {
+        host_refused(private_hosts[i], PRIVATE_HOST);
+    }
     expect("wifi.ssid=example.ui.nabu.casa", "cmd wifi.ssid=x.nabu.casa -> ok", "wifi.ssid: ok");
     expect("wifi.ssid=a.b.ts.net", "cmd wifi.ssid=x.ts.net -> ok", "wifi.ssid: ok");
 }
@@ -2282,6 +2322,15 @@ static void value_forms(void) {
     expect("hatch.host=fd00::10", "cmd hatch.host=fd00::10 -> ok", "hatch.host: ok");
     expect("hatch.host=HATCH.LOCAL.", "cmd hatch.host=HATCH.LOCAL. -> ok", "hatch.host: ok");
     assert(!strcmp(host_set, "HATCH.LOCAL."));
+    /* Hyphens join words in a host name: a long label of them is taken (not logged: the log's rule counts them). A
+     * long CamelCase one with a digit looks like a secret; DNS takes it in small letters. */
+    expect("hatch.host=homeassistant-raspberrypi-living-room-01.local", "cmd hatch.host -> ok", "hatch.host: ok");
+    assert(!strcmp(host_set, "homeassistant-raspberrypi-living-room-01.local"));
+    host_refused("HomeAssistantRaspberryPi4.local", "error: looks like a secret");
+    host_refused("HatchServerInTheGarage2.local", "error: looks like a secret");
+    expect("hatch.host=hatchserverinthegarage2.local", "cmd hatch.host=hatchserverinthegarage2.local -> ok",
+           "hatch.host: ok");
+    host_refused(HEX40, "error: looks like a secret");
     static const char *const not_hosts[] = {
         "hatch.local:443", "https://hatch.local", "u:DUMMYpass@hatch.local", "hatch@home.local", "hatch_local",
         "-hatch.local", "hatch-.local", "hatch..local", ".hatch.local", "hatch.local..", "hatch.local/x", "hatch local",
@@ -2328,6 +2377,14 @@ static void value_forms(void) {
            "ha.url: ok: ha.connect applies it");
     expect("ha.url=ws://[fd00::10]:8123/api/websocket", "cmd ha.url=ws://[fd00::10]:8123/api/websocket -> ok: "
            "ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    expect("ha.url=http://homeassistant-raspberrypi-living-room-01.local:8123",
+           "cmd ha.url -> ok: ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    expect("ha.url=http://192.0.2.10:8123/lovelace-dashboard-for-the-living-room-upstairs",
+           "cmd ha.url -> ok: ha.connect applies it", "ha.url: ok: ha.connect applies it");
+    expect("ha.url=http://HomeAssistantRaspberryPi4.local:8123", "cmd ha.url -> error: looks like a secret",
+           "ha.url: error: looks like a secret");
+    expect("ha.url=http://192.0.2.10:8123/" SDK, "cmd ha.url -> error: looks like a secret",
+           "ha.url: error: looks like a secret");
     static const char *const not_plain[] = {
         "http://user:DUMMYpass1@192.0.2.10:8123", "http://u:pa/ss@192.0.2.10:8123",
         "http://u:Pass@w0rd@192.0.2.10:8123",
@@ -2360,6 +2417,11 @@ static void value_forms(void) {
     for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
         assert(!muse_home_looks_secret(plain[i]));
     }
+    /* In host names and URLs hyphens join words. */
+    assert(!muse_home_name_looks_secret("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d-"));
+    assert(!muse_home_name_looks_secret("homeassistant-raspberrypi-living-room-01"));
+    assert(muse_home_name_looks_secret(HEX40) && muse_home_name_looks_secret("x-" TSKEY));
+    assert(muse_home_name_looks_secret(BARE) && muse_home_name_looks_secret(HA_JWT));
 }
 
 /* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */

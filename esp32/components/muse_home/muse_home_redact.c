@@ -28,6 +28,7 @@
 #define SECRET_RUN 40         /* base64url characters in a row: more than a UUID (36) or an area id of old (32) */
 #define SECRET_MIXED_RUN 20   /* letters and digits in a row, capitals, small letters and digits among them */
 #define LABEL_MAX 63
+#define HOST_CHECK_MAX 255    /* past any host a setting keeps (MUSE_HOST_MAX) */
 
 /* text[at, at + n) becomes mask, which is no longer than n. */
 static void put(char *text, size_t at, size_t n, const char *mask)
@@ -97,7 +98,8 @@ static void mask_numeric_host(char *text)
     char *scheme = strstr(text, "://");
     char *host = scheme ? scheme + 3 : text;
     size_t n = strcspn(host, ":/?#");
-    if (!n || !digit(*host) || strspn(host, "0123456789abcdefABCDEFxX.") < n || dotted_quad(host, n)) {
+    if (!n || !digit(*host) || strspn(host, "0123456789abcdefABCDEFxX.") < n || dotted_quad(host, n) ||
+        (!scheme && strchr(host, ':') != strrchr(host, ':'))) {   /* a bare IPv6 address, not a host and a port */
         return;
     }
     put(text, (size_t)(host - text), n, n >= strlen(NUMERIC_MASK) ? NUMERIC_MASK : "x");
@@ -187,7 +189,8 @@ static bool long_run(const char *text, const char *set, size_t min, bool mixed)
     return false;
 }
 
-bool muse_home_looks_secret(const char *text)
+/* The prefixes, or a SECRET_RUN of run_chars, or a SECRET_MIXED_RUN of letters and digits mixing all three kinds. */
+static bool looks_secret(const char *text, const char *run_chars)
 {
     static const char *const prefixes[] = { "mgst_", "tskey-" };
     for (const char *s = text; *s; s++) {
@@ -197,7 +200,17 @@ bool muse_home_looks_secret(const char *text)
             }
         }
     }
-    return long_run(text, ALNUM "-_", SECRET_RUN, false) || long_run(text, ALNUM, SECRET_MIXED_RUN, true);
+    return long_run(text, run_chars, SECRET_RUN, false) || long_run(text, ALNUM, SECRET_MIXED_RUN, true);
+}
+
+bool muse_home_looks_secret(const char *text)
+{
+    return looks_secret(text, ALNUM "-_");
+}
+
+bool muse_home_name_looks_secret(const char *text)
+{
+    return looks_secret(text, ALNUM "_");
 }
 
 bool muse_home_host_ok(const char *host, size_t n)
@@ -231,4 +244,46 @@ bool muse_home_host_ok(const char *host, size_t n)
             return false;
         }
     }
+}
+
+const char *muse_home_hatch_host_error(const char *host)
+{
+    char shown[HOST_CHECK_MAX + 1];
+    size_t n = strlen(host);
+    if (!n) {
+        return NULL;
+    }
+    if (n > HOST_CHECK_MAX || !muse_home_host_ok(host, n)) {
+        return "error: not a host name";
+    }
+    if (muse_home_name_looks_secret(host)) {
+        return "error: looks like a secret";
+    }
+    memcpy(shown, host, n + 1);
+    muse_home_redact(shown, false);
+    if (strcmp(shown, host)) {
+        return "error: private address, not a Muse server";
+    }
+    muse_home_redact(shown, true);
+    return strcmp(shown, host) ? "error: not a host name" : NULL;
+}
+
+const char *muse_home_hatch_vm_error(const char *vm)
+{
+    static const size_t groups[] = { 8, 4, 4, 4, 12 };
+    const size_t count = sizeof(groups) / sizeof(groups[0]);
+    if (!*vm) {
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (strspn(vm, "0123456789abcdefABCDEF") != groups[i]) {
+            return "error: not a VM id";
+        }
+        vm += groups[i];
+        if (*vm != (i + 1 < count ? '-' : '\0')) {
+            return "error: not a VM id";
+        }
+        vm += *vm == '-';
+    }
+    return NULL;
 }

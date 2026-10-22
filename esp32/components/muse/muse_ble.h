@@ -78,9 +78,10 @@ void muse_ble_forget_all(void);
  * brightness, sleep, home.tz, ha.url, ha.room, ha.req and ha.test, once the
  * command has taken it (a value longer than the setting keeps is refused, and
  * so is one not of the command's form: hatch.host takes a host name or an
- * address, hatch.vm a VM's id (a UUID), ha.url an http(s) or ws(s) URL
- * without user:password@, query or fragment, ha.room an area id, and neither
- * hatch.host nor ha.url anything muse_home_looks_secret() flags), only if it
+ * address but no private one (muse_home_hatch_host_error()), hatch.vm a VM's
+ * id (a UUID), ha.url an http(s) or ws(s) URL without user:password@, query
+ * or fragment, ha.room an area id, and neither hatch.host nor ha.url anything
+ * muse_home_name_looks_secret() flags), only if it
  * holds no '=', no command's name and nothing like a secret, and through
  * muse_home_redact(): tailnet addresses, MagicDNS names and Home Assistant
  * Cloud hosts masked. Any other line, a secret's (wifi.pass, hatch.token,

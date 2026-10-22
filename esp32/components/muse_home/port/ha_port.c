@@ -1211,8 +1211,8 @@ static const char *request(char *v)
 #endif
 
 /* ha.url past its scheme, which the caller has checked: a host (a name, an IPv4 address, or an IPv6 one in brackets),
- * maybe a port and a path, and nothing else: no user:password@, query or fragment, and nothing like a secret
- * (muse_home_looks_secret()). */
+ * maybe a port and a path, and nothing else: no user:password@, query or fragment. (Nor anything like a secret,
+ * which the caller refuses first: muse_home_name_looks_secret().) */
 static bool plain_url(const char *url)
 {
     static const char path_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/%";
@@ -1243,7 +1243,7 @@ static bool plain_url(const char *url)
             return false;
         }
     }
-    return strspn(path, path_chars) == strlen(path) && !muse_home_looks_secret(url);
+    return strspn(path, path_chars) == strlen(path);
 }
 
 /* Home Assistant's area ids: slugify()'s small letters, digits and '_' (an area of old has 32 hex digits). */
@@ -1267,6 +1267,8 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
             out = "error: not an http(s) or ws(s) URL";
         } else if (cloud_host(v)) {
             out = "error: Home Assistant Cloud: use ha.remote";
+        } else if (muse_home_name_looks_secret(v)) {
+            out = "error: looks like a secret";
         } else if (*v && !plain_url(v)) {
             out = "error: not an http(s) or ws(s) URL";
         } else if (save_str("ha_url", v) != ESP_OK) {

@@ -367,8 +367,14 @@ tailnet address as `100.x.y.z`, and Tailscale's IPv6 range, `*.ts.net` and
 own form and refuses the rest: `hatch.host` a host name or address,
 `hatch.vm` a VM's id (a UUID), `ha.url` an http(s) or ws(s) URL without
 `user:password@`, query or fragment, `ha.room` an area id; `hatch.host` and
-`ha.url` refuse anything like a secret too, so a token pasted into the
-phone page's VM ID or Server field is never kept for STATUS to show.
+`ha.url` refuse anything like a secret too (`muse_home_name_looks_secret()`,
+where hyphens join words), so a token pasted into the phone page's VM ID or
+Server field is never kept for STATUS to show, and `hatch.host` refuses
+whatever `muse_home_redact()` would mask (a tailnet address, a MagicDNS
+name, a Cloud host, an odd numeric host). `muse_settings_set_hatch_host()`
+and `_vm()` check through `muse_home_hatch_host_error()` and `_vm_error()`
+for every caller, the panel's Settings included, and a value kept from
+before that they refuse is dropped at boot.
 Any other line, secret, misspelled, unknown or refused, is logged by the
 command it starts with, else by its namespace alone (`wifi.pasiloveyou`
 shows `wifi.`) or a plain command's name, else `?`, so a misspelled

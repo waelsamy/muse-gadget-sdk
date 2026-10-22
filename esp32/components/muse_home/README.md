@@ -276,9 +276,15 @@ The commands work over USB serial and the BLE CMD characteristic.
 `ha.url` takes only an `http://`, `https://`, `ws://` or `wss://` URL with
 a host (an IPv6 one in brackets), maybe a port and a path: no
 `user:password@`, query or fragment, and nothing like a secret (an SDK
-token, a Tailscale key, a long token). It refuses a Home Assistant Cloud
-URL (`error: Home Assistant Cloud: use ha.remote`). `ha.room` takes an area
-id, as Home Assistant makes them: small letters, digits and `_`.
+token, a Tailscale key, a long token: `error: looks like a secret`; a long
+CamelCase host name with a digit looks like one, so type it in small
+letters). It refuses a Home Assistant Cloud URL (`error: Home Assistant
+Cloud: use ha.remote`). Muse's `hatch.host` takes a host name or an address
+only, never a tailnet address, a MagicDNS name or a Home Assistant Cloud
+host (`error: private address, not a Muse server`), and the panel's own
+Settings take the server and VM ID only as the setup commands do; one kept
+from before that they'd refuse is dropped at boot. `ha.room` takes an
+area id, as Home Assistant makes them: small letters, digits and `_`.
 `>ha.connect` applies a new URL, token or remote URL,
 `>ha.forget` erases the four settings, `>ha.status` prints `@ha {...}` with
 the URL redacted as the command log shows it (never the token or the remote

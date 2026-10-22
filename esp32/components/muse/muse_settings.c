@@ -24,6 +24,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
+#include "muse_home_redact.h"
 #include "muse_link.h"
 
 static const char *TAG = "muse_settings";
@@ -132,6 +133,19 @@ esp_err_t muse_settings_init(void)
     load_str("host", s.host, sizeof(s.host));
     load_str("vm", s.vm, sizeof(s.vm));
     load_str("token", s.token, sizeof(s.token));
+    /* Kept from before the setters checked them (a token typed into the wrong field, say), for STATUS to show. */
+    const char *refused = muse_home_hatch_host_error(s.host);
+    if (refused) {
+        ESP_LOGW(TAG, "Muse server dropped (%s)", refused);
+        strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
+        save_str("host", s.host);
+    }
+    refused = muse_home_hatch_vm_error(s.vm);
+    if (refused) {
+        ESP_LOGW(TAG, "VM id dropped (%s)", refused);
+        s.vm[0] = '\0';
+        save_str("vm", s.vm);
+    }
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -258,22 +272,36 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
     notify(MUSE_SETTING_WIFI);
 }
 
-void muse_settings_set_hatch_host(const char *host)
+bool muse_settings_set_hatch_host(const char *host)
 {
+    host = host ? host : "";
+    const char *err = strlen(host) > MUSE_HOST_MAX ? "error: host too long" : muse_home_hatch_host_error(host);
+    if (err) {
+        ESP_LOGW(TAG, "Muse server not set (%s)", err);
+        return false;
+    }
     LOCKED({
-        strlcpy(s.host, host && host[0] ? host : DEFAULT_HOST, sizeof(s.host));
+        strlcpy(s.host, host[0] ? host : DEFAULT_HOST, sizeof(s.host));
         save_str("host", s.host);
     });
     notify(MUSE_SETTING_HATCH);
+    return true;
 }
 
-void muse_settings_set_hatch_vm(const char *vm)
+bool muse_settings_set_hatch_vm(const char *vm)
 {
+    vm = vm ? vm : "";
+    const char *err = strlen(vm) > MUSE_VM_MAX ? "error: VM too long" : muse_home_hatch_vm_error(vm);
+    if (err) {
+        ESP_LOGW(TAG, "VM id not set (%s)", err);
+        return false;
+    }
     LOCKED({
-        strlcpy(s.vm, vm ? vm : "", sizeof(s.vm));
+        strlcpy(s.vm, vm, sizeof(s.vm));
         save_str("vm", s.vm);
     });
     notify(MUSE_SETTING_HATCH);
+    return true;
 }
 
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
