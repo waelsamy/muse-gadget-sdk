@@ -240,6 +240,7 @@ void wifi_mgr_init(void) {
 
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 #endif
 #if CONFIG_HOMEHUB_WIFI_RADIO_STATUS || CONFIG_HOMEHUB_WIFI_STRONGEST_AP
 #include "wifi_radio.h"
@@ -255,6 +256,9 @@ void wifi_mgr_init(void) {
 // When a scan last saw each s_bssid_cache entry's access point.
 static int64_t s_bssid_seen_us[MAX_CACHED_SCANS];
 static wifi_radio_roam_t s_roam;    // the heartbeat's alone
+// The station's config names one access point (choose_ap_locked()), for a
+// drop to unpin (ap_event_handler()).
+static atomic_bool s_bssid_pinned = ATOMIC_VAR_INIT(false);
 
 static int cached_ap(const char *ssid) {
     for (int i = 0; i < s_bssid_cache_count; i++) {
@@ -468,6 +472,9 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
         ESP_LOGE(TAG, "wifi set_config failed: %s", esp_err_to_name(err));
         goto done;
     }
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+    atomic_store(&s_bssid_pinned, wc.sta.bssid_set);
+#endif
     atomic_store(&s_sta_idle, false);
     err = esp_wifi_connect();
     if (err != ESP_OK) {
@@ -763,8 +770,12 @@ static void ap_event_handler(void *arg, esp_event_base_t base,
 #endif
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
     // After a drop, wifi_mgr reconnects with the config it had: back to the
-    // access point it lost, when another may well be stronger by now.
-    if (id == WIFI_EVENT_STA_DISCONNECTED && !s_connecting && s_keep_connected) {
+    // access point it lost, when another may well be stronger by now. Read
+    // once per pinned join, not on every failed reconnect: the config holds
+    // the password, and ESP-Hosted's host logs the network's name on each
+    // read.
+    if (id == WIFI_EVENT_STA_DISCONNECTED && !s_connecting && s_keep_connected
+        && atomic_exchange(&s_bssid_pinned, false)) {
         wifi_config_t wc;
         if (esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK && wc.sta.bssid_set) {
             wc.sta.bssid_set = false;
@@ -775,7 +786,7 @@ static void ap_event_handler(void *arg, esp_event_base_t base,
                 ESP_LOGI(TAG, "reconnecting to the strongest access point");
             }
         }
-        memset(&wc, 0, sizeof(wc));
+        mbedtls_platform_zeroize(&wc, sizeof(wc));
     }
 #endif
 }
@@ -823,18 +834,32 @@ bool wifi_mgr_roam_due(void) {
     return wifi_radio_roam_due(&s_roam, ap.rssi, esp_timer_get_time());
 }
 
+// The station config's network name and, unless pass is NULL, its password,
+// copied out; the config is wiped. Read only when needed: it holds the
+// password, and ESP-Hosted's host logs the name on every read.
+static bool sta_config_creds(char ssid[33], char pass[65]) {
+    wifi_config_t wc;
+    bool ok = esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK;
+    if (ok) {
+        memset(ssid, 0, 33);
+        memcpy(ssid, wc.sta.ssid, strnlen((const char *)wc.sta.ssid, sizeof(wc.sta.ssid)));
+        if (pass) {
+            memset(pass, 0, 65);
+            memcpy(pass, wc.sta.password, strnlen((const char *)wc.sta.password, sizeof(wc.sta.password)));
+        }
+    }
+    mbedtls_platform_zeroize(&wc, sizeof(wc));
+    return ok;
+}
+
 bool wifi_mgr_roam(void) {
     wifi_ap_record_t joined;
-    wifi_config_t wc;
-    if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK
-        || esp_wifi_get_config(WIFI_IF_STA, &wc) != ESP_OK) {
-        return false;
-    }
+    if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK) return false;
+    // The network's name as its access point gives it. One that hides its
+    // name may give none: the config has it.
     char ssid[33] = {0};
-    char pass[65] = {0};
-    memcpy(ssid, wc.sta.ssid, strnlen((const char *)wc.sta.ssid, sizeof(wc.sta.ssid)));
-    memcpy(pass, wc.sta.password, strnlen((const char *)wc.sta.password, sizeof(wc.sta.password)));
-    memset(&wc, 0, sizeof(wc));
+    memcpy(ssid, joined.ssid, strnlen((const char *)joined.ssid, sizeof(joined.ssid)));
+    if (!ssid[0] && !sta_config_creds(ssid, NULL)) return false;
     ESP_LOGI(TAG, "rssi %d for a minute: looking for a stronger access point", joined.rssi);
 
     wifi_radio_ap_t aps[APS_MAX];
@@ -852,7 +877,15 @@ bool wifi_mgr_roam(void) {
                      joined.bssid[0], joined.bssid[1], joined.bssid[2], joined.bssid[3],
                      joined.bssid[4], joined.bssid[5], WIFI_RADIO_ROAM_GAIN_DB);
         }
-        memset(pass, 0, sizeof(pass));
+        return false;
+    }
+    // Somewhere to move: only now the password, from the config, which must
+    // be the same network's.
+    char named[33];
+    char pass[65];
+    if (!sta_config_creds(named, pass) || strcmp(named, ssid) != 0) {
+        mbedtls_platform_zeroize(pass, sizeof(pass));
+        ESP_LOGW(TAG, "no config for the joined network; staying");
         return false;
     }
     wifi_radio_ap_t left = {.rssi = joined.rssi, .channel = joined.primary};
@@ -881,7 +914,7 @@ bool wifi_mgr_roam(void) {
         ESP_LOGW(TAG, "couldn't go back; joining the strongest there is");
         ok = wifi_mgr_connect(ssid, pass, ROAM_JOIN_MS);
     }
-    memset(pass, 0, sizeof(pass));
+    mbedtls_platform_zeroize(pass, sizeof(pass));
     if (!ok) {
         // Never off Wi-Fi: keep trying, as after any drop.
         s_keep_connected = true;

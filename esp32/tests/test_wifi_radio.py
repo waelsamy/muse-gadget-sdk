@@ -160,9 +160,20 @@ class WifiRadioWiringTest(unittest.TestCase):
     def test_a_drop_reconnects_to_the_strongest(self) -> None:
         handler = _function_body(self.wifi_mgr, "static void ap_event_handler(")
         dropped = handler[handler.index("WIFI_EVENT_STA_DISCONNECTED"):]
-        self.assertIn("!s_connecting && s_keep_connected", dropped)
+        self.assertIn("!s_connecting && s_keep_connected\n        && atomic_exchange(&s_bssid_pinned, false)) {",
+                      dropped)
         self.assertIn("wc.sta.bssid_set = false;", dropped)
         self.assertIn("wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;", dropped)
+        self.assertIn("mbedtls_platform_zeroize(&wc, sizeof(wc));", dropped)
+        self.assertNotIn("memset(", dropped)   # a dead store the compiler drops
+        # Pinned once per join that names an access point: a drop reads the
+        # config (the password, and ESP-Hosted's log of the name) once.
+        connect = _function_body(self.wifi_mgr, "bool wifi_mgr_connect(")
+        applied = connect.index("err = esp_wifi_set_config(WIFI_IF_STA, &wc);")
+        pinned = connect.index("atomic_store(&s_bssid_pinned, wc.sta.bssid_set);")
+        self.assertLess(connect.index('ESP_LOGE(TAG, "wifi set_config failed'), pinned)
+        self.assertLess(applied, pinned)
+        self.assertLess(pinned, connect.index("err = esp_wifi_connect();"))
 
     def test_the_join_probes_every_channel_only_for_a_weak_access_point(self) -> None:
         # Back on its saved channel a boot probes that channel alone (a
@@ -194,8 +205,30 @@ class WifiRadioWiringTest(unittest.TestCase):
         self.assertEqual(len(tries), 3)   # the stronger one, the one it left, any
         self.assertIn("remember_ap(ssid, &aps[pick])", roam[:tries[0]])
         self.assertIn("remember_ap(ssid, &left)", roam[tries[0]:tries[1]])
-        self.assertIn("memset(pass, 0, sizeof(pass));", roam[tries[2]:])
+        self.assertIn("mbedtls_platform_zeroize(pass, sizeof(pass));", roam[tries[2]:])
         self.assertIn("wifi_radio_roam_pick(aps, n, joined.bssid, joined.rssi)", roam)
+
+    def test_a_roam_reads_the_password_only_to_move(self) -> None:
+        # A look that stays reads no config: the name comes from the access
+        # point (from the config only for one that hides it), the password
+        # once there's somewhere to move, wiped on every way out.
+        roam = _function_body(self.source, "bool wifi_mgr_roam(void) {")
+        self.assertNotIn("esp_wifi_get_config", roam)
+        self.assertNotIn("memset(", roam)
+        name = roam.index("memcpy(ssid, joined.ssid, strnlen((const char *)joined.ssid, sizeof(joined.ssid)));")
+        self.assertIn("if (!ssid[0] && !sta_config_creds(ssid, NULL)) return false;", roam[name:])
+        pick = roam.index("int pick = ")
+        read = roam.index("if (!sta_config_creds(named, pass) || strcmp(named, ssid) != 0) {")
+        self.assertLess(pick, read)
+        self.assertEqual(roam.count("sta_config_creds("), 2)
+        after = roam[read:]
+        self.assertEqual(after.count("return"), 2)
+        refused = after[:after.index("return false;")]
+        self.assertIn("mbedtls_platform_zeroize(pass, sizeof(pass));", refused)
+        self.assertLess(after.rindex("mbedtls_platform_zeroize(pass, sizeof(pass));"), after.rindex("return ok;"))
+        creds = _function_body(self.source, "static bool sta_config_creds(char ssid[33], char pass[65]) {")
+        self.assertIn("mbedtls_platform_zeroize(&wc, sizeof(wc));", creds)
+        self.assertLess(creds.index("esp_wifi_get_config(WIFI_IF_STA, &wc)"), creds.index("mbedtls_platform_zeroize"))
 
     def test_status_prints_the_radio_before_muse(self) -> None:
         glue = _preprocess((MAIN / "muse_glue.c").read_text(), "CONFIG_MUSE_ENABLED", STATUS)
