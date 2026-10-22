@@ -382,9 +382,12 @@ password's word such as `pass`, `psk` or `key` and `=` starting a word:
 `ssid_error()`), so `>wifi.ssid=Home wifi.pass=...` typed on one line, or
 sent in one write, never puts a password in a network's name; a command's
 name inside a word (`Alpha.Test`) and a name in another encoding are a
-name's own. Such a network saved before, or one with a control character
-from a scan, can be forgotten only with `>wifi.forget` alone (all of them)
-or from the panel's Wi-Fi list. A refused `wifi.ssid` leaves none pending,
+name's own. A network saved before under a name holding a setup command and
+its value (`muse_ble_ssid_holds_setting()`) is forgotten at boot, before
+Link's first join (`muse_glue_storage_ready()`); any other saved name
+`wifi.forget` refuses, or one with a control character from a scan, can be
+forgotten only with `>wifi.forget` alone (all of them) or from the panel's
+Wi-Fi list. A refused `wifi.ssid` leaves none pending,
 so the `wifi.connect` the phone page sends after it joins nothing. A network's name like a secret, holding an `=`, a
 control character (C1 controls and U+2028 and U+2029 among them:
 `muse_home_has_control()`) or bytes that aren't UTF-8 (one kept from

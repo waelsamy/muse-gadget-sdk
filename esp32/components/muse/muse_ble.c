@@ -302,6 +302,27 @@ static const char *ssid_error(const char *v)
     return command ? "error: SSID holds a setup command" : NULL;
 }
 
+bool muse_ble_ssid_holds_setting(const char *ssid)
+{
+    for (const char *s = ssid; *s; s++) {
+        size_t k = command_at(s);
+        if (k && s[k + strspn(s + k, " ")] == '=') {
+            return true;
+        }
+        bool word = s == ssid || !isalnum((unsigned char)s[-1]);
+        for (size_t i = 0; i < sizeof(NAMESPACES) / sizeof(NAMESPACES[0]) && word; i++) {
+            size_t n = strlen(NAMESPACES[i]);
+            if (!strncasecmp(s, NAMESPACES[i], n)) {
+                const char *end = s + n + strspn(s + n, COMMAND_NAME_CHARS);
+                if (end[strspn(end, " ")] == '=') {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static void run_command(char *cmd)
 {
     size_t len = strlen(cmd);

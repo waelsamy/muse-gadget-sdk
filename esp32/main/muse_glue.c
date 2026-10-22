@@ -683,7 +683,25 @@ void muse_glue_start(void) {
     }
 }
 
+// Networks saved before wifi.ssid refused a name holding a second setup
+// command and its value ("Home wifi.pass=..."): forgotten before Link's
+// first join, so no probe sends the name out and STATUS doesn't show it.
+static void forget_networks_named_settings(void) {
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (!list) return;
+    int n = wifi_known_load(list);
+    for (int i = 0; i < n; i++) {
+        if (!muse_ble_ssid_holds_setting(list->nets[i].ssid)) continue;
+        ESP_LOGW(TAG, "forgetting a saved wifi network named like a setup command (%u characters)",
+                 (unsigned)strlen(list->nets[i].ssid));
+        if (!wifi_known_forget(list->nets[i].ssid)) ESP_LOGW(TAG, "couldn't forget a wifi network");
+    }
+    wifi_known_wipe(list);
+    free(list);
+}
+
 void muse_glue_storage_ready(void) {
+    forget_networks_named_settings();
     muse_ble_set_name(identity_ble_name());
     xEventGroupSetBits(s_ready, BIT_STORAGE);
 }

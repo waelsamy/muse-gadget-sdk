@@ -94,3 +94,9 @@ void muse_ble_forget_all(void);
 void muse_ble_command(char *cmd);
 /* The STATUS characteristic's JSON; returns its length, as snprintf does. */
 int muse_ble_status_json(char *out, size_t len);
+/* Whether a network's name holds a setup command and its value: a command's
+ * name followed by '=', or a namespace's name and '=' starting a word ("Home
+ * wifi.pass=...", "Home ha.tokn=..."), which wifi.ssid took before it refused
+ * one, and which no real network's name is. muse_glue.c forgets a saved
+ * network so named at boot. */
+bool muse_ble_ssid_holds_setting(const char *ssid);

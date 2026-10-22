@@ -2681,6 +2681,22 @@ static void ssid_lines(void) {
         snprintf(line, sizeof(line), "wifi.forget=%s", encoded[i]);
         assert(!strcmp(run(line), "cmd wifi.forget -> ok") && !strcmp(forgot, encoded[i]));
     }
+    /* A saved network's name holding a setup command and its value, which muse_glue.c forgets at boot; not one
+     * holding a command's name alone, a setting's or a password's word and '=', or an '=' after anything else. */
+    static const char *const settings[] = {
+        ("Home wifi.pass=" PASS), "Homewifi.pass=x", "Home WIFI.PASS = x", "Home wifi.pas=x", "Home;ha.token=x",
+        "Home ha.token+=x", "(sdk_token=x)", "Home ts.x=1", "Home.ha.tokn=x",
+    };
+    static const char *const not_settings[] = {
+        "Home wifi.connect", "Home volume=40", "Status=OK", "Home psk=x", "Alpha.Test", "a=b", "E=mc2",
+        "Aloha.lan=1", "Home Net", "Superpower=1", "",
+    };
+    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++) {
+        assert(muse_ble_ssid_holds_setting(settings[i]));
+    }
+    for (size_t i = 0; i < sizeof(not_settings) / sizeof(not_settings[0]); i++) {
+        assert(!muse_ble_ssid_holds_setting(not_settings[i]));
+    }
     /* One BLE write, and the serial console's line: the same. The phone page sends wifi.pass and wifi.connect after
      * wifi.ssid whatever it answered: nothing is joined. */
     snprintf(s_pending_ssid, sizeof(s_pending_ssid), "%s", "Before");
@@ -4497,6 +4513,25 @@ class SetupCommandLog(unittest.TestCase):
         # '>wifi.ssid=Home wifi.pass=...' on one line or in one write put the password into the network's name, which
         # Link logs on each join (into bug reports); spaces, punctuation and UTF-8 stay a name's own.
         self.run_case(9)
+
+    def test_a_saved_network_named_like_a_setup_command_is_forgotten_at_boot(self):
+        # One saved before wifi.ssid refused it ("Home wifi.pass=..."), before Link's first join probes for it by
+        # name, and logged by its length alone.
+        glue = (ROOT / "main/muse_glue.c").read_text()
+        ready = glue[glue.index("void muse_glue_storage_ready(void) {"):]
+        ready = ready[:ready.index("\n}\n")]
+        self.assertLess(ready.index("forget_networks_named_settings();"),
+                        ready.index("xEventGroupSetBits(s_ready, BIT_STORAGE);"))
+        body = glue[glue.index("static void forget_networks_named_settings(void) {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("if (!muse_ble_ssid_holds_setting(list->nets[i].ssid)) continue;", body)
+        self.assertIn("wifi_known_forget(list->nets[i].ssid)", body)
+        self.assertIn("wifi_known_wipe(list);", body)
+        self.assertNotIn("%s", body)
+        run = (ROOT / "main/app.c").read_text()
+        run = run[run.index("void app_run(void) {"):]
+        self.assertLess(run.index("wifi_known_init();"), run.index("muse_glue_storage_ready();"))
+        self.assertLess(run.index("muse_glue_storage_ready();"), run.index("join_saved_networks("))
 
     def test_a_serial_line_ends_at_a_cr_or_an_lf_whatever_the_terminal_sends(self):
         # muse_input.c's read_line() as it is: a terminal whose Enter sends CR alone (screen, minicom, PuTTY) mustn't
