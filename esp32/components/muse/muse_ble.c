@@ -233,8 +233,13 @@ static bool loggable(const char *v)
     return !strchr(v, '=') && !muse_home_looks_secret(v) && !holds_command(v) && !muse_home_has_control(v, true);
 }
 
-/* Whether s, at a word's start in a value, is a name in a namespace or a plain command's name followed by '=' (spaces
- * before it too), in any case: a setup command and its value, a misspelled one's too ("wifi.pas=..."). */
+/* Words a password or a key goes by: followed by '=' they start a setting in a network's name too ("Home wifi
+ * pass=...", "Home psk=..."), though no command has that name. */
+static const char *const SECRET_WORDS[] = { "pass", "password", "passwd", "pwd", "psk", "key", "token" };
+
+/* Whether s, at a word's start in a value, is a name in a namespace, a plain command's name or one of SECRET_WORDS
+ * followed by '=' (spaces before it too), in any case: a setup command and its value, a misspelled one's too
+ * ("wifi.pas=..."). */
 static bool assigns(const char *s)
 {
     const char *end = NULL;
@@ -250,24 +255,49 @@ static bool assigns(const char *s)
             end = s + k;
         }
     }
-    return end && end[strspn(end, " ")] == '=';
+    if (end && end[strspn(end, " ")] == '=') {
+        return true;
+    }
+    for (size_t i = 0; i < sizeof(SECRET_WORDS) / sizeof(SECRET_WORDS[0]); i++) {
+        size_t k = strlen(SECRET_WORDS[i]);
+        if (!strncasecmp(s, SECRET_WORDS[i], k) && s[k + strspn(s + k, " ")] == '=') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The length of the longest command's name s starts with, in any case; 0 for none. */
+static size_t command_at(const char *s)
+{
+    size_t longest = 0;
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
+        size_t k = strlen(COMMANDS[i]);
+        if (k > longest && !strncasecmp(s, COMMANDS[i], k)) {
+            longest = k;
+        }
+    }
+    return longest;
 }
 
 /* A network's name wifi.ssid and wifi.forget take: NULL, else their error. A name may hold any byte but a control
- * character (a line break among them), and no second setup command: a command's name anywhere ("Home wifi.connect"),
- * or a setting's name and '=' starting a word ("Home volume=40"), which "Home wifi.pass=..." typed on one line or sent
- * in one write would have put in the name, and so in Link's log on each join. Spaces, punctuation and UTF-8 are a
- * name's own: "Joe's Cafe 5G" and "a=b" are taken. */
+ * character (muse_home_has_control(): a line break, a C1 control or a line separator among them), and no second setup
+ * command: a command's name starting a word ("Home wifi.connect", "Home;ha.token+...") or followed by '=' anywhere
+ * ("Homewifi.pass=..."), or a setting's name, a misspelled command's or a password's word and '=' starting a word
+ * ("Home volume=40", "Home wifi pass=..."), which "Home wifi.pass=..." typed on one line or sent in one write would
+ * have put in the name, and so in Link's log on each join and in the probes for it. Spaces, punctuation, UTF-8 (and
+ * an SSID in another encoding) are a name's own, and so is a command's name inside a word: "Joe's Cafe 5G", "a=b" and
+ * "Alpha.Test" (ha.test) are taken. */
 static const char *ssid_error(const char *v)
 {
-    for (const char *s = v; *s; s++) {
-        if ((unsigned char)*s < ' ' || *s == 0x7f) {
-            return "error: SSID holds a control character";
-        }
+    if (muse_home_has_control(v, false)) {
+        return "error: SSID holds a control character";
     }
-    bool command = holds_command(v);
+    bool command = false;
     for (const char *s = v; *s && !command; s++) {
-        command = (s == v || !isalnum((unsigned char)s[-1])) && assigns(s);
+        size_t k = command_at(s);
+        bool word = s == v || !isalnum((unsigned char)s[-1]);
+        command = (word && (k || assigns(s))) || (k && s[k + strspn(s + k, " ")] == '=');
     }
     return command ? "error: SSID holds a setup command" : NULL;
 }

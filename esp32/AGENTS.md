@@ -375,12 +375,17 @@ name, a Cloud host, an odd numeric host). `muse_settings_set_hatch_host()`
 and `_vm()` check through `muse_home_hatch_host_error()` and `_vm_error()`
 for every caller, the panel's Settings included, and a value kept from
 before that they refuse is dropped at boot. `wifi.ssid` and `wifi.forget`
-take any name but one holding a control character or a second command (a
-command's name anywhere, or a setting's name and `=` starting a word:
+take any name but one holding a control character (C1 controls and U+2028
+and U+2029 among them) or a second command (a command's name starting a
+word or followed by `=`, or a setting's name, a namespace's or a
+password's word such as `pass`, `psk` or `key` and `=` starting a word:
 `ssid_error()`), so `>wifi.ssid=Home wifi.pass=...` typed on one line, or
-sent in one write, never puts a password in a network's name; a refused
-`wifi.ssid` leaves none pending, so the `wifi.connect` the phone page sends
-after it joins nothing. A network's name like a secret, holding an `=`, a
+sent in one write, never puts a password in a network's name; a command's
+name inside a word (`Alpha.Test`) and a name in another encoding are a
+name's own. Such a network saved before, or one with a control character
+from a scan, can be forgotten only with `>wifi.forget` alone (all of them)
+or from the panel's Wi-Fi list. A refused `wifi.ssid` leaves none pending,
+so the `wifi.connect` the phone page sends after it joins nothing. A network's name like a secret, holding an `=`, a
 control character (C1 controls and U+2028 and U+2029 among them:
 `muse_home_has_control()`) or bytes that aren't UTF-8 (one kept from
 before, or from a scan), or anything `muse_home_redact()` masks goes in

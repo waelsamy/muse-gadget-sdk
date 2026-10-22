@@ -2642,16 +2642,25 @@ static void ssid_lines(void) {
         "Home ha.tokn=" TOKEN, "Home ha.token+" TOKEN, "Home wifi.connect", "wifi.connect", "Home hatch.token",
         "Home ha.connect", "Home volume=40", "Home sleep =60", "Home wifi.=x", "Home.ha.token=x",
         "Caf\xc3\xa9ts.authkey", "(sdk_token=x)", "Home-wifi.pass x", "Home test.loopback", "Homewifi.pass=x",
-        "Home ha.ROOM",
+        "Home ha.ROOM", "Home wifi.passhunter22", "Homeha.token+=x", "Alpha.Test=1", "HOME.Tzone",
+        /* A password's word and '=' starting a word, though no command has that name. */
+        "Home wifi pass=" PASS, "Home wifi_pass=x", "Home wifi-pass=x", "Home wifi:pass=x", "Home password=x",
+        "Home psk = x", "Home pass=x", "Home KEY=x", "Home token=x", "Home pwd=x", "Home passwd=x",
     };
     static const char *const controls[] = {
         ("Home\twifi.pass " PASS), "Home\nNet", "Home\rNet", "\x1b[2JHome", "Home\x7f", "Home\x01", "Home Net\n",
         "\x1f",
+        /* C1 controls (NEL, the 8-bit CSI) and the line and paragraph separators, in UTF-8. */
+        ("Home\xc2\x85" "E (1) link.app: x"), ("Home\xc2\x9b" "2J"), "\xc2\x80", "Home\xe2\x80\xa8Net",
+        "Home\xe2\x80\xa9",
     };
     static const char *const names[] = {
         "Home Net", "Joe's Caf\xc3\xa9 5G", "\xe5\xae\xb6 Wi-Fi \xf0\x9f\x8f\xa0", "a=b", "E=mc2", "ha.ha",
         "home.lan", "test.lab", "Status Quo", "Power House", "No sleep", "volume 11", "Aloha.lan=1", "Superpower=1",
         "wifi", "ts.net", "sdk-token", "#1 (guest) & co.", "WIFI-PASS", "Network-name-that-is-32-bytes-ok",
+        /* A command's name inside a word, a password's word not followed by '=', a no-break space. */
+        "Alpha.Test", "Sasha.Test", "Martha.Room", "Aloha.Remote", "Passage=1", "Monkey=1", "Keystone Net",
+        ("Caf\xc3\xa9\xc2\xa0" "5G"),
     };
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         ssid_case(commands[i], SSID_COMMAND);
@@ -2661,6 +2670,16 @@ static void ssid_lines(void) {
     }
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         ssid_case(names[i], NULL);
+    }
+    /* A name in another encoding (bytes that aren't UTF-8, a raw 8-bit CSI among them) is taken, but its value isn't
+     * logged: in a log viewer or a terminal those bytes could do what a control character does. */
+    static const char *const encoded[] = { ("Home\x9b" "2J"), "\xbc\xd2 Wi-Fi", "Caf\xe9" };
+    for (size_t i = 0; i < sizeof(encoded) / sizeof(encoded[0]); i++) {
+        char line[64];
+        snprintf(line, sizeof(line), "wifi.ssid=%s", encoded[i]);
+        assert(!strcmp(run(line), "cmd wifi.ssid -> ok") && !strcmp(s_pending_ssid, encoded[i]));
+        snprintf(line, sizeof(line), "wifi.forget=%s", encoded[i]);
+        assert(!strcmp(run(line), "cmd wifi.forget -> ok") && !strcmp(forgot, encoded[i]));
     }
     /* One BLE write, and the serial console's line: the same. The phone page sends wifi.pass and wifi.connect after
      * wifi.ssid whatever it answered: nothing is joined. */
