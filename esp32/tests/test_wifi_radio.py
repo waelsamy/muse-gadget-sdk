@@ -19,6 +19,7 @@ radio in the log and in >status, and every other board built as before."""
 from __future__ import annotations
 
 import os
+import random
 import re
 import shlex
 import shutil
@@ -40,6 +41,46 @@ P4_OVERLAYS = ("sdkconfig.muse-waveshare-p4-4b", "sdkconfig.muse-waveshare-p4-86
 # one changes the binary of every board that builds the file.
 LINE_MACROS = re.compile(r"\b(ESP_ERROR_CHECK\w*|ESP_RETURN_ON_\w+|ESP_GOTO_ON_\w+|configASSERT|assert)\s*\(|__LINE__")
 P4_BLOCK = re.compile(rf"^#\s*if .*\b({STATUS}|{STRONGEST})\b", re.M)
+
+
+def siphash24(key: bytes, msg: bytes) -> int:
+    """SipHash-2-4 (Aumasson and Bernstein), to check wifi_radio_tag()'s."""
+    mask = (1 << 64) - 1
+
+    def rotl(x: int, b: int) -> int:
+        return ((x << b) | (x >> (64 - b))) & mask
+
+    k0, k1 = int.from_bytes(key[:8], "little"), int.from_bytes(key[8:16], "little")
+    v = [0x736F6D6570736575 ^ k0, 0x646F72616E646F6D ^ k1, 0x6C7967656E657261 ^ k0, 0x7465646279746573 ^ k1]
+
+    def sip_round() -> None:
+        v[0] = (v[0] + v[1]) & mask
+        v[1] = rotl(v[1], 13) ^ v[0]
+        v[0] = rotl(v[0], 32)
+        v[2] = (v[2] + v[3]) & mask
+        v[3] = rotl(v[3], 16) ^ v[2]
+        v[0] = (v[0] + v[3]) & mask
+        v[3] = rotl(v[3], 21) ^ v[0]
+        v[2] = (v[2] + v[1]) & mask
+        v[1] = rotl(v[1], 17) ^ v[2]
+        v[2] = rotl(v[2], 32)
+
+    whole = len(msg) - len(msg) % 8
+    for i in range(0, whole, 8):
+        m = int.from_bytes(msg[i:i + 8], "little")
+        v[3] ^= m
+        sip_round()
+        sip_round()
+        v[0] ^= m
+    last = (len(msg) & 0xFF) << 56 | int.from_bytes(msg[whole:], "little")
+    v[3] ^= last
+    sip_round()
+    sip_round()
+    v[0] ^= last
+    v[2] ^= 0xFF
+    for _ in range(4):
+        sip_round()
+    return v[0] ^ v[1] ^ v[2] ^ v[3]
 
 
 def kconfig_block(source: str, symbol: str) -> str:
@@ -67,6 +108,27 @@ class WifiRadioHarnessTest(unittest.TestCase):
                 self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
                 self.assertIn("looks a day: weak 27, ", ran.stdout)   # roam_day(), a day of readings
                 self.assertIn("wifi_radio ok", ran.stdout)
+                self.check_tags(binary)
+
+    def check_tags(self, binary: Path) -> None:
+        # wifi_radio_tag() is "#" and the low 16 bits of SipHash-2-4 of the
+        # BSSID, for any key and BSSID, high bytes too.
+        draw = random.Random(20261023)
+        keys = [bytes(16), bytes([0xFF] * 16)] + [draw.randbytes(16) for _ in range(4)]
+        bssids = [bytes(6), bytes([0xFF] * 6)] + [draw.randbytes(6) for _ in range(6)]
+        for key in keys:
+            ran = subprocess.run([str(binary), "tags", key.hex(), *(b.hex() for b in bssids)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            want = ["#%04x" % (siphash24(key, b) & 0xFFFF) for b in bssids]
+            self.assertEqual(ran.stdout.split(), want, key.hex())
+
+    def test_siphash_matches_its_reference(self) -> None:
+        key = bytes(range(16))
+        self.assertEqual(siphash24(key, b""), 0x726FDB47DD0E0E31)
+        self.assertEqual(siphash24(key, bytes(range(1))), 0x74F839C593DC67FD)
+        self.assertEqual(siphash24(key, bytes(range(6))), 0xCBC9466E58FEE3CE)
+        self.assertEqual(siphash24(key, bytes(range(15))), 0xA129CA6149BE45E5)   # the paper's
 
 
 class WifiRadioP4OnlyTest(unittest.TestCase):
@@ -141,7 +203,7 @@ class WifiRadioWiringTest(unittest.TestCase):
         handler = _function_body(self.wifi_mgr, "static void ap_event_handler(")
         connected = handler[handler.index("WIFI_EVENT_STA_CONNECTED"):]
         self.assertIn("esp_wifi_sta_get_ap_info(&ap)", connected)
-        self.assertIn('"associated with " WIFI_RADIO_LOG_BSSID " ch%u (rssi %d)"', connected)
+        self.assertIn('"associated with %s ch%u (rssi %d)", wifi_radio_tag(tag, s_tag_key, ev->bssid)', connected)
 
     def test_connect_joins_the_strongest_from_a_fresh_scan(self) -> None:
         connect = _function_body(self.wifi_mgr, "bool wifi_mgr_connect(")
@@ -259,26 +321,39 @@ class WifiRadioWiringTest(unittest.TestCase):
         self.assertIn("esp_wifi_get_ps(&ps)", radio)
         self.assertIn("esp_wifi_sta_get_ap_info(&ap)", radio)
 
-    def test_links_log_has_part_of_each_bssid(self) -> None:
-        # link.* lines go into the support log a bug report uploads: the last
-        # three octets of each access point, never all six (two or more whole
-        # BSSIDs place a home on a geolocation service's map). >status's
+    def test_links_log_tags_each_bssid(self) -> None:
+        # link.* lines go into the support log a bug report uploads: each
+        # access point there is a tag (wifi_radio_tag(), a keyed hash under a
+        # key drawn each boot), no part of its BSSID. Its last three octets,
+        # with the maker's prefix guessed, make the whole, and two or more
+        # whole BSSIDs place a home on a geolocation service's map. >status's
         # @radio line, on the console alone, has the joined one's whole.
         header = (MAIN / "wifi_radio.h").read_text()
-        self.assertIn('#define WIFI_RADIO_LOG_BSSID "xx:xx:xx:%02x:%02x:%02x"\n', header)
-        self.assertIn("#define WIFI_RADIO_LOG_BSSID_ARGS(b) (b)[3], (b)[4], (b)[5]\n", header)
-        whole = "%02x:%02x:%02x:%02x:%02x:%02x"
+        self.assertNotIn("WIFI_RADIO_LOG_BSSID", header)
+        self.assertIn("#define WIFI_RADIO_TAG_KEY_LEN 16\n", header)
+        for name in ("wifi_mgr.c", "app.c", "muse_glue.c"):
+            self.assertNotIn("WIFI_RADIO_LOG_BSSID", (MAIN / name).read_text())
         for name in ("static int note_aps(", "static bool choose_ap_locked(", "static void ap_event_handler(",
                      "bool wifi_mgr_roam(void) {"):
             body = _function_body(self.wifi_mgr, name)
             with self.subTest(function=name):
-                self.assertNotIn(whole, body)
-                self.assertNotIn("bssid[0]", body)
-        self.assertEqual(self.wifi_mgr.count("WIFI_RADIO_LOG_BSSID_ARGS("), 6)
+                self.assertNotIn("%02x", body)
+                self.assertNotIn("%02X", body)
+                self.assertNotRegex(body, r"bssid\)?\[\d\]")
+        logged = re.findall(r"wifi_radio_tag\(\w+, s_tag_key, ([\w>.-]+)\)", self.wifi_mgr)
+        self.assertEqual(sorted(logged), ["ap->bssid", "ev->bssid", "joined.bssid", "left.bssid", "left.bssid", "to"])
+        self.assertEqual(self.wifi_mgr.count("wifi_radio_aps_text(text, sizeof(text), aps, n, s_tag_key)"), 1)
+        # The key: random, drawn before anything is logged.
+        start = _function_body(self.wifi_mgr, "void wifi_mgr_radio_start(void) {")
+        self.assertLess(start.index("esp_fill_random(s_tag_key, sizeof(s_tag_key));"),
+                        start.index("esp_event_handler_instance_register("))
+        self.assertEqual(self.wifi_mgr.count("s_tag_key[WIFI_RADIO_TAG_KEY_LEN]"), 1)
+        self.assertEqual(self.wifi_mgr.count("esp_fill_random("), 1)
         radio = (MAIN / "wifi_radio.c").read_text()
         aps = _function_body(radio, "const char *wifi_radio_aps_text(")
-        self.assertIn("WIFI_RADIO_LOG_BSSID_ARGS(aps[i].bssid)", aps)
+        self.assertIn("wifi_radio_tag(tag, key, aps[i].bssid)", aps)
         self.assertIn("BSSID_ARGS(joined->bssid)", _function_body(radio, "int wifi_radio_json("))
+        self.assertEqual(radio.count("BSSID_ARGS("), 2)   # its definition and the @radio line's
 
     def test_no_80211kv_on_the_c6(self) -> None:
         # ESP-Hosted 2.13.0's RPC carries rm/btm/mbo_enabled to the C6, but

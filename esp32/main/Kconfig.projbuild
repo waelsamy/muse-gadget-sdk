@@ -66,11 +66,12 @@ menu "ESP32 Device SDK"
         depends on IDF_TARGET_ESP32P4
         default y
         help
-            Logs the access point (BSSID), channel and signal of each
-            association, and has the serial console's >status print an
-            @radio line before Muse's @status: the Wi-Fi power save mode and
-            the joined access point's signal, channel and BSSID. For the
-            Waveshare P4 panels, whose radio is an ESP32-C6 on ESP-Hosted.
+            Logs the access point (a tag for its BSSID, new each boot),
+            channel and signal of each association, and has the serial
+            console's >status print an @radio line before Muse's @status:
+            the Wi-Fi power save mode and the joined access point's signal,
+            channel and BSSID. For the Waveshare P4 panels, whose radio is an
+            ESP32-C6 on ESP-Hosted.
 
     config HOMEHUB_WIFI_STRONGEST_AP
         bool "Join a Wi-Fi network's strongest access point, and leave a weak one"

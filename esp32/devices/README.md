@@ -758,17 +758,20 @@ mesh), the panels choose between them with
   left, then to the strongest there is, and keeps retrying as after any
   drop.
 - **The log** has each scan's access points, the one each join chose, each
-  association and each look for a stronger one, each access point by the
-  last three octets of its BSSID: `link.*` lines go into the support log a
-  bug report uploads, and two or more whole BSSIDs would place the home on
-  a Wi-Fi geolocation service's map:
+  association and each look for a stronger one, each access point by a tag:
+  `#` and four hex digits of a keyed hash (SipHash-2-4) of its BSSID, under
+  a key drawn at random each boot. `link.*` lines go into the support log a
+  bug report uploads. A tag tells that boot's access points apart and gives
+  nothing of the BSSID away; part of one, with its maker's prefix guessed,
+  makes the whole, and two or more whole BSSIDs would place the home on a
+  Wi-Fi geolocation service's map:
 
   ```
-  link.wifi: 2 access points: xx:xx:xx:00:00:01 ch6 -50, xx:xx:xx:00:00:02 ch6 -71
-  link.wifi: joining access point xx:xx:xx:00:00:01 ch6 (rssi -50, seen 7 ms ago)
-  link.wifi: associated with xx:xx:xx:00:00:01 ch6 (rssi -50)
+  link.wifi: 2 access points: #3f9c ch6 -50, #a10e ch6 -71
+  link.wifi: joining access point #3f9c ch6 (rssi -50, seen 7 ms ago)
+  link.wifi: associated with #3f9c ch6 (rssi -50)
   link.wifi: rssi -74 for a minute: looking for a stronger access point
-  link.wifi: staying on xx:xx:xx:00:00:01: none 10 dB stronger
+  link.wifi: staying on #3f9c: none 10 dB stronger
   ```
 
   `>status` prints an `@radio` line before Muse's `@status`, on the console

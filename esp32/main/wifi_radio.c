@@ -102,13 +102,59 @@ int wifi_radio_json(char *out, size_t len, int ps, const wifi_radio_ap_t *joined
                     bssid);
 }
 
-const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n) {
+#define ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+
+static void sip_round(uint64_t v[4]) {
+    v[0] += v[1];
+    v[1] = ROTL(v[1], 13) ^ v[0];
+    v[0] = ROTL(v[0], 32);
+    v[2] += v[3];
+    v[3] = ROTL(v[3], 16) ^ v[2];
+    v[0] += v[3];
+    v[3] = ROTL(v[3], 21) ^ v[0];
+    v[2] += v[1];
+    v[1] = ROTL(v[1], 17) ^ v[2];
+    v[2] = ROTL(v[2], 32);
+}
+
+static uint64_t le64(const uint8_t *p) {
+    uint64_t x = 0;
+    for (int i = 7; i >= 0; i--) x = x << 8 | p[i];
+    return x;
+}
+
+// SipHash-2-4 of a BSSID: six bytes, so one block, with the length.
+static uint64_t siphash_bssid(const uint8_t key[WIFI_RADIO_TAG_KEY_LEN], const uint8_t bssid[6]) {
+    uint64_t k0 = le64(key);
+    uint64_t k1 = le64(key + 8);
+    uint64_t v[4] = {0x736f6d6570736575ULL ^ k0, 0x646f72616e646f6dULL ^ k1,
+                     0x6c7967656e657261ULL ^ k0, 0x7465646279746573ULL ^ k1};
+    uint64_t m = 6ULL << 56;
+    for (int i = 0; i < 6; i++) m |= (uint64_t)bssid[i] << (8 * i);
+    v[3] ^= m;
+    sip_round(v);
+    sip_round(v);
+    v[0] ^= m;
+    v[2] ^= 0xff;
+    for (int i = 0; i < 4; i++) sip_round(v);
+    return v[0] ^ v[1] ^ v[2] ^ v[3];
+}
+
+const char *wifi_radio_tag(char out[WIFI_RADIO_TAG_LEN], const uint8_t key[WIFI_RADIO_TAG_KEY_LEN],
+                           const uint8_t bssid[6]) {
+    snprintf(out, WIFI_RADIO_TAG_LEN, "#%04x", (unsigned)(siphash_bssid(key, bssid) & 0xffff));
+    return out;
+}
+
+const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n,
+                                const uint8_t key[WIFI_RADIO_TAG_KEY_LEN]) {
     size_t used = 0;
     if (len) out[0] = '\0';
     for (int i = 0; i < n; i++) {
-        char one[40];
-        int w = snprintf(one, sizeof(one), "%s" WIFI_RADIO_LOG_BSSID " ch%u %d", i ? ", " : "",
-                         WIFI_RADIO_LOG_BSSID_ARGS(aps[i].bssid), (unsigned)aps[i].channel, aps[i].rssi);
+        char tag[WIFI_RADIO_TAG_LEN];
+        char one[32];
+        int w = snprintf(one, sizeof(one), "%s%s ch%u %d", i ? ", " : "",
+                         wifi_radio_tag(tag, key, aps[i].bssid), (unsigned)aps[i].channel, aps[i].rssi);
         if (w < 0 || used + (size_t)w >= len) break;
         memcpy(out + used, one, (size_t)w + 1);
         used += (size_t)w;

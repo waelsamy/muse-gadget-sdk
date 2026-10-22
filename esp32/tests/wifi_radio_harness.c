@@ -323,33 +323,88 @@ static void json(void) {
     CHECK(strstr(out, "\"rssi\":-128,\"channel\":255,\"bssid\":\"ff:ff:ff:ff:ff:ff\"") != NULL, "%s", out);
 }
 
+// SipHash's own test key: 00 01 .. 0f.
+static const uint8_t KEY[WIFI_RADIO_TAG_KEY_LEN] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                                   0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+
+static void tags(void) {
+    // SipHash-2-4's reference vector for the message 00 01 .. 05 under that
+    // key ends in e3ce (vectors_sip64[6]: ce e3 fe 58 6e 46 c9 cb).
+    char a[WIFI_RADIO_TAG_LEN];
+    const uint8_t counting[6] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05};
+    CHECK(wifi_radio_tag(a, KEY, counting) == a && strcmp(a, "#e3ce") == 0, "the reference vector: %s", a);
+
+    // The same each time under one key; another access point's differs, and
+    // under another boot's key so does the same one's.
+    char b[WIFI_RADIO_TAG_LEN];
+    wifi_radio_tag(a, KEY, ROUTER.bssid);
+    CHECK(strlen(a) == 5 && a[0] == '#' && strspn(a + 1, "0123456789abcdef") == 4, "%s", a);
+    CHECK(strcmp(wifi_radio_tag(b, KEY, ROUTER.bssid), a) == 0, "the same tag each time");
+    CHECK(strcmp(wifi_radio_tag(b, KEY, POINT.bssid), a) != 0, "the point's isn't the router's: %s", b);
+    uint8_t next_boot[WIFI_RADIO_TAG_KEY_LEN];
+    memcpy(next_boot, KEY, sizeof(next_boot));
+    next_boot[15] ^= 0x80;
+    CHECK(strcmp(wifi_radio_tag(b, next_boot, ROUTER.bssid), a) != 0, "another key, another tag: %s", b);
+}
+
 static void aps_text(void) {
     char out[200];
+    char want[200];
+    char t[3][WIFI_RADIO_TAG_LEN];
     wifi_radio_ap_t aps[] = {ROUTER, POINT, FAR};
-    wifi_radio_aps_text(out, sizeof(out), aps, 3);
-    CHECK(strcmp(out, "xx:xx:xx:00:00:01 ch6 -47, xx:xx:xx:00:00:02 ch6 -52, xx:xx:xx:00:00:03 ch11 -80") == 0,
-          "%s", out);
-    CHECK(wifi_radio_aps_text(out, sizeof(out), aps, 0) == out && out[0] == '\0', "none");
+    wifi_radio_aps_text(out, sizeof(out), aps, 3, KEY);
+    snprintf(want, sizeof(want), "%s ch6 -47, %s ch6 -52, %s ch11 -80", wifi_radio_tag(t[0], KEY, ROUTER.bssid),
+             wifi_radio_tag(t[1], KEY, POINT.bssid), wifi_radio_tag(t[2], KEY, FAR.bssid));
+    CHECK(strcmp(out, want) == 0, "%s", out);
+    CHECK(strchr(out, ':') == NULL, "no BSSID, whole or part: %s", out);
+    CHECK(wifi_radio_aps_text(out, sizeof(out), aps, 0, KEY) == out && out[0] == '\0', "none");
 
     // As many as fit, whole.
-    char small[40];
-    wifi_radio_aps_text(small, sizeof(small), aps, 3);
-    CHECK(strcmp(small, "xx:xx:xx:00:00:01 ch6 -47") == 0, "%s", small);
+    char small[20];
+    wifi_radio_aps_text(small, sizeof(small), aps, 3, KEY);
+    snprintf(want, sizeof(want), "%s ch6 -47", t[0]);
+    CHECK(strcmp(small, want) == 0, "%s", small);
     char tiny[8];
-    wifi_radio_aps_text(tiny, sizeof(tiny), aps, 3);
+    wifi_radio_aps_text(tiny, sizeof(tiny), aps, 3, KEY);
     CHECK(tiny[0] == '\0', "none fits: %s", tiny);
     wifi_radio_ap_t many[8];
     for (int i = 0; i < 8; i++) many[i] = with_rssi(FAR, -128);
-    wifi_radio_aps_text(out, sizeof(out), many, 8);
+    wifi_radio_aps_text(out, sizeof(out), many, 8, KEY);
     CHECK(strlen(out) < sizeof(out), "eight weak ones fit or stop short");
 }
 
-int main(void) {
+static int hex_bytes(const char *hex, uint8_t *out, size_t len) {
+    if (strlen(hex) != 2 * len) return -1;
+    for (size_t i = 0; i < len; i++) {
+        unsigned byte;
+        if (sscanf(hex + 2 * i, "%2x", &byte) != 1) return -1;
+        out[i] = (uint8_t)byte;
+    }
+    return 0;
+}
+
+// "tags KEY BSSID...", in hex: each BSSID's tag under KEY, a line each, for
+// tests/test_wifi_radio.py to check against its own SipHash.
+static int print_tags(int argc, char **argv) {
+    uint8_t key[WIFI_RADIO_TAG_KEY_LEN];
+    if (argc < 1 || hex_bytes(argv[0], key, sizeof(key)) != 0) return 2;
+    for (int i = 1; i < argc; i++) {
+        uint8_t bssid[6];
+        char tag[WIFI_RADIO_TAG_LEN];
+        if (hex_bytes(argv[i], bssid, sizeof(bssid)) != 0) return 2;
+        puts(wifi_radio_tag(tag, key, bssid));
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "tags") == 0) return print_tags(argc - 2, argv + 2);
     strongest();
     roam_due();
     roam_day();
     roam_pick();
     json();
+    tags();
     aps_text();
     puts("wifi_radio ok");
     return 0;

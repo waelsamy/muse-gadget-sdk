@@ -93,13 +93,21 @@ int wifi_radio_roam_pick(const wifi_radio_ap_t *aps, int n, const uint8_t joined
 // and "" off Wi-Fi. Returns snprintf()'s count.
 int wifi_radio_json(char *out, size_t len, int ps, const wifi_radio_ap_t *joined);
 
-// A BSSID in Link's log (link.*, which a bug report uploads): its last three
-// octets tell a home's access points apart, where all six of two or more of
-// them would let a Wi-Fi geolocation service place the home. The @radio
-// line has the joined one's whole BSSID.
-#define WIFI_RADIO_LOG_BSSID "xx:xx:xx:%02x:%02x:%02x"
-#define WIFI_RADIO_LOG_BSSID_ARGS(b) (b)[3], (b)[4], (b)[5]
+// An access point in Link's log (link.*, which a bug report uploads) is a
+// tag: "#" and four hex digits of a keyed hash (SipHash-2-4) of its BSSID,
+// under a key wifi_mgr.c draws at random each boot. The tags tell that
+// boot's access points apart and give nothing of their BSSIDs away: part of
+// one, with its maker's prefix guessed, makes the whole, and two or more
+// whole ones let a Wi-Fi geolocation service place the home. The @radio
+// line, on the serial console alone, has the joined one's whole BSSID.
+#define WIFI_RADIO_TAG_KEY_LEN 16
+#define WIFI_RADIO_TAG_LEN     6    // "#1a2b" and its terminator
 
-// Access points for the log, in their order: "xx:xx:xx:dd:ee:ff ch6 -52, ...",
-// as many as fit. Returns out.
-const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n);
+// bssid's tag under key, into out. Returns out.
+const char *wifi_radio_tag(char out[WIFI_RADIO_TAG_LEN], const uint8_t key[WIFI_RADIO_TAG_KEY_LEN],
+                           const uint8_t bssid[6]);
+
+// Access points for the log, in their order, tagged under key: "#1a2b ch6
+// -52, ...", as many as fit. Returns out.
+const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n,
+                                const uint8_t key[WIFI_RADIO_TAG_KEY_LEN]);
