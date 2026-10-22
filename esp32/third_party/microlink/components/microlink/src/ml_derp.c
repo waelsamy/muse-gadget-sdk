@@ -492,6 +492,7 @@ void ml_derp_tx_task(void *arg) {
     uint64_t last_heartbeat_ms = 0;
     uint64_t connected_since_ms = 0;
     bool verbose_phase = false;  /* verbose logging for first 15s after connect */
+    uint64_t muse_tried_ms = 0;  /* Muse: when the last connect attempts ended */
 
     while (!(xEventGroupGetBits(ml->events) & ML_EVT_SHUTDOWN_REQUEST)) {
         loop_count++;
@@ -523,6 +524,18 @@ void ml_derp_tx_task(void *arg) {
 
         /* ---- Handle DERP connect request from coord task ---- */
         {
+            /* Muse: the home moved (ml_coord.c: it follows the priority peer's region), so the
+             * connection goes there, the way a reconnect goes. */
+            if (ml->derp.connected && ml->derp_home_region && ml->muse_derp_region != ml->derp_home_region) {
+                ESP_LOGI(TAG, "DERP home is region %u now: moving there", ml->derp_home_region);
+                xEventGroupSetBits(ml->events, ML_EVT_DERP_RECONNECT);
+            }
+            /* Muse: and connect again every 30 s while there's no connection: after three failed
+             * tries nothing asked again until the control connection itself came back. */
+            if (!ml->derp.connected && (xEventGroupGetBits(ml->events) & ML_EVT_COORD_REGISTERED) &&
+                loop_start - muse_tried_ms >= 30000) {
+                xEventGroupSetBits(ml->events, ML_EVT_DERP_CONNECT_REQ);
+            }
             EventBits_t bits = xEventGroupGetBits(ml->events);
             if ((bits & ML_EVT_DERP_CONNECT_REQ) && !ml->derp.connected) {
                 xEventGroupClearBits(ml->events, ML_EVT_DERP_CONNECT_REQ);
@@ -541,6 +554,7 @@ void ml_derp_tx_task(void *arg) {
                     }
                     ESP_LOGW(TAG, "DERP connect attempt %d failed", attempt + 1);
                 }
+                muse_tried_ms = ml_get_time_ms();   /* Muse */
             }
             if (bits & ML_EVT_DERP_RECONNECT) {
                 xEventGroupClearBits(ml->events, ML_EVT_DERP_RECONNECT);
@@ -562,6 +576,7 @@ void ml_derp_tx_task(void *arg) {
                     }
                     ESP_LOGW(TAG, "DERP reconnect attempt %d failed", attempt + 1);
                 }
+                muse_tried_ms = ml_get_time_ms();   /* Muse */
             }
         }
 
@@ -669,10 +684,13 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
      * NOT on connection failure (to avoid bouncing between nodes). */
     const char *derp_host = ML_DERP_HOST;
     int derp_port = ML_DERP_PORT;
+    /* Muse: the home read once (the coord task may move it meanwhile: ml_coord.c), and the region
+     * this connection goes to noted below (muse_derp_region), so the DERP task sees when it has. */
+    const uint16_t home = ml->derp_home_region;
 
-    if (ml->derp_region_count > 0 && ml->derp_home_region > 0) {
+    if (ml->derp_region_count > 0 && home > 0) {
         for (int i = 0; i < ml->derp_region_count; i++) {
-            if (ml->derp_regions[i].region_id == ml->derp_home_region) {
+            if (ml->derp_regions[i].region_id == home) {
                 /* Always use the first non-stun-only node (preferred node).
                  * This ensures we connect to the same node as most peers. */
                 for (int attempt = 0; attempt < ml->derp_regions[i].node_count; attempt++) {
@@ -693,7 +711,7 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
     int64_t t_derp_start = esp_timer_get_time();
 
     ESP_LOGI(TAG, "Connecting to DERP %s:%d (region %d)",
-             derp_host, derp_port, ml->derp_home_region ? ml->derp_home_region : ML_DERP_REGION);
+             derp_host, derp_port, home ? home : ML_DERP_REGION);
 
     /* DNS resolve — accept IPv4 or IPv6 (carrier may be IPv6-only) */
     struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
@@ -1049,6 +1067,7 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
         mbedtls_ssl_conf_read_timeout(&ml->derp.ssl_conf, 200);
     }
 
+    ml->muse_derp_region = home ? home : ML_DERP_REGION;   /* Muse */
     ml->derp.connected = true;
     ml->derp.last_recv_ms = ml_get_time_ms();
     xEventGroupSetBits(ml->events, ML_EVT_DERP_CONNECTED);
@@ -1066,6 +1085,7 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
 
 void ml_derp_disconnect(microlink_t *ml) {
     ml->derp.connected = false;
+    ml->muse_derp_region = 0;   /* Muse */
     xEventGroupClearBits(ml->events, ML_EVT_DERP_CONNECTED);
 
     if (ml->derp.sockfd >= 0) {

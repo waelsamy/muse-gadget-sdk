@@ -1547,6 +1547,12 @@ static void disco_periodic_probes(microlink_t *ml) {
             now - p->last_upgrade_ms > ML_DISCO_UPGRADE_INTERVAL_MS) {
             if (upgrade_probes_sent < DISCO_PROBES_PER_TICK) {
                 disco_send_ping_to_peer(ml, i, false);
+                /* Muse: and the priority peer a CallMeMaybe with each round, as tailscaled sends
+                 * one with its pings: the peer then pings this node's endpoints, which opens its
+                 * own NAT to them, and a direct path can form. */
+                if (ml->config.priority_peer_ip && p->vpn_ip == ml->config.priority_peer_ip) {
+                    disco_send_call_me_maybe(ml, i);
+                }
                 p->last_upgrade_ms = now;
                 upgrade_probes_sent++;
             }
@@ -1577,6 +1583,19 @@ static void disco_periodic_probes(microlink_t *ml) {
             pending_probes[i].active = false;
         }
     }
+}
+
+/* Muse: a CallMeMaybe and a ping to the priority peer through a relay connection that has just come
+ * up. Its home region follows the peer's (ml_coord.c), so they reach it, where the ones sent before,
+ * to the region the connection had then, may not have; nor would the 5 s limit on CallMeMaybe let
+ * this one go after them. */
+static void muse_call_priority(microlink_t *ml) {
+    if (!ml->config.priority_peer_ip || ml_at_socket_is_ready()) return;
+    int idx = find_peer_by_ip(ml, ml->config.priority_peer_ip);
+    if (idx < 0 || ml->peers[idx].has_direct_path) return;
+    ml->peers[idx].last_cmm_ms = 0;
+    disco_send_call_me_maybe(ml, idx);
+    disco_send_ping_to_peer(ml, idx, true);
 }
 
 /* ============================================================================
@@ -1640,6 +1659,7 @@ void ml_wg_mgr_task(void *arg) {
             if (derp_connected_now && !derp_was_connected) {
                 ESP_LOGI(TAG, "DERP connected, %d peers ready for incoming handshakes",
                          ml->peer_count);
+                muse_call_priority(ml);   /* Muse */
             }
             derp_was_connected = derp_connected_now;
         }

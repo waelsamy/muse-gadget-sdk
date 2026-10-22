@@ -380,6 +380,14 @@ typedef struct {
  * Main Context
  * ========================================================================== */
 
+/* Muse: the home DERP region following the priority peer's (ml_coord.c, muse_derp_follow()). */
+typedef struct {
+    uint16_t region;        /* the region the home follows; 0: none, MicroLink's own choice */
+    uint16_t seen;          /* the priority peer's region, as last seen (0: unknown or not usable), */
+    uint64_t seen_ms;       /* and since when */
+    uint64_t changed_ms;    /* when the home last changed; 0: never */
+} muse_derp_follow_t;
+
 /* Muse: what the control server made of a RegisterRequest (microlink_t.muse_reg). */
 enum {
     ML_REG_UNKNOWN = 0,     /* no answer yet, or none that could be read */
@@ -535,6 +543,20 @@ struct microlink_s {
      * writes it; the app reads it to tell a refused auth key from a network that's down. */
     volatile uint8_t muse_reg;
 
+    /* Muse: the priority peer, by address (config.priority_peer_ip) or by MagicDNS name, as the app
+     * names it (muse_ml_set_priority()); the coord task looks for it in every netmap it reads, and the
+     * home DERP region follows the peer's (ml_coord.c). */
+    char muse_prio_name[64];            /* "": by address alone */
+    volatile uint32_t muse_prio_gen;    /* counts muse_ml_set_priority()'s changes */
+    uint32_t muse_prio_gen_seen;        /* coord: the one the last whole netmap was read for */
+    int64_t muse_prio_id;               /* coord: its node ID, by which the long poll's deltas name it */
+    volatile bool muse_prio_known;      /* coord: it's in the netmap */
+    volatile uint16_t muse_prio_region; /* coord: its home DERP region there; 0: none */
+    uint16_t muse_derp_own;             /* coord: MicroLink's own home (configured, probed or kept) */
+    uint16_t muse_derp_said;            /* coord: the PreferredDERP the last endpoint update sent */
+    muse_derp_follow_t muse_follow;     /* coord */
+    volatile uint16_t muse_derp_region; /* DERP task: the region its connection is to; 0: none */
+
 #ifdef CONFIG_ML_ZERO_COPY_WG
     /* Zero-copy WG: raw PCB replaces disco_sock4 BSD socket */
     ml_zerocopy_t zc;
@@ -557,6 +579,12 @@ esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
 
 /* ml_coord.c */
 void ml_coord_task(void *arg);
+/* Muse: the peer this node is there to reach (Home Assistant on the 86 panel), by its address or its
+ * MagicDNS name (NULL or "": by address; 0 and "": none). It keeps a WireGuard slot in a full table,
+ * and the home DERP region follows the peer's, so relayed packets and CallMeMaybe reach it. A name
+ * is looked for in every netmap, among all its peers; another peer than before brings a fresh
+ * netmap. Any task, before microlink_start() or after. */
+void muse_ml_set_priority(microlink_t *ml, uint32_t ip, const char *name);
 
 /* ml_wg_mgr.c */
 void ml_wg_mgr_task(void *arg);

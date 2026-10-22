@@ -1426,6 +1426,65 @@ class RegisterStatus(unittest.TestCase):
         self.assertEqual(self.statuses(*blocks), [0] * len(blocks))
 
 
+class DerpFollow(unittest.TestCase):
+    """The priority peer and the home DERP region that follows it (Muse patches in the vendored ml_coord.c):
+    muse_peer_named(), muse_derp_follow() and, with cJSON's sources, muse_node_id() and muse_prio_changes()
+    lifted out as they are, with muse_derp_follow_t from microlink_internal.h (tests/ml_derp_follow_harness.c)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        coord = (ML / "src" / "ml_coord.c").read_text()
+        internal = (ML / "include" / "microlink_internal.h").read_text()
+        lifted = (re.search(r"typedef struct \{[^}]*\} muse_derp_follow_t;\n", internal).group(0)
+                  + "".join(f"{line}\n" for line in re.findall(r"^#define MUSE_DERP_\w+ .*$", coord, re.M))
+                  + function_body(coord, "static bool muse_peer_named(")
+                  + function_body(coord, "static uint16_t muse_derp_follow("))
+        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", f"-I{tmp}", '-DML_DERP_FOLLOW_SRC="ml_derp_follow.inc"']
+        sources = [str(HERE / "ml_derp_follow_harness.c")]
+        sys.path.insert(0, str(HERE))
+        import test_muse_home as home
+        cls.deltas = (home.JSON / "cJSON.c").exists()
+        if cls.deltas:
+            lifted += (function_body(coord, "static int64_t muse_node_id(")
+                       + function_body(coord, "static void muse_prio_changes("))
+            sources.append(str(tmp / "cJSON.o"))
+            subprocess.run([*cc, "-std=gnu11", "-w", "-DCJSON_NESTING_LIMIT=16", "-c", str(home.JSON / "cJSON.c"),
+                            "-o", sources[-1]], check=True, capture_output=True)
+            flags += ["-DML_DERP_FOLLOW_CJSON", f"-I{home.JSON}"]
+        (tmp / "ml_derp_follow.inc").write_text(lifted)
+        cls.binary = tmp / "ml_derp_follow_harness"
+        subprocess.run([*cc, *flags, *sources, "-o", str(cls.binary)], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, case: int) -> None:
+        run = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_a_name_is_a_peers_whole_magicdns_name_or_its_first_label(self):
+        self.run_case(0)
+
+    def test_the_home_follows_the_peers_region_and_holds_steady(self):
+        self.run_case(1)
+
+    def test_the_long_polls_deltas_name_the_peer_by_node_id(self):
+        if not self.deltas:
+            self.skipTest("needs cJSON's sources (configuring a build fetches them)")
+        self.run_case(2)
+
+    def test_the_harness_reads_microlinks_own_fields(self):
+        internal = (ML / "include" / "microlink_internal.h").read_text()
+        for field in ("volatile bool muse_prio_known;", "int64_t muse_prio_id;", "volatile uint16_t muse_prio_region;",
+                      "muse_derp_follow_t muse_follow;"):
+            with self.subTest(field=field):
+                self.assertIn(field, internal)
+
+
 class KconfigRules(unittest.TestCase):
     def setUp(self):
         self.kconfig = (TS / "Kconfig").read_text()
@@ -1768,6 +1827,54 @@ class VendoredMicroLink(unittest.TestCase):
         core = (VENDOR / "components/microlink/src/microlink.c").read_text()
         self.assertEqual(len(re.findall(r"xQueueCreateWithCaps\(", core)), 6)
         self.assertNotRegex(core, r"xQueueCreate\(|vQueueDelete\(")
+
+    def test_the_relay_follows_the_priority_peer(self):
+        # The priority peer is looked for in every netmap, noted before wg_mgr gets it, and in the long poll's
+        # deltas, which Tailscale names it in by node ID (DerpFollow runs those functions).
+        coord = (ML / "src" / "ml_coord.c").read_text()
+        parse = function_body(coord, "static void parse_peers_from_map_response(microlink_t *ml, cJSON *root, bool whole) {")
+        self.assertLess(parse.index("muse_prio_get(ml, &prio);"), parse.index('cJSON_GetObjectItem(root, "Peers")'))
+        self.assertIn("if (whole || cJSON_IsArray(peers)) {", parse)
+        self.assertLess(parse.index("muse_prio_note(ml, &prio, update,"), parse.index("xQueueSend(ml->peer_update_queue"))
+        self.assertIn("check_removed:\n    muse_prio_changes(ml, root);", parse)
+        # A Stream=false answer is the whole netmap, Peers or not (it leaves out an empty list); without that a
+        # tailnet with no other node would bring a fresh netmap on every pass.
+        fetch = function_body(coord, "static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {")
+        poll = function_body(coord, "static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {")
+        self.assertIn("parse_peers_from_map_response(ml, map_json, true);", fetch)
+        self.assertIn("parse_peers_from_map_response(ml, update_json, false);", poll)
+        self.assertEqual(len(re.findall(r"parse_peers_from_map_response\(", coord)), 3)
+        # The home: chosen once the map and its DERP map are read, before the relay connects, then on every pass
+        # of the long poll, after a changed priority peer has brought a fresh netmap.
+        self.assertLess(fetch.index("ml->muse_derp_own = "), fetch.index("muse_derp_check(ml, NULL);"))
+        task = function_body(coord, "void ml_coord_task(void *arg) {")
+        self.assertLess(task.index("ml->muse_prio_gen != ml->muse_prio_gen_seen"), task.index("muse_derp_check(ml, &noise);"))
+        self.assertLess(task.index("muse_derp_check(ml, &noise);"), task.index("int poll_ret = poll_map_update("))
+        # Once chosen, the server's HomeDERP (only the PreferredDERP sent, said back) doesn't undo it.
+        register = function_body(coord, "static int do_register(microlink_t *ml, ml_noise_state_t *noise) {")
+        for handler in (register, fetch):
+            first = handler.index("uint16_t muse_home = ml->derp_home_region;")
+            self.assertLess(first, handler.index('cJSON_GetObjectItem(node, "HomeDERP")'))
+            self.assertRegex(handler[first:], r"if \(ml->derp_home_probed\) \{\s*ml->derp_home_region = muse_home;")
+        # Each endpoint update notes the PreferredDERP it sends, so a move is said once.
+        update = function_body(coord, "static int do_send_endpoint_update(microlink_t *ml, ml_noise_state_t *noise) {")
+        self.assertLess(update.index("ml->muse_derp_said = "), update.index('"PreferredDERP"'))
+        # The relay goes where the home is, says where it is, and a relay that's down is tried again.
+        derp = (ML / "src" / "ml_derp.c").read_text()
+        connect = without_comments(function_body(derp, "esp_err_t ml_derp_connect(microlink_t *ml) {"))
+        self.assertEqual(connect.count("ml->derp_home_region"), 1)   # read once: the coord task may move it
+        self.assertIn("const uint16_t home = ml->derp_home_region;", connect)
+        self.assertLess(connect.index("ml->muse_derp_region = home ? home : ML_DERP_REGION;"),
+                        connect.index("ml->derp.connected = true;"))
+        self.assertIn("ml->muse_derp_region = 0;", function_body(derp, "void ml_derp_disconnect(microlink_t *ml) {"))
+        relay = function_body(derp, "void ml_derp_tx_task(void *arg) {")
+        self.assertIn("ml->muse_derp_region != ml->derp_home_region", relay)
+        self.assertIn("loop_start - muse_tried_ms >= 30000", relay)
+        # The priority peer gets a CallMeMaybe with its probes, and one when the relay connects.
+        wg_mgr = (ML / "src" / "ml_wg_mgr.c").read_text()
+        self.assertIn("disco_send_call_me_maybe(ml, i);",
+                      function_body(wg_mgr, "static void disco_periodic_probes(microlink_t *ml) {"))
+        self.assertIn("muse_call_priority(ml);", function_body(wg_mgr, "void ml_wg_mgr_task(void *arg) {"))
 
 
 if __name__ == "__main__":

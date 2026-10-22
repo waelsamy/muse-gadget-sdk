@@ -99,6 +99,7 @@ typedef enum {
  * ========================================================================== */
 
 static void parse_cert_domains(microlink_t *ml, cJSON *root);
+static int do_send_endpoint_update(microlink_t *ml, ml_noise_state_t *noise);   /* Muse: muse_derp_check() */
 
 /* Hostinfo fields every request carries. The admin console shows OS and
  * OSVersion together, and IPNVersion as the client version. */
@@ -1327,6 +1328,9 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
             }
             ESP_LOGI(TAG, "Our tailnet name: %s", ml->self_name);
         }
+        /* Muse: once this session has its home (derp_home_probed), the server's HomeDERP is only the
+         * PreferredDERP we sent, said back: it doesn't undo a home that follows the priority peer. */
+        uint16_t muse_home = ml->derp_home_region;
         /* Parse self-node DERP region — try modern HomeDERP (int) first,
          * then fall back to legacy DERP string (format: "127.3.3.40:REGION") */
         cJSON *home_derp = cJSON_GetObjectItem(node, "HomeDERP");
@@ -1352,6 +1356,9 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
             ml->derp_home_region = ML_DERP_REGION;
             ESP_LOGI(TAG, "Home DERP region: %d (default)", ML_DERP_REGION);
         }
+        if (ml->derp_home_probed) {
+            ml->derp_home_region = muse_home;   /* Muse */
+        }
         cJSON *self_key = cJSON_GetObjectItem(node, "Key");
         if (self_key && self_key->valuestring) {
             ESP_LOGI(TAG, "Self-Node Key (from server): %s", self_key->valuestring);
@@ -1370,15 +1377,205 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
 }
 
 /* ============================================================================
+ * Muse: the priority peer, from the whole netmap, and a home DERP region that follows it
+ *
+ * MicroLink keeps one DERP connection, to its home region, and sends every relayed packet, DISCO
+ * ping and CallMeMaybe through it, but a DERP server hands a packet only to a client connected to
+ * it: a peer homed in another region (Tailscale's clients connect to the peer's region to reach it)
+ * never hears from this node by relay, so no direct path can be set up behind NAT either. For a node
+ * there to reach one peer (Home Assistant on the 86 panel), the home follows that peer's region:
+ * the DERP task moves its connection there (ml_derp.c) and the control server hears of it
+ * (PreferredDERP), so the peer, and every other node, sends to this one there too. The app names
+ * the peer by address or by MagicDNS name (muse_ml_set_priority()); every netmap is searched for
+ * it as it's read, before wg_mgr takes its peers, so a name resolves, and the peer gets its
+ * WireGuard slot (add_peer() makes room for the priority peer), on a tailnet bigger than the table.
+ * ========================================================================== */
+
+#define MUSE_DERP_SETTLE_MS  10000    /* the peer's new region must hold this long before the home follows */
+#define MUSE_DERP_DWELL_MS   60000    /* and the home changes once a minute at most */
+#define MUSE_DERP_FORGET_MS  600000   /* the peer gone from the netmap this long: MicroLink's own home again */
+
+static portMUX_TYPE s_muse_prio_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* The priority peer as the app names it, copied under the lock. */
+typedef struct {
+    uint32_t ip;            /* config.priority_peer_ip: its address, or the one its name resolved to */
+    char name[64];          /* "": by address */
+    uint32_t gen;
+} muse_prio_t;
+
+void muse_ml_set_priority(microlink_t *ml, uint32_t ip, const char *name) {
+    if (!ml) return;
+    if (!name) name = "";
+    portENTER_CRITICAL(&s_muse_prio_lock);
+    bool same = name[0] ? strncmp(ml->muse_prio_name, name, sizeof(ml->muse_prio_name) - 1) == 0
+                        : !ml->muse_prio_name[0] && ml->config.priority_peer_ip == ip;
+    if (!same) {
+        strncpy(ml->muse_prio_name, name, sizeof(ml->muse_prio_name) - 1);
+        ml->muse_prio_name[sizeof(ml->muse_prio_name) - 1] = '\0';
+        ml->config.priority_peer_ip = name[0] ? 0 : ip;   /* a name's address comes from the netmap */
+        ml->muse_prio_gen++;
+    }
+    portEXIT_CRITICAL(&s_muse_prio_lock);
+}
+
+static void muse_prio_get(microlink_t *ml, muse_prio_t *out) {
+    portENTER_CRITICAL(&s_muse_prio_lock);
+    out->ip = ml->config.priority_peer_ip;
+    memcpy(out->name, ml->muse_prio_name, sizeof(out->name));
+    out->gen = ml->muse_prio_gen;
+    portEXIT_CRITICAL(&s_muse_prio_lock);
+}
+
+/* A netmap peer's name (its MagicDNS name, the trailing dot gone) is this one: all of it or its first
+ * label, in any case, as microlink_resolve() matches. */
+static bool muse_peer_named(const char *hostname, const char *name) {
+    size_t n = strlen(name);
+    const char *dot = strchr(hostname, '.');
+    if (n == 0 || (n != strlen(hostname) && (!dot || n != (size_t)(dot - hostname)))) return false;
+    for (size_t i = 0; i < n; i++) {
+        char a = hostname[i], b = name[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return false;
+    }
+    return true;
+}
+
+/* A node ID (tailcfg's NodeID, an int64 in the JSON); 0: none, or not one. */
+static int64_t muse_node_id(const cJSON *item) {
+    return cJSON_IsNumber(item) && item->valuedouble >= 1 && item->valuedouble < 9e18 ? (int64_t)item->valuedouble : 0;
+}
+
+/* A netmap peer that's the priority peer, by name or by address: its node ID and home region are
+ * noted, and a name's address becomes the priority peer's before wg_mgr takes the update. The last
+ * peer the netmap names so wins (a node that took a new key comes back that way); a name the app set
+ * since prio was read wins over this one. */
+static void muse_prio_note(microlink_t *ml, const muse_prio_t *prio, const ml_peer_update_t *u, int64_t id) {
+    if (prio->name[0] ? !muse_peer_named(u->hostname, prio->name) : !prio->ip || u->vpn_ip != prio->ip) {
+        return;
+    }
+    ml->muse_prio_id = id;
+    ml->muse_prio_region = u->derp_region;
+    ml->muse_prio_known = true;
+    if (prio->name[0] && u->vpn_ip) {
+        portENTER_CRITICAL(&s_muse_prio_lock);
+        if (ml->muse_prio_gen == prio->gen) {
+            ml->config.priority_peer_ip = u->vpn_ip;
+        }
+        portEXIT_CRITICAL(&s_muse_prio_lock);
+    }
+}
+
+/* What a long poll's deltas say of the priority peer: gone from the netmap, or homed in another DERP
+ * region. Tailscale names the peer there by node ID (tailcfg's PeersRemoved, a list of them, and
+ * PeersChangedPatch, a list of PeerChange), which the handlers below don't read: they take a list of
+ * node keys and an object keyed by node key. */
+static void muse_prio_changes(microlink_t *ml, cJSON *root) {
+    if (!ml->muse_prio_known || !ml->muse_prio_id) return;
+    cJSON *removed = cJSON_GetObjectItem(root, "PeersRemoved");
+    cJSON *patches = cJSON_GetObjectItem(root, "PeersChangedPatch");
+    if (!cJSON_IsArray(removed)) removed = NULL;
+    if (!cJSON_IsArray(patches)) patches = NULL;
+    cJSON *item;
+    cJSON_ArrayForEach(item, removed) {
+        if (muse_node_id(item) == ml->muse_prio_id) {
+            ml->muse_prio_known = false;
+            return;
+        }
+    }
+    cJSON_ArrayForEach(item, patches) {
+        cJSON *region = cJSON_GetObjectItem(item, "DERPRegion");
+        if (muse_node_id(cJSON_GetObjectItem(item, "NodeID")) == ml->muse_prio_id &&
+            cJSON_IsNumber(region) && region->valueint > 0 && region->valueint <= UINT16_MAX) {
+            ml->muse_prio_region = (uint16_t)region->valueint;
+        }
+    }
+}
+
+/* The region the home follows, given the priority peer's (0: unknown, or not one this node can make
+ * its home) and whether there's a priority peer at all; 0: none, MicroLink's own home. The first
+ * region the peer is seen in is followed at once, a move once the new region has held
+ * MUSE_DERP_SETTLE_MS, a peer gone from the netmap after MUSE_DERP_FORGET_MS (at once when there's no
+ * priority peer any more); and each change waits MUSE_DERP_DWELL_MS after the last, so a peer that
+ * keeps moving can't keep the relay moving. */
+static uint16_t muse_derp_follow(muse_derp_follow_t *f, uint16_t peer_region, bool named, uint64_t now_ms) {
+    if (peer_region != f->seen) {
+        f->seen = peer_region;
+        f->seen_ms = now_ms;
+    }
+    uint16_t want = f->region;
+    if (peer_region) {
+        if (!f->region || now_ms - f->seen_ms >= MUSE_DERP_SETTLE_MS) {
+            want = peer_region;
+        }
+    } else if (!named || now_ms - f->seen_ms >= MUSE_DERP_FORGET_MS) {
+        want = 0;
+    }
+    if (want != f->region && (!f->changed_ms || now_ms - f->changed_ms >= MUSE_DERP_DWELL_MS)) {
+        f->region = want;
+        f->changed_ms = now_ms;
+    }
+    return f->region;
+}
+
+/* A region this node can make its home: in the DERP map, with a node that relays (the node
+ * ml_derp_connect() picks). */
+static bool muse_derp_usable(const microlink_t *ml, uint16_t region) {
+    for (int i = 0; region && i < ml->derp_region_count && i < ML_MAX_DERP_REGIONS; i++) {
+        if (ml->derp_regions[i].region_id != region) continue;
+        for (int j = 0; j < ml->derp_regions[i].node_count && j < ML_MAX_DERP_NODES; j++) {
+            if (!ml->derp_regions[i].nodes[j].stun_only && ml->derp_regions[i].nodes[j].hostname[0]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+/* The home as it should be now, once a DERP map has given the session one of its own (muse_derp_own):
+ * the DERP task moves its connection when it changes (ml_derp.c), and once the connection is there the
+ * control server hears of it (PreferredDERP), so the peers send through it: in an endpoint update,
+ * unless one has said it since (muse_derp_said). An update needs STUN's endpoints, and skips itself
+ * until there are some; the one STUN's first answer brings carries the home too. noise is NULL while
+ * the map is read, before the relay connects. */
+static void muse_derp_check(microlink_t *ml, ml_noise_state_t *noise) {
+    if (!ml->derp_home_probed || !ml->muse_derp_own) return;
+    uint16_t peer = ml->muse_prio_known ? ml->muse_prio_region : 0;
+    if (!muse_derp_usable(ml, peer)) peer = 0;
+    bool named = ml->muse_prio_name[0] || ml->config.priority_peer_ip;
+    uint16_t follow = muse_derp_follow(&ml->muse_follow, peer, named, ml_get_time_ms());
+    uint16_t home = follow ? follow : ml->muse_derp_own;
+    if (home != ml->derp_home_region) {
+        ESP_LOGI(TAG, "Home DERP region %u -> %u (%s)", ml->derp_home_region, home,
+                 follow ? "the priority peer's" : "MicroLink's own");
+        ml->derp_home_region = home;
+    }
+    if (noise && ml->muse_derp_region == home && ml->muse_derp_said != home) {
+        do_send_endpoint_update(ml, noise);
+    }
+}
+
+/* ============================================================================
  * State: FETCH_PEERS - Send MapRequest, parse MapResponse
  * ========================================================================== */
 
-static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
+/* Muse: whole: root is the whole netmap (a Stream=false MapResponse), Peers or not. */
+static void parse_peers_from_map_response(microlink_t *ml, cJSON *root, bool whole) {
+    muse_prio_t prio;
+    muse_prio_get(ml, &prio);   /* Muse: the priority peer as the app names it now */
     /* Try all field names used by Tailscale (copied from v1 lines 3176-3184):
      *   "Peers"        - Full peer list (initial Stream=false response)
      *   "PeersChanged" - Incremental updates (Stream=true long-poll)
      *   "peers"        - Lowercase fallback */
     cJSON *peers = cJSON_GetObjectItem(root, "Peers");
+    if (whole || cJSON_IsArray(peers)) {
+        /* Muse: the whole netmap, so the priority peer is in it or gone. Peers lists every peer
+         * (tailcfg), and is left out when there are none. */
+        ml->muse_prio_known = false;
+        ml->muse_prio_gen_seen = prio.gen;
+    }
     if (!peers) {
         peers = cJSON_GetObjectItem(root, "PeersChanged");
         if (peers) ESP_LOGI(TAG, "Using 'PeersChanged' field for peer list");
@@ -1480,6 +1677,9 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
             update->endpoint_count = ep_count;
         }
 
+        /* Muse: before wg_mgr adds it */
+        muse_prio_note(ml, &prio, update, muse_node_id(cJSON_GetObjectItem(peer, "ID")));
+
         char ip_str[16];
         microlink_ip_to_str(update->vpn_ip, ip_str);
         ESP_LOGI(TAG, "  Peer: %s (%s) derp=%d eps=%d",
@@ -1494,6 +1694,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
     }
 
 check_removed:
+    muse_prio_changes(ml, root);   /* Muse */
+
     /* Handle PeersRemoved — array of nodekey strings (long-poll delta updates) */
     cJSON *removed = cJSON_GetObjectItem(root, "PeersRemoved");
     if (removed && cJSON_IsArray(removed)) {
@@ -2002,6 +2204,7 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
                 }
                 ESP_LOGI(TAG, "Our tailnet name: %s", ml->self_name);
             }
+            uint16_t muse_home = ml->derp_home_region;   /* Muse: as in do_register() */
             /* Parse self-node DERP region — try modern HomeDERP (int) first,
              * then fall back to legacy DERP string (format: "127.3.3.40:REGION") */
             cJSON *home_derp = cJSON_GetObjectItem(node, "HomeDERP");
@@ -2026,6 +2229,9 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
             if (ml->derp_home_region == 0) {
                 ml->derp_home_region = ML_DERP_REGION;
                 ESP_LOGI(TAG, "Home DERP region: %d (default)", ML_DERP_REGION);
+            }
+            if (ml->derp_home_probed) {
+                ml->derp_home_region = muse_home;   /* Muse */
             }
             cJSON *self_key = cJSON_GetObjectItem(node, "Key");
             if (self_key && self_key->valuestring) {
@@ -2072,7 +2278,7 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
 
     /* Parse peers */
     parse_cert_domains(ml, map_json);
-    parse_peers_from_map_response(ml, map_json);
+    parse_peers_from_map_response(ml, map_json, true);   /* Muse: the whole netmap */
 
     /* Extract DERPMap if present — parse all regions and nodes */
     cJSON *derp_map = cJSON_GetObjectItem(map_json, "DERPMap");
@@ -2186,9 +2392,13 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
                         }
                     }
                 }
+                /* Muse: MicroLink's own home, what the home is without a priority peer to follow. */
+                ml->muse_derp_own = ml->derp_home_region ? ml->derp_home_region : ML_DERP_REGION;
             }
         }
     }
+    /* Muse: the priority peer's region from this netmap, before the relay connects. */
+    muse_derp_check(ml, NULL);
 
     cJSON_Delete(map_json);
     free(resp_buf);
@@ -2301,6 +2511,9 @@ static int do_send_endpoint_update(microlink_t *ml, ml_noise_state_t *noise) {
         ESP_LOGD(TAG, "No STUN endpoints yet, skipping endpoint update");
         return 0;  /* Nothing to send */
     }
+    /* Muse: the PreferredDERP below, said (muse_derp_check()); a send that fails drops the
+     * connection, and the next one's first update says it again. */
+    ml->muse_derp_said = ml->derp_home_region ? ml->derp_home_region : ML_DERP_REGION;
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return -1;
@@ -2651,7 +2864,7 @@ static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {
 
         parse_cert_domains(ml, update_json);
         /* Parse peer updates */
-        parse_peers_from_map_response(ml, update_json);
+        parse_peers_from_map_response(ml, update_json, false);   /* Muse: a delta, or a whole one */
         cJSON_Delete(update_json);
     }
 
@@ -2867,6 +3080,16 @@ void ml_coord_task(void *arg) {
                     state = COORD_RECONNECTING;
                     break;
                 }
+
+                /* Muse: another priority peer since the last whole netmap (muse_ml_set_priority()):
+                 * a fresh one, where a name is looked for among all the peers (the long poll only
+                 * says what changes). WireGuard and the relay carry on meanwhile. */
+                if (ml->muse_prio_gen != ml->muse_prio_gen_seen) {
+                    ESP_LOGI(TAG, "Priority peer changed: fetching the netmap again");
+                    state = COORD_RECONNECTING;
+                    break;
+                }
+                muse_derp_check(ml, &noise);   /* Muse */
 
                 /* Check for STUN response in queue (IPv4 or IPv6) */
                 ml_rx_packet_t stun_pkt;
