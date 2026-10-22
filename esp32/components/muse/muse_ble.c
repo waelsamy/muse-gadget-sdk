@@ -320,12 +320,17 @@ static void run_command(char *cmd)
                  listed(VALUE_LOGGED, sizeof(VALUE_LOGGED) / sizeof(VALUE_LOGGED[0]), cmd) && loggable(v);
     bool url = !strcmp(cmd, "ha.url") || !strcmp(cmd, "hatch.host");
     const char *name = shown_name(cmd);
-    snprintf(s_last, sizeof(s_last), "%s: %s", name, res);
+    char answer[sizeof(s_last)];
+    strlcpy(answer, res, sizeof(answer));
+    muse_home_redact(answer, false);   /* a dispatcher's answer too, as a value: no private host in it */
+    strlcpy(s_last, name, sizeof(s_last));
+    strlcat(s_last, ": ", sizeof(s_last));
+    strlcat(s_last, answer, sizeof(s_last));
     if (value) {
         muse_home_redact(v, url);
-        ESP_LOGI(TAG, "cmd %s=%s -> %s", name, v, res);
+        ESP_LOGI(TAG, "cmd %s=%s -> %s", name, v, answer);
     } else {
-        ESP_LOGI(TAG, "cmd %s -> %s", name, res);
+        ESP_LOGI(TAG, "cmd %s -> %s", name, answer);
     }
     mbedtls_platform_zeroize(cmd, len);
     muse_state_poke();

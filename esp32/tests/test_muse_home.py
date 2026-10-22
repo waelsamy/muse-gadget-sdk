@@ -4279,6 +4279,17 @@ class SetupCommandLog(unittest.TestCase):
     def test_a_logged_value_loses_a_urls_password_and_any_tailnet_address(self):
         self.run_case(4)
 
+    def test_an_answer_goes_through_the_redaction_as_a_value_does(self):
+        # A dispatcher's answer reaches the log, the STATUS result and its notification only redacted (the Tailscale
+        # build's ts.status gives the panel's own tailnet address; test_muse_ts.py runs that case).
+        ble = (MUSE / "muse_ble.c").read_text()
+        run = ble[ble.index("static void run_command(char *cmd)"):ble.index("void muse_ble_command(char *cmd)")]
+        self.assertIn("    strlcpy(answer, res, sizeof(answer));\n    muse_home_redact(answer, false);", run)
+        tail = run[run.index("    muse_home_redact(answer, false);"):]
+        self.assertIn("strlcat(s_last, answer, sizeof(s_last));", tail)
+        self.assertEqual(len(re.findall(r'ESP_LOGI\(TAG, "cmd [^"]*", [^;]*\banswer\);', tail)), 2)
+        self.assertNotRegex(tail, r"\bres\b")
+
     def test_a_ble_write_runs_as_one_line_and_its_buffer_is_wiped_whatever_happens(self):
         self.run_case(5)
 
