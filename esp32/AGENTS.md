@@ -481,8 +481,11 @@ the setup, the commands and what hasn't been verified.
   simulator's `HA_SPEC.md`): `port/ha_port.c` gives ha.c `url_tailnet` from
   `muse_ts_ha_tailnet_url()` and the tunnel's state from `muse_ts_ha_url()`
   after every `ha_init`, on `EV_TAILNET` (to the front of the HA task's
-  queue) and on every pass; binds the tailnet's client and probe to the
-  tunnel's netif; and aborts them with an RST when the tunnel goes. The
+  queue) and on every pass; starts ha.c over for a new endpoint (ha.h has
+  no setter), but only once a connection on local or the remote has ended,
+  so the name resolving at boot doesn't cut the local one; binds the
+  tailnet's client and probe to the tunnel's netif; and aborts them with an
+  RST when the tunnel goes. The
   endpoint order, the strikes and the fail-back are ha.c's, synced from the
   simulator: don't change them in the firmware. `tests/test_muse_ts.py`'s
   `HomeAssistantTailnet` runs the port and ha.c against a fake `muse_ts`;

@@ -393,6 +393,7 @@ HA_TAILNET_TESTS = r"""
 #define TAILNET_HOST "100.101.102.103"
 #define TAILNET_WS "ws://100.101.102.103:8123/api/websocket"
 #define OTHER_TAILNET "http://100.64.0.1:8123"
+#define OTHER_HOST "100.64.0.1"
 #define LOCAL_WS "ws://" LOCAL_HOST ":8123/api/websocket"
 
 /* ---- muse_ts, as Home Assistant's port sees it ---- */
@@ -454,8 +455,8 @@ static int ws_made, ws_destroyed, opens[3], tailnet_leaks, stops_before_abort;
 static bool ep_up[3], connect_due, hold_connect;
 static struct { char text[1024]; uint32_t gen; } outbox[64];
 static int out_n, auths[3];
-static int endpoint_of(const char *uri) {
-    return strstr(uri, TAILNET_HOST) ? EP_T : strstr(uri, REMOTE_HOST) ? EP_R : EP_L;
+static int endpoint_of(const char *uri) {   /* the tailnet: Home Assistant's address there, or another it moved to */
+    return strstr(uri, TAILNET_HOST) || strstr(uri, OTHER_HOST) ? EP_T : strstr(uri, REMOTE_HOST) ? EP_R : EP_L;
 }
 esp_websocket_client_handle_t esp_websocket_client_init(const esp_websocket_client_config_t *config) {
     assert(!ws_cur);   /* never two clients */
@@ -651,6 +652,17 @@ int esp_transport_close(esp_transport_handle_t t) { (void)t; return 0; }
 esp_err_t esp_transport_destroy(esp_transport_handle_t t) { free(t); transports_freed++; return ESP_OK; }
 
 /* ---- the cases ---- */
+static int times_seen(const char *text) {
+    int n = 0;
+    for (const char *p = strstr(logs, text); p; p = strstr(p + 1, text)) n++;
+    return n;
+}
+/* Home Assistant ends the connection in use (it restarts, or its address stops answering). */
+static void dropped(void) {
+    assert(ws_cur && ws_cur->started);
+    ws_cur->started = false;
+    deliver(WEBSOCKET_EVENT_DISCONNECTED, NULL);
+}
 static const char *status(void) {
     static char json[384];
     muse_home_ha_status_json(json, sizeof(json), true);
@@ -751,25 +763,24 @@ static void checked_before_each_event(void) {
     hold_connect = false;
 }
 
-/* 4: a new endpoint (another ts.ha, or the address its name resolves to): ha.c starts over with it, local first;
- * before the panel has an address, without a word. None: no tailnet. */
+/* 4: a new endpoint (another ts.ha, or the address its name resolves to) with no connection in use: ha.c starts
+ * over with it at once, local first; before the panel has an address, without a word. None: no tailnet. */
 static void endpoint_changes(void) {
     start(NULL, TAILNET, false);
     ts_change(false, OTHER_TAILNET);
     pump();
     assert(!strcmp(s_tailnet, OTHER_TAILNET) && !seen("tailnet address changed"));
-    ep_up[EP_L] = true;
     net_up();
-    run_for(5000);
-    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && opens[EP_L] == 1);
+    pump();   /* local refused: offline until the next attempt */
+    assert(ha_status() == HA_OFFLINE && opens[EP_L] == 1);
     ts_change(true, TAILNET);
     pump();
     assert(seen("Home Assistant's tailnet address changed: starting over") && !strcmp(s_tailnet, TAILNET));
-    run_for(5000);
-    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && opens[EP_L] == 2 && s_tailnet_up);
+    assert(s_tailnet_up && opens[EP_L] == 2 && ha_status() == HA_OFFLINE && !seen("taken when"));
     ts_change(true, "");
     pump();
     assert(!ha_has_tailnet() && !s_tailnet[0] && !s_tailnet_up && store_via == MODEL_VIA_NONE);
+    assert(times_seen("starting over") == 2 && opens[EP_L] == 3);
 }
 
 /* 5: the probe: bound to the tunnel's netif on the tailnet, refused without the tunnel, aborted when it goes. */
@@ -870,6 +881,78 @@ static void url_refuses_the_tailnet(void) {
     assert(!opens[EP_T] && !opens[EP_L] && !probes_to[EP_T]);
 }
 
+/* 10: online on local when a ts.ha name first resolves, as on every boot a few seconds in, or resolves elsewhere:
+ * that connection stays, nothing goes to the tailnet meanwhile (ha.c keeps its endpoint: none yet), and once it has
+ * ended ha.c starts over with the last one, local first, the tailnet in the order. */
+static void endpoint_waits_for_local(void) {
+    start(NULL, NULL, false);   /* a name not resolved yet */
+    ep_up[EP_L] = ep_up[EP_T] = true;
+    net_up();
+    run_for(5000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && opens[EP_L] == 1);
+    uint32_t gen = s_gen;
+    struct fake_ws *client = ws_cur;
+    ts_change(true, TAILNET);   /* the netmap names it, and the tunnel reaches it */
+    run_for(10000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_LOCAL && s_gen == gen && ws_cur == client);
+    assert(client->started && opens[EP_L] == 1 && !opens[EP_T] && !probes_to[EP_T] && !seen("starting over"));
+    assert(!s_tailnet[0] && !ha_has_tailnet() && !s_tailnet_up && store_link == MODEL_LINK_ONLINE);
+    assert(times_seen("Home Assistant's tailnet address changed: taken when the local connection ends") == 1);
+    ts_change(true, OTHER_TAILNET);   /* and moves while it waits */
+    run_for(5000);
+    assert(s_gen == gen && client->started && times_seen("tailnet address changed") == 1 && !s_tailnet_up);
+    dropped();
+    ep_up[EP_L] = false;
+    run_for(15000);
+    assert(times_seen("Home Assistant's tailnet address changed: starting over") == 1);
+    assert(!strcmp(s_tailnet, OTHER_TAILNET) && s_tailnet_up && strstr(ws_cur->uri, OTHER_HOST));
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && opens[EP_L] == 3 && opens[EP_T] == 1);
+    assert(auths[EP_T] == 1 && !strcmp(ws_cur->ifname, "wg3") && store_via == MODEL_VIA_TAILNET);
+}
+
+/* 11: online on the tailnet when its address changes: that connection is the old address's, so ha.c starts over at
+ * once, local first, then the new address; aborted when the tunnel has moved to the new one (it's down for the
+ * old), closed as ever while the tunnel still reaches the old one. */
+static void endpoint_changes_on_the_tailnet(void) {
+    online_on_the_tailnet();
+    ts_change(true, OTHER_TAILNET);
+    pump();
+    assert(seen("Home Assistant's tailnet address changed: starting over") && !seen("taken when"));
+    assert(!strcmp(s_tailnet, OTHER_TAILNET) && ts_aborts == 1 && !strcmp(ts_aborted, TAILNET));
+    run_for(10000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && strstr(ws_cur->uri, OTHER_HOST));
+    assert(opens[EP_L] == 4 && opens[EP_T] == 2 && auths[EP_T] == 2);
+    snprintf(ts_tunnel, sizeof(ts_tunnel), "%s", OTHER_TAILNET);   /* the tunnel still reaches the old address */
+    ts_change(true, TAILNET);
+    pump();
+    assert(times_seen("starting over") == 2 && !seen("taken when") && ts_aborts == 1 && !s_tailnet_up);
+    ts_tunnel[0] = '\0';
+    ts_change(true, NULL);
+    run_for(10000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && strstr(ws_cur->uri, TAILNET_HOST));
+    assert(opens[EP_T] == 3 && auths[EP_T] == 3);
+}
+
+/* 12: online on the remote when a ts.ha name first resolves: that connection stays too, and the endpoint is taken
+ * once it has ended. */
+static void endpoint_waits_for_the_remote(void) {
+    start(REMOTE, NULL, false);
+    ep_up[EP_T] = ep_up[EP_R] = true;
+    net_up();
+    run_for(10000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_REMOTE);
+    uint32_t gen = s_gen;
+    ts_change(true, TAILNET);
+    run_for(20000);
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_REMOTE && s_gen == gen && ws_cur->started);
+    assert(!opens[EP_T] && !probes_to[EP_T] && !seen("starting over") && !ha_has_tailnet());
+    assert(times_seen("Home Assistant's tailnet address changed: taken when the remote connection ends") == 1);
+    dropped();
+    run_for(15000);
+    assert(times_seen("Home Assistant's tailnet address changed: starting over") == 1 && !strcmp(s_tailnet, TAILNET));
+    assert(ha_status() == HA_ONLINE && ha_endpoint() == HA_EP_TAILNET && opens[EP_T] == 1 && auths[EP_T] == 1);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -883,9 +966,12 @@ int main(int argc, char **argv) {
     case 7: no_endpoint(); break;
     case 8: tunnel_elsewhere(); break;
     case 9: url_refuses_the_tailnet(); break;
+    case 10: endpoint_waits_for_local(); break;
+    case 11: endpoint_changes_on_the_tailnet(); break;
+    case 12: endpoint_waits_for_the_remote(); break;
     default: return 2;
     }
-    assert(!leaks && !tailnet_leaks && !strstr(logs, TAILNET_HOST) && !strstr(logs, "100.64.0.1"));
+    assert(!leaks && !tailnet_leaks && !strstr(logs, TAILNET_HOST) && !strstr(logs, OTHER_HOST));
     return 0;
 }
 """
@@ -1141,8 +1227,8 @@ class HomeAssistantTailnet(unittest.TestCase):
     """ha_port.c's tailnet endpoint (HA_SPEC 3.7, 4.2) in the Tailscale build, with src/ha.c, against a fake
     muse_ts: url_tailnet from muse_ts after every ha_init with the tunnel's state, the tunnel's events to the front
     of the HA task's queue and its state checked on every pass, the tailnet's client and probe bound to the
-    tunnel's netif and aborted when it goes, a new endpoint taken by starting over, and never the address in the
-    log (HA_TAILNET_TESTS)."""
+    tunnel's netif and aborted when it goes, a new endpoint taken by starting over, once a connection on local or
+    the remote has ended, and never the address in the log (HA_TAILNET_TESTS)."""
 
     @classmethod
     def setUpClass(cls):
@@ -1205,7 +1291,7 @@ class HomeAssistantTailnet(unittest.TestCase):
     def test_each_event_waits_for_the_tunnels_state_so_the_token_never_goes(self):
         self.run_case(3)
 
-    def test_a_new_endpoint_starts_ha_over(self):
+    def test_a_new_endpoint_starts_ha_over_at_once_with_no_connection_in_use(self):
         self.run_case(4)
 
     def test_the_probe_is_bound_refused_without_the_tunnel_and_aborted(self):
@@ -1222,6 +1308,15 @@ class HomeAssistantTailnet(unittest.TestCase):
 
     def test_ha_url_refuses_a_tailnet_address_and_ignores_one_kept(self):
         self.run_case(9)
+
+    def test_a_local_connection_stays_and_a_new_endpoint_waits_for_it_to_end(self):
+        self.run_case(10)
+
+    def test_a_connection_on_the_old_tailnet_address_starts_over_at_once(self):
+        self.run_case(11)
+
+    def test_a_remote_connection_stays_and_a_new_endpoint_waits_for_it_to_end(self):
+        self.run_case(12)
 
     def test_the_ha_task_checks_the_tunnel_around_each_event(self):
         port = (HOME / "port" / "ha_port.c").read_text()
