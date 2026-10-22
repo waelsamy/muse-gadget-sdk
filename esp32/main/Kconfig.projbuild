@@ -61,6 +61,17 @@ menu "ESP32 Device SDK"
             Password for CONFIG_HOMEHUB_WIFI_SSID. Ignored when the SSID
             override is empty.
 
+    config HOMEHUB_WIFI_RADIO_STATUS
+        bool "Log each Wi-Fi association, and the radio in >status"
+        depends on IDF_TARGET_ESP32P4
+        default y
+        help
+            Logs the access point (BSSID), channel and signal of each
+            association, and has the serial console's >status print an
+            @radio line before Muse's @status: the Wi-Fi power save mode and
+            the joined access point's signal, channel and BSSID. For the
+            Waveshare P4 panels, whose radio is an ESP32-C6 on ESP-Hosted.
+
     config HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS
         int "Proactive device token refresh interval (days, 0 = disabled)"
         range 0 365

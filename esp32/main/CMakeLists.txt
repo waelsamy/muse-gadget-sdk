@@ -109,6 +109,11 @@ if(CONFIG_MUSE_BOARD_WAVESHARE_P4_4B OR CONFIG_MUSE_BOARD_WAVESHARE_P4_86)
     list(APPEND GADGET_REQUIRES esp_hosted)
 endif()
 
+# The Waveshare ESP32-P4 panels' Wi-Fi radio report (wifi_mgr.c).
+if(CONFIG_HOMEHUB_WIFI_RADIO_STATUS)
+    list(APPEND GADGET_SRCS "wifi_radio.c")
+endif()
+
 if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
     list(APPEND GADGET_SRCS "sensecap_sensors.c")
 endif()

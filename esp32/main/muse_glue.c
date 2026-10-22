@@ -16,6 +16,7 @@
 
 #include "muse_glue.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -640,13 +641,31 @@ static void boot_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+// '>status' prints the radio (wifi_mgr_radio_json()) too, on a line of its
+// own before Muse's.
+static bool console_command(const char *line) {
+    if (strcmp(line, "status") == 0) {
+        char radio[96];
+        wifi_mgr_radio_json(radio, sizeof(radio));
+        printf("@radio %s\n", radio);
+        return false;
+    }
+    return sdk_token_console_command(line);
+}
+#endif
+
 void muse_glue_start(void) {
     // First, before Link's Wi-Fi, BLE and tunnel and Muse's display take and
     // fragment internal RAM: the CPU's light-sleep retention memory.
     muse_input_power_init();
     s_ready = xEventGroupCreate();
     muse_link_register(&s_ops);
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+    muse_input_set_console_hook(console_command);
+#else
     muse_input_set_console_hook(sdk_token_console_command);
+#endif
     muse_ble_set_name(identity_ble_name());
     ble_companion_t companion = {
         .svcs = muse_ble_services(),

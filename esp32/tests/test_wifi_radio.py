@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which of a Wi-Fi network's access points to join and when to move off
-one, and the radio's lines for the log and >status (main/wifi_radio.c)."""
+"""The Waveshare ESP32-P4 panels' Wi-Fi radio in the log and in >status
+(main/wifi_radio.c, wifi_mgr.c), and every other board built as before."""
 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,9 +26,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_link_ble_lifecycle_contract import _function_body, _preprocess
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
+STATUS = "CONFIG_HOMEHUB_WIFI_RADIO_STATUS"
+# Macros that compile their own line number into the code: a line added above
+# one changes the binary of every board that builds the file.
+LINE_MACROS = re.compile(r"\b(ESP_ERROR_CHECK\w*|ESP_RETURN_ON_\w+|ESP_GOTO_ON_\w+|configASSERT|assert)\s*\(|__LINE__")
+P4_BLOCK = re.compile(rf"^#\s*if .*\b{STATUS}\b", re.M)
+
+
+def kconfig_block(source: str, symbol: str) -> str:
+    start = source.index(f"config {symbol}\n")
+    following = re.search(r"\n\s*(config |choice|endchoice|menu|endmenu)", source[start + 1:])
+    return source[start:start + 1 + following.start()] if following else source[start:]
 
 
 class WifiRadioHarnessTest(unittest.TestCase):
@@ -48,6 +62,82 @@ class WifiRadioHarnessTest(unittest.TestCase):
                 ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
                 self.assertIn("wifi_radio ok", ran.stdout)
+
+
+class WifiRadioP4OnlyTest(unittest.TestCase):
+    """Only the P4 panels build any of it: every other board's image stays
+    byte for byte what it was."""
+
+    def test_kconfig_needs_a_p4(self) -> None:
+        status = kconfig_block((MAIN / "Kconfig.projbuild").read_text(), "HOMEHUB_WIFI_RADIO_STATUS")
+        self.assertIn("depends on IDF_TARGET_ESP32P4\n", status)
+        self.assertIn("default y\n", status)
+
+    def test_no_overlay_sets_it(self) -> None:
+        # On with the target, off for everything else.
+        for path in sorted((ROOT / "devices").glob("sdkconfig.*")) + sorted(ROOT.glob("sdkconfig.defaults*")):
+            with self.subTest(file=path.name):
+                self.assertNotIn("HOMEHUB_WIFI_RADIO_STATUS", path.read_text())
+
+    def test_cmake_builds_wifi_radio_only_with_the_option(self) -> None:
+        cmake = (MAIN / "CMakeLists.txt").read_text()
+        self.assertEqual(cmake.count('"wifi_radio.c"'), 1)
+        self.assertRegex(cmake, rf'if\({STATUS}\)\n    list\(APPEND GADGET_SRCS "wifi_radio.c"\)\nendif\(\)')
+        self.assertNotIn('"wifi_radio.c"', cmake[:cmake.index("set(GADGET_REQUIRES")])
+
+    def test_p4_code_sits_below_every_line_numbered_macro(self) -> None:
+        # The other boards compile these files too: a P4 block above a line
+        # that compiles its own number (wifi_mgr_init()'s ESP_ERROR_CHECKs)
+        # would move it.
+        for name in ("wifi_mgr.c", "muse_glue.c"):
+            source = (MAIN / name).read_text()
+            with self.subTest(file=name):
+                first = P4_BLOCK.search(source)
+                self.assertIsNotNone(first)
+                below = source[first.start():]
+                self.assertIsNone(LINE_MACROS.search(below), LINE_MACROS.search(below))
+        wifi_mgr = (MAIN / "wifi_mgr.c").read_text()
+        self.assertLess(wifi_mgr.rindex("ESP_ERROR_CHECK("), P4_BLOCK.search(wifi_mgr).start())
+
+    def test_without_the_options_nothing_of_it_is_left(self) -> None:
+        for name in ("wifi_mgr.c", "app.c", "muse_glue.c", "wifi_mgr.h"):
+            code = _preprocess((MAIN / name).read_text(), "CONFIG_MUSE_ENABLED")
+            with self.subTest(file=name):
+                for word in ("wifi_radio", "@radio", "ap_event_handler"):
+                    self.assertNotIn(word, code)
+        glue = _preprocess((MAIN / "muse_glue.c").read_text(), "CONFIG_MUSE_ENABLED")
+        self.assertIn("muse_input_set_console_hook(sdk_token_console_command)", glue)
+
+
+class WifiRadioWiringTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.source = (MAIN / "wifi_mgr.c").read_text()   # its own macros unexpanded
+        self.wifi_mgr = _preprocess(self.source, "CONFIG_MUSE_ENABLED", STATUS)
+
+    def test_each_association_is_logged_from_init(self) -> None:
+        init = _function_body(self.wifi_mgr, "void wifi_mgr_init(void) {")
+        self.assertIn("wifi_mgr_radio_start();", init)
+        self.assertLess(init.rindex("ESP_ERROR_CHECK("), init.index("wifi_mgr_radio_start();"))
+        start = _function_body(self.wifi_mgr, "void wifi_mgr_radio_start(void) {")
+        self.assertIn("WIFI_EVENT_STA_CONNECTED", start)
+        handler = _function_body(self.wifi_mgr, "static void ap_event_handler(")
+        connected = handler[handler.index("WIFI_EVENT_STA_CONNECTED"):]
+        self.assertIn("esp_wifi_sta_get_ap_info(&ap)", connected)
+        self.assertIn('"associated with %02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d)"', connected)
+
+    def test_status_prints_the_radio_before_muse(self) -> None:
+        glue = _preprocess((MAIN / "muse_glue.c").read_text(), "CONFIG_MUSE_ENABLED", STATUS)
+        hook = _function_body(glue, "static bool console_command(const char *line) {")
+        self.assertIn('strcmp(line, "status") == 0', hook)
+        self.assertIn('printf("@radio %s\\n", radio);', hook)
+        status = hook[hook.index('strcmp(line, "status")'):hook.index("return sdk_token_console_command(line)")]
+        self.assertIn("return false;", status)   # and on to Muse's own "@status"
+        self.assertIn("muse_input_set_console_hook(console_command)",
+                      _function_body(glue, "void muse_glue_start(void) {"))
+        radio = _function_body(self.wifi_mgr, "int wifi_mgr_radio_json(char *out, size_t len) {")
+        self.assertIn("esp_wifi_get_ps(&ps)", radio)
+        self.assertIn("esp_wifi_sta_get_ap_info(&ap)", radio)
+
 
 
 if __name__ == "__main__":

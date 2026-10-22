@@ -225,6 +225,9 @@ void wifi_mgr_init(void) {
 #endif
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     s_inited = true;
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+    wifi_mgr_radio_start();
+#endif
 
     uint8_t mac[6] = {0};
     if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
@@ -234,6 +237,10 @@ void wifi_mgr_init(void) {
         ESP_LOGW(TAG, "esp_wifi_get_mac failed");
     }
 }
+
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+#include "wifi_radio.h"
+#endif
 
 bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     if (!s_inited) wifi_mgr_init();
@@ -618,3 +625,41 @@ int wifi_mgr_scan_and_merge_cache(void) {
     ESP_LOGI(TAG, "merged scan: %d fresh, %d cached total", n, total);
     return total;
 }
+
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+static void ap_event_handler(void *arg, esp_event_base_t base,
+                             int32_t id, void *data) {
+    (void)arg;
+    (void)base;
+    if (id == WIFI_EVENT_STA_CONNECTED) {
+        const wifi_event_sta_connected_t *ev = data;
+        wifi_ap_record_t ap;
+        int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+        ESP_LOGI(TAG, "associated with %02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d)",
+                 ev->bssid[0], ev->bssid[1], ev->bssid[2], ev->bssid[3], ev->bssid[4],
+                 ev->bssid[5], ev->channel, rssi);
+    }
+}
+
+void wifi_mgr_radio_start(void) {
+    if (esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED,
+                                            &ap_event_handler, NULL, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "can't log associations");
+    }
+}
+
+_Static_assert(WIFI_PS_NONE == 0 && WIFI_PS_MIN_MODEM == 1 && WIFI_PS_MAX_MODEM == 2,
+               "wifi_radio_json() names the modes by these values");
+
+int wifi_mgr_radio_json(char *out, size_t len) {
+    wifi_ps_type_t ps;
+    int mode = esp_wifi_get_ps(&ps) == ESP_OK ? (int)ps : -1;
+    wifi_ap_record_t ap;
+    if (!wifi_mgr_is_connected() || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        return wifi_radio_json(out, len, mode, NULL);
+    }
+    wifi_radio_ap_t joined = {.rssi = ap.rssi, .channel = ap.primary};
+    memcpy(joined.bssid, ap.bssid, sizeof(joined.bssid));
+    return wifi_radio_json(out, len, mode, &joined);
+}
+#endif
