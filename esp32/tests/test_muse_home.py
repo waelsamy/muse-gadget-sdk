@@ -1817,6 +1817,8 @@ static void fake_free(void *p);
 #define PASS "Sunset2024!beach"
 #define UNKNOWN "error: unknown command or bad value"
 #define UNKNOWN_HA "error: unknown ha command"
+#define SSID_COMMAND "error: SSID holds a setup command"
+#define SSID_CONTROL "error: SSID holds a control character"
 #define SDK_TOKEN_COMMAND @SDK_TOKEN_COMMAND@   /* what the console's hook takes before run_command() */
 
 extern char logs[];
@@ -2198,14 +2200,15 @@ static void value_lines(void) {
     expect("wifi.connect=" PASS, "cmd wifi.connect -> ok", "wifi.connect: ok");
     expect("hatch.test=" SDK, "cmd hatch.test -> ok", "hatch.test: ok");
     expect("ha.forget=" TOKEN, "cmd ha.forget -> ok", "ha.forget: ok");
-    /* Taken, but not logged: a second command on the line, whatever joins it. */
+    /* Refused, so neither kept nor logged: a second command on the line, whatever joins it (ssid_lines() has more). */
     static const char *const joined[] = {
-        "wifi.ssid=Home wifi.pass=" PASS, "wifi.ssid=Home;wifi.pass=" PASS, "wifi.ssid=Home\twifi.pass " PASS,
-        "wifi.ssid=Home WIFI.PASS " PASS, "wifi.ssid=Home>sdk_token " PASS,
+        "wifi.ssid=Home wifi.pass=" PASS, "wifi.ssid=Home;wifi.pass=" PASS, "wifi.ssid=Home WIFI.PASS " PASS,
+        "wifi.ssid=Home>sdk_token " PASS,
     };
     for (size_t i = 0; i < sizeof(joined) / sizeof(joined[0]); i++) {
-        expect(joined[i], "cmd wifi.ssid -> ok", "wifi.ssid: ok");
+        expect(joined[i], "cmd wifi.ssid -> " SSID_COMMAND, "wifi.ssid: " SSID_COMMAND);
     }
+    expect("wifi.ssid=Home\twifi.pass " PASS, "cmd wifi.ssid -> " SSID_CONTROL, "wifi.ssid: " SSID_CONTROL);
     expect("hatch.host=hatch.local hatch.token=" SDK, "cmd hatch.host -> error: not a host name",
            "hatch.host: error: not a host name");
     expect("hatch.host=hatch.local;" PASS, "cmd hatch.host -> error: not a host name",
@@ -2216,13 +2219,13 @@ static void value_lines(void) {
            "ha.room: error: not an area id");
     expect("ha.url=http://192.0.2.10:8123 ha.remote=" REMOTE, "cmd ha.url -> error: not an http(s) or ws(s) URL",
            "ha.url: error: not an http(s) or ws(s) URL");
-    expect("wifi.forget=Home;ha.token+" TOKEN, "cmd wifi.forget -> ok", "wifi.forget: ok");
-    /* Refused, so neither kept nor logged: more than the setting holds, or a URL ha.url doesn't take. */
-    char longer[160], pending[sizeof(s_pending_ssid)];
-    snprintf(pending, sizeof(pending), "%s", s_pending_ssid);
+    expect("wifi.forget=Home;ha.token+" TOKEN, "cmd wifi.forget -> " SSID_COMMAND, "wifi.forget: " SSID_COMMAND);
+    /* Refused, so neither kept nor logged: more than the setting holds, or a URL ha.url doesn't take. A refused
+     * wifi.ssid leaves no network pending for wifi.connect. */
+    char longer[160];
     snprintf(longer, sizeof(longer), "wifi.ssid=%s%s%s", TOKEN, SDK, PASS);   /* past MUSE_SSID_MAX */
     expect(longer, "cmd wifi.ssid -> error: SSID too long", "wifi.ssid: error: SSID too long");
-    assert(!strcmp(s_pending_ssid, pending));
+    assert(!s_pending_ssid[0]);
     snprintf(longer, sizeof(longer), "wifi.forget=%s%s%s", TOKEN, SDK, PASS);
     expect(longer, "cmd wifi.forget -> error: SSID too long", "wifi.forget: error: SSID too long");
     snprintf(longer, sizeof(longer), "hatch.host=%s%s%s%s", SDK, PASS, SDK, PASS);   /* past MUSE_HOST_MAX */
@@ -2568,6 +2571,77 @@ static void serial_lines(void) {
     nothing_left("serial lines");
 }
 
+/* A name through wifi.ssid and wifi.forget: taken, or refused with error, no network forgotten and none pending. */
+static void ssid_case(const char *name, const char *error) {
+    static const char *const verbs[] = { "wifi.ssid", "wifi.forget" };
+    for (size_t i = 0; i < sizeof(verbs) / sizeof(verbs[0]); i++) {
+        char line[128], kept[96], refused_line[96];
+        char *setting = i ? forgot : s_pending_ssid;
+        const char *before = i ? "Before" : "";
+        snprintf(setting, MUSE_SSID_MAX + 1, "%s", "Before");
+        snprintf(line, sizeof(line), "%s=%s", verbs[i], name);
+        snprintf(kept, sizeof(kept), "%s: %s", verbs[i], error ? error : "ok");
+        snprintf(refused_line, sizeof(refused_line), "cmd %s -> %s", verbs[i], error ? error : "");
+        const char *got = run(line);
+        size_t n = strlen(got);
+        bool logged_ok = error ? !strcmp(got, refused_line)
+                               : !strncmp(got, refused_line, 4 + strlen(verbs[i])) && n > 6 &&
+                                 !strcmp(got + n - 6, " -> ok");
+        if (strcmp(s_last, kept) || !logged_ok || strcmp(setting, error ? before : name)) {
+            printf("\"%s\": logged \"%s\", kept \"%s\", setting \"%s\"\n", line, got, s_last, setting);
+            abort();
+        }
+    }
+}
+
+/* wifi.ssid and wifi.forget refuse a name holding a control character, a command's name or a setting's name and '='
+ * starting a word (a password typed on the same line or in the same write would go into the name, and into Link's log
+ * on each join), and take any other: spaces, punctuation, UTF-8, an '=' after anything else. */
+static void ssid_lines(void) {
+    static const char *const commands[] = {
+        "Home wifi.pass=" PASS, "Home;wifi.pass=" PASS, "Home WIFI.PASS " PASS, "Home>sdk_token " PASS,
+        "Home wifi.pass:" PASS, "Home,Wifi.Pass=" PASS, "Home wifi.pass = x", "Home wifi.pas=" PASS,
+        "Home ha.tokn=" TOKEN, "Home ha.token+" TOKEN, "Home wifi.connect", "wifi.connect", "Home hatch.token",
+        "Home ha.connect", "Home volume=40", "Home sleep =60", "Home wifi.=x", "Home.ha.token=x",
+        "Caf\xc3\xa9ts.authkey", "(sdk_token=x)", "Home-wifi.pass x", "Home test.loopback", "Homewifi.pass=x",
+        "Home ha.ROOM",
+    };
+    static const char *const controls[] = {
+        ("Home\twifi.pass " PASS), "Home\nNet", "Home\rNet", "\x1b[2JHome", "Home\x7f", "Home\x01", "Home Net\n",
+        "\x1f",
+    };
+    static const char *const names[] = {
+        "Home Net", "Joe's Caf\xc3\xa9 5G", "\xe5\xae\xb6 Wi-Fi \xf0\x9f\x8f\xa0", "a=b", "E=mc2", "ha.ha",
+        "home.lan", "test.lab", "Status Quo", "Power House", "No sleep", "volume 11", "Aloha.lan=1", "Superpower=1",
+        "wifi", "ts.net", "sdk-token", "#1 (guest) & co.", "WIFI-PASS", "Network-name-that-is-32-bytes-ok",
+    };
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        ssid_case(commands[i], SSID_COMMAND);
+    }
+    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); i++) {
+        ssid_case(controls[i], SSID_CONTROL);
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        ssid_case(names[i], NULL);
+    }
+    /* One BLE write, and the serial console's line: the same. The phone page sends wifi.pass and wifi.connect after
+     * wifi.ssid whatever it answered: nothing is joined. */
+    snprintf(s_pending_ssid, sizeof(s_pending_ssid), "%s", "Before");
+    snprintf(ssid_set, sizeof(ssid_set), "%s", "Joined");
+    const char *write = "wifi.ssid=Home wifi.pass=" PASS "\r\n";
+    assert(write_cmd(write, strlen(write)) == 0 && !strcmp(logged(), "cmd wifi.ssid -> " SSID_COMMAND));
+    assert(!strcmp(notified, "wifi.ssid: " SSID_COMMAND) && !s_pending_ssid[0]);
+    expect("wifi.pass=" PASS, "cmd wifi.pass -> ok", "wifi.pass: ok");
+    expect("wifi.connect", "cmd wifi.connect -> error: send wifi.ssid first",
+           "wifi.connect: error: send wifi.ssid first");
+    assert(!strcmp(ssid_set, "Joined"));
+    serial(">wifi.ssid=Home wifi.pass=" PASS "\r>wifi.connect\r>wifi.ssid=Home Net\r>wifi.connect\r");
+    assert(strstr(logs, "muse_ble: cmd wifi.ssid -> " SSID_COMMAND "\n"));
+    assert(strstr(logs, "muse_ble: cmd wifi.connect -> error: send wifi.ssid first\n"));
+    assert(strstr(logs, "muse_ble: cmd wifi.ssid=Home Net -> ok\n") && !strcmp(ssid_set, "Home Net"));
+    nothing_left("ssid lines");
+}
+
 /* Whether a line run now reaches the central: notified as kept (s_last), or not at all. */
 static bool notifies_now(void) {
     char line[16] = "volume=40";
@@ -2627,6 +2701,7 @@ int main(int argc, char **argv) {
     case 6: serial_lines(); break;
     case 7: value_forms(); break;
     case 8: notifications(); break;
+    case 9: ssid_lines(); break;
     default: return 2;
     }
     return 0;
@@ -4360,6 +4435,11 @@ class SetupCommandLog(unittest.TestCase):
 
     def test_status_notifies_only_a_subscribed_central_on_a_secure_link(self):
         self.run_case(8)
+
+    def test_a_network_name_with_a_control_character_or_another_command_is_refused(self):
+        # '>wifi.ssid=Home wifi.pass=...' on one line or in one write put the password into the network's name, which
+        # Link logs on each join (into bug reports); spaces, punctuation and UTF-8 stay a name's own.
+        self.run_case(9)
 
     def test_a_serial_line_ends_at_a_cr_or_an_lf_whatever_the_terminal_sends(self):
         # muse_input.c's read_line() as it is: a terminal whose Enter sends CR alone (screen, minicom, PuTTY) mustn't

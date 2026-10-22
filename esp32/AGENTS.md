@@ -374,7 +374,13 @@ whatever `muse_home_redact()` would mask (a tailnet address, a MagicDNS
 name, a Cloud host, an odd numeric host). `muse_settings_set_hatch_host()`
 and `_vm()` check through `muse_home_hatch_host_error()` and `_vm_error()`
 for every caller, the panel's Settings included, and a value kept from
-before that they refuse is dropped at boot. A network's name like a secret
+before that they refuse is dropped at boot. `wifi.ssid` and `wifi.forget`
+take any name but one holding a control character or a second command (a
+command's name anywhere, or a setting's name and `=` starting a word:
+`ssid_error()`), so `>wifi.ssid=Home wifi.pass=...` typed on one line, or
+sent in one write, never puts a password in a network's name; a refused
+`wifi.ssid` leaves none pending, so the `wifi.connect` the phone page sends
+after it joins nothing. A network's name like a secret
 goes in Muse's and Link's log lines by its length
 (`muse_home_ssid_shown()`), and `>face=` never echoes what follows it.
 Any other line, secret, misspelled, unknown or refused, is logged by the

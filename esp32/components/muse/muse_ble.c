@@ -16,6 +16,7 @@
 
 #include "muse_ble.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -209,23 +210,65 @@ static const char *shown_name(const char *line)
     return "?";
 }
 
+/* Whether v holds a command's name anywhere, in any case. */
+static bool holds_command(const char *v)
+{
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
+        size_t k = strlen(COMMANDS[i]);
+        for (const char *s = v; *s; s++) {
+            if (!strncasecmp(s, COMMANDS[i], k)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* A value that may be logged: no '=' and no command's name, in any case, so no second command typed on the same line
  * (after a space, a ';' or a line break the serial console took for part of it) shows its value, and nothing like a
  * secret (muse_home_looks_secret()): one pasted into the wrong field. */
 static bool loggable(const char *v)
 {
-    if (strchr(v, '=') || muse_home_looks_secret(v)) {
-        return false;
-    }
-    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) {
-        size_t k = strlen(COMMANDS[i]);
-        for (const char *s = v; *s; s++) {
-            if (!strncasecmp(s, COMMANDS[i], k)) {
-                return false;
-            }
+    return !strchr(v, '=') && !muse_home_looks_secret(v) && !holds_command(v);
+}
+
+/* Whether s, at a word's start in a value, is a name in a namespace or a plain command's name followed by '=' (spaces
+ * before it too), in any case: a setup command and its value, a misspelled one's too ("wifi.pas=..."). */
+static bool assigns(const char *s)
+{
+    const char *end = NULL;
+    for (size_t i = 0; i < sizeof(NAMESPACES) / sizeof(NAMESPACES[0]) && !end; i++) {
+        size_t k = strlen(NAMESPACES[i]);
+        if (!strncasecmp(s, NAMESPACES[i], k)) {
+            end = s + k + strspn(s + k, COMMAND_NAME_CHARS);
         }
     }
-    return true;
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]) && !end; i++) {
+        size_t k = strlen(NAMES[i]);
+        if (!strncasecmp(s, NAMES[i], k)) {
+            end = s + k;
+        }
+    }
+    return end && end[strspn(end, " ")] == '=';
+}
+
+/* A network's name wifi.ssid and wifi.forget take: NULL, else their error. A name may hold any byte but a control
+ * character (a line break among them), and no second setup command: a command's name anywhere ("Home wifi.connect"),
+ * or a setting's name and '=' starting a word ("Home volume=40"), which "Home wifi.pass=..." typed on one line or sent
+ * in one write would have put in the name, and so in Link's log on each join. Spaces, punctuation and UTF-8 are a
+ * name's own: "Joe's Cafe 5G" and "a=b" are taken. */
+static const char *ssid_error(const char *v)
+{
+    for (const char *s = v; *s; s++) {
+        if ((unsigned char)*s < ' ' || *s == 0x7f) {
+            return "error: SSID holds a control character";
+        }
+    }
+    bool command = holds_command(v);
+    for (const char *s = v; *s && !command; s++) {
+        command = (s == v || !isalnum((unsigned char)s[-1])) && assigns(s);
+    }
+    return command ? "error: SSID holds a setup command" : NULL;
 }
 
 static void run_command(char *cmd)
@@ -248,12 +291,14 @@ static void run_command(char *cmd)
 #endif
 
     if (!strcmp(cmd, "wifi.ssid")) {
-        if (strlen(v) > MUSE_SSID_MAX) {
-            res = "error: SSID too long";
+        const char *err = strlen(v) > MUSE_SSID_MAX ? "error: SSID too long" : ssid_error(v);
+        if (err) {
+            res = err;
+            s_pending_ssid[0] = '\0';   /* none pending: the phone page's wifi.connect after it joins nothing */
         } else {
             strlcpy(s_pending_ssid, v, sizeof(s_pending_ssid));
-            s_pending_pass[0] = '\0';
         }
+        s_pending_pass[0] = '\0';
     } else if (!strcmp(cmd, "wifi.pass")) {
         strlcpy(s_pending_pass, v, sizeof(s_pending_pass));
     } else if (!strcmp(cmd, "wifi.connect")) {
@@ -264,8 +309,9 @@ static void run_command(char *cmd)
             muse_settings_set_wifi(s_pending_ssid, s_pending_pass);
         }
     } else if (!strcmp(cmd, "wifi.forget")) {
-        if (strlen(v) > MUSE_SSID_MAX) {
-            res = "error: SSID too long";
+        const char *err = strlen(v) > MUSE_SSID_MAX ? "error: SSID too long" : ssid_error(v);
+        if (err) {
+            res = err;
         } else if (v[0]) {
             muse_wifi_forget(v);   /* just that one */
         } else {
