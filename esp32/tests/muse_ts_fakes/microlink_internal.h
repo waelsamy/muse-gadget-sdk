@@ -59,4 +59,10 @@ struct microlink_s {
     uint16_t derp_home_region;
     ml_peer_t peers[ML_MAX_PEERS];
     volatile uint8_t muse_reg;
+    volatile bool muse_prio_known;      /* the priority peer is in the netmap, */
+    volatile uint16_t muse_prio_region; /* homed in this DERP region (0: none) */
+    volatile uint16_t muse_derp_region; /* the region the relay connection is to; 0: none */
 };
+
+/* The priority peer, by address or by name: tests/muse_ts_session_harness.c fakes it. */
+void muse_ml_set_priority(microlink_t *ml, uint32_t ip, const char *name);

@@ -99,6 +99,15 @@ static bool logged(const char *text)
     return strstr(logs, text) != NULL;
 }
 
+static int times_logged(const char *text)
+{
+    int n = 0;
+    for (const char *p = strstr(logs, text); p; p = strstr(p + 1, text)) {
+        n++;
+    }
+    return n;
+}
+
 void esp_log_level_set(const char *tag, esp_log_level_t level)
 {
     (void)tag;
@@ -336,8 +345,14 @@ static struct {
     bool tasks_stuck;                /* they don't end when asked */
     bool save_fails;                 /* it can't keep its node key in NVS */
     microlink_t *last;
-    uint32_t ha_ip;                  /* a peer in the netmap: Home Assistant */
+    uint32_t ha_ip;                  /* a peer in the netmap: Home Assistant, named "homeassistant" */
+    uint16_t ha_region;              /* its home DERP region there */
+    bool ha_slotless;                /* not among the peers MicroLink holds (a tailnet bigger than its table) */
     bool ha_online, ha_direct;
+    uint32_t prio_ip;                /* the priority peer muse_ml_set_priority() was last given, */
+    char prio_name[64];
+    int prio_sets;                   /* how many times, */
+    int prio_sets_at_start;          /* and how many before the last microlink_start() */
     bool wg_ready;                   /* the session's ML_EVT_WG_READY: it started its WireGuard netif */
     bool wg_up;                      /* that netif is up in lwIP (muse_ts_lwip_tunnel_up()) */
     int locks;                       /* lwIP's core lock, held now */
@@ -368,9 +383,37 @@ microlink_t *microlink_init(const microlink_config_t *config)
 esp_err_t microlink_start(microlink_t *m)
 {
     ml.starts++;
+    ml.prio_sets_at_start = ml.prio_sets;
     ml.tasks_alive = true;
     m->state = ML_STATE_CONNECTING;
     return ESP_OK;
+}
+
+/* As MicroLink has it: a name's address comes from the netmap (netmap()), not from the app. */
+void muse_ml_set_priority(microlink_t *m, uint32_t ip, const char *name)
+{
+    CHECK(m && name);
+    ml.prio_sets++;
+    snprintf(ml.prio_name, sizeof(ml.prio_name), "%s", name);
+    ml.prio_ip = name[0] ? 0 : ip;
+    m->config.priority_peer_ip = ml.prio_ip;
+}
+
+/* MicroLink's coord task reading the netmap, as each pass of the task begins: Home Assistant's node is found
+ * by the priority peer's address or name among all the netmap's peers, whether it holds a WireGuard slot or
+ * not, and a name's address becomes the priority peer's. */
+static void netmap(void)
+{
+    if (!s_ml) {
+        return;
+    }
+    bool found = ml.ha_ip && (ml.prio_name[0] ? !strcmp(ml.prio_name, "homeassistant")
+                                              : ml.prio_ip == ml.ha_ip);
+    s_ml->muse_prio_known = found;
+    s_ml->muse_prio_region = found ? ml.ha_region : 0;
+    if (found && ml.prio_name[0]) {
+        s_ml->config.priority_peer_ip = ml.ha_ip;
+    }
 }
 
 EventBits_t xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits)
@@ -473,7 +516,7 @@ uint32_t microlink_get_vpn_ip(const microlink_t *m)
 int microlink_get_peer_count(const microlink_t *m)
 {
     (void)m;
-    return ml.ha_ip ? 1 : 0;
+    return ml.ha_ip && !ml.ha_slotless ? 1 : 0;
 }
 
 const char *microlink_get_self_name(const microlink_t *m)
@@ -491,7 +534,7 @@ int64_t microlink_get_key_expiry(const microlink_t *m)
 esp_err_t microlink_get_peer_info(const microlink_t *m, int index, microlink_peer_info_t *info)
 {
     (void)m;
-    if (index != 0 || !ml.ha_ip) {
+    if (index != 0 || !ml.ha_ip || ml.ha_slotless) {
         return ESP_ERR_NOT_FOUND;
     }
     memset(info, 0, sizeof(*info));
@@ -499,12 +542,6 @@ esp_err_t microlink_get_peer_info(const microlink_t *m, int index, microlink_pee
     info->online = ml.ha_online;
     info->direct_path = ml.ha_direct;
     return ESP_OK;
-}
-
-uint32_t microlink_resolve(const microlink_t *m, const char *hostname)
-{
-    (void)m;
-    return !strcmp(hostname, "homeassistant") ? ml.ha_ip : 0;
 }
 
 esp_err_t microlink_rebind(microlink_t *m)
@@ -652,11 +689,12 @@ static void boot(void)
     ts_init();
 }
 
-/* One pass of the task, then a second goes by. */
+/* One pass of the task, the netmap as MicroLink last read it, then a second goes by. */
 static void step(void)
 {
     uint32_t bits = pending;
     pending = 0;
+    netmap();
     ts_step(bits);
     clock_us += 1000000;
 }
@@ -1053,7 +1091,9 @@ static void home_assistant_url(void)
     CHECK(!muse_ts_ha_url(url, sizeof(url)));
     wifi(true);
     step();
-    CHECK(ml.cfg.priority_peer_ip == 0x64656667u);
+    /* MicroLink's priority peer by its address, before its tasks start. */
+    CHECK(ml.prio_sets == 1 && ml.prio_sets_at_start == 1 && ml.prio_ip == 0x64656667u && !ml.prio_name[0]);
+    CHECK(ml.last->config.priority_peer_ip == 0x64656667u);
     ml.ha_ip = 0x64656667u;
     ml.ha_online = true;
     ml.ha_direct = true;
@@ -1069,7 +1109,8 @@ static void home_assistant_url(void)
     char json[768];
     muse_ts_status_json(json, sizeof(json));    /* nor in @ts: what's known of it */
     CHECK(strstr(json, "\"ha\":{\"set\":true,\"address\":true,\"resolved\":true,\"peer\":\"direct\","
-                       "\"endpoint\":true,\"reachable\":true}") && !strstr(json, "100.101.102.103"));
+                       "\"endpoint\":true,\"reachable\":true,\"region\":0}"));
+    CHECK(!strstr(json, "100.101.102.103"));
     run(5);
     CHECK(ha_calls == 2);
     ml.last->state = ML_STATE_RECONNECTING;     /* the control connection lost, WireGuard carrying on */
@@ -1131,7 +1172,7 @@ static void url_needs_the_tunnel(void)
     CHECK(ml.locks == 0);
 }
 
-/* 15: a ts.ha name: no endpoint until it resolves among the peers, then that address, kept while the tunnel
+/* 15: a ts.ha name: no endpoint until it resolves in the netmap, then that address, kept while the tunnel
  * goes; a new address when it resolves to another; none after another ts.ha. */
 static void home_assistant_name(void)
 {
@@ -1145,11 +1186,12 @@ static void home_assistant_name(void)
     step();
     connect_session();
     step();
-    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)));   /* not among the peers yet */
+    CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)));   /* not in the netmap yet */
     char json[768];
     muse_ts_status_json(json, sizeof(json));
     CHECK(strstr(json, "\"ha\":{\"set\":true,\"address\":false,\"resolved\":false,\"peer\":\"absent\","
-                       "\"endpoint\":false,\"reachable\":false}") && !strstr(json, "homeassistant"));
+                       "\"endpoint\":false,\"reachable\":false,\"region\":0}"));
+    CHECK(!strstr(json, "homeassistant"));
     ml.ha_ip = 0x64656667u;
     ml.ha_online = true;
     step();
@@ -1171,6 +1213,112 @@ static void home_assistant_name(void)
     CHECK_STR(command("ts.ha", "ha-kitchen"), "ok: saved");
     step();
     CHECK(!muse_ts_ha_tailnet_url(url, sizeof(url)) && ha_calls == 4);
+}
+
+/* 18: ts.ha is MicroLink's priority peer, by name or by address: given before its tasks start, and again,
+ * without a restart, whenever ts.ha changes (never for another setting). A name's address is the one MicroLink
+ * found in the netmap, among all its peers: an endpoint at once, even while Home Assistant holds no WireGuard
+ * slot (no tunnel to it until it does), and the task never writes MicroLink's priority address itself. */
+static void priority_peer_from_the_netmap(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_str(TS_KEY_HA, "homeassistant");
+    wall = 1800000000;
+    boot();
+    wifi(true);
+    step();
+    CHECK(ml.starts == 1 && ml.prio_sets == 1 && ml.prio_sets_at_start == 1);
+    CHECK_STR(ml.prio_name, "homeassistant");
+    CHECK(ml.prio_ip == 0 && ml.last->config.priority_peer_ip == 0);
+    connect_session();
+    ml.ha_ip = 0x64656667u;    /* in the netmap, past the peers MicroLink holds */
+    ml.ha_slotless = true;
+    ml.ha_online = true;
+    step();
+    char url[48] = "", json[768];
+    CHECK(muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(url, "http://100.101.102.103:8123");
+    CHECK(!muse_ts_ha_url(url, sizeof(url)));
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"resolved\":true,\"peer\":\"absent\",\"endpoint\":true,\"reachable\":false"));
+    ml.ha_slotless = false;    /* MicroLink made room for its priority peer */
+    step();
+    CHECK(muse_ts_ha_url(url, sizeof(url)));
+    CHECK(ml.last->config.priority_peer_ip == 0x64656667u);
+    int sets = ml.prio_sets;
+    CHECK_STR(command("ts.up", ""), "ok");                 /* another setting: ts.ha as it was */
+    CHECK_STR(command("ts.ha", "homeassistant"), "ok: saved");
+    run(3);
+    CHECK(ml.prio_sets == sets);
+    CHECK_STR(command("ts.ha", "100.101.102.103"), "ok: saved");   /* by address now */
+    step();
+    CHECK(ml.prio_sets == sets + 1 && ml.prio_ip == 0x64656667u && !ml.prio_name[0]);
+    CHECK_STR(command("ts.ha", "ha-kitchen"), "ok: saved");        /* a name the netmap doesn't have */
+    step();
+    CHECK(ml.prio_sets == sets + 2);
+    CHECK_STR(ml.prio_name, "ha-kitchen");
+    CHECK(ml.last->config.priority_peer_ip == 0 && !muse_ts_ha_tailnet_url(url, sizeof(url)));
+    CHECK_STR(command("ts.ha", ""), "ok: none");
+    step();
+    CHECK(ml.prio_sets == sets + 3 && ml.prio_ip == 0 && !ml.prio_name[0]);
+    CHECK(ml.starts == 1 && ml.destroys == 0);            /* never a restart for it */
+}
+
+/* 19: the relay: each DERP region it connects to is logged once it's there, saying whether it's Home
+ * Assistant's (MicroLink's home follows the priority peer's region), and only once per region a session; @ts
+ * has Home Assistant's region. */
+static void relay_follows_home_assistant(void)
+{
+    put_str(TS_KEY_AUTHKEY, KEY);
+    put_str(TS_KEY_HA, "homeassistant:8123");
+    wall = 1800000000;
+    boot();
+    wifi(true);
+    step();
+    connect_session();
+    microlink_t *m = s_ml;
+    m->derp_region_count = 2;
+    m->derp_regions[0] = (ml_derp_region_t){ .region_id = 23, .code = "dbi" };
+    m->derp_regions[1] = (ml_derp_region_t){ .region_id = 3, .code = "sin" };
+    m->derp_home_region = 23;  /* the nearest, Home Assistant not in the netmap yet */
+    step();
+    CHECK(!logged("relay:"));  /* not before the relay is there */
+    m->muse_derp_region = 23;
+    step();
+    CHECK(logged("relay: DERP region 23 (dbi), the nearest"));
+    ml.ha_ip = 0x64656667u;
+    ml.ha_online = true;
+    ml.ha_region = 3;
+    step();
+    char json[768];
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"derp\":{\"region\":23,\"code\":\"dbi\"}"));
+    CHECK(strstr(json, "\"reachable\":true,\"region\":3}"));
+    m->derp_home_region = 3;   /* MicroLink follows it: the home first, */
+    step();
+    CHECK(!logged("relay: DERP region 3"));
+    m->muse_derp_region = 0;   /* then the relay, */
+    step();
+    m->muse_derp_region = 3;
+    step();
+    CHECK(logged("relay: DERP region 3 (sin), Home Assistant's"));
+    muse_ts_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"derp\":{\"region\":3,\"code\":\"sin\"}"));
+    m->muse_derp_region = 0;   /* a reconnect to the same region: nothing new to say */
+    run(2);
+    m->muse_derp_region = 3;
+    run(2);
+    CHECK(times_logged("relay: DERP region") == 2);
+    CHECK_STR(command("ts.name", "kitchen"), "ok");       /* a new session says where its relay is */
+    step();
+    CHECK(ml.starts == 2 && ml.destroys == 1);
+    connect_session();
+    s_ml->derp_region_count = 1;
+    s_ml->derp_regions[0] = (ml_derp_region_t){ .region_id = 3, .code = "sin" };
+    s_ml->derp_home_region = s_ml->muse_derp_region = 3;
+    step();
+    CHECK(times_logged("relay: DERP region 3 (sin), Home Assistant's") == 2);
+    CHECK(!logged("100.101.102.103"));
 }
 
 /* 13: a joined panel's session that has connected and lost its control connection (RECONNECTING, the
@@ -1319,6 +1467,8 @@ int main(int argc, char **argv)
     case 15: home_assistant_name(); break;
     case 16: joined_waits_for_approval(); break;
     case 17: guard_follows_the_settings(); break;
+    case 18: priority_peer_from_the_netmap(); break;
+    case 19: relay_follows_home_assistant(); break;
     default: return 2;
     }
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */

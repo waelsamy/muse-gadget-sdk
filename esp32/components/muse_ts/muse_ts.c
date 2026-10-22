@@ -43,12 +43,17 @@
  * with a tailnet address and a registration that was neither turned down nor left waiting.
  *
  * Home Assistant's tailnet endpoint (muse_ts_ha_tailnet_url(), ha.c's url_tailnet) is ts.ha's address, or
- * the one a ts.ha name last resolved to among the peers; the tunnel to it (muse_ts_ha_url()) counts as up
+ * the one a ts.ha name last resolved to in the netmap; the tunnel to it (muse_ts_ha_url()) counts as up
  * only while MicroLink's WireGuard netif is up and Home Assistant's node is one of its WireGuard peers, so
  * lwIP sends that address into the tunnel (and the route guard drops the tailnet otherwise,
  * lwip/muse_ts_lwip_hooks.h). Home Assistant's port binds its tailnet sockets to that netif and aborts
  * them when the tunnel goes (muse_ts_tunnel_ifname(), muse_ts_abort()), so its token never goes out on
  * Wi-Fi.
+ *
+ * ts.ha is MicroLink's priority peer (muse_ml_set_priority(), a Muse patch), by address or by name: MicroLink
+ * looks for it in every netmap, among all the peers rather than the 16 it keeps, keeps it a WireGuard slot,
+ * and makes its home DERP region Home Assistant's, so its relayed packets and CallMeMaybe reach it there (a
+ * DERP server hands a packet only to a client connected to it).
  *
  * WireGuard's handshake timestamps never go back (a peer ignores one that isn't newer than the last it
  * saw). No session starts before the clock is set, so none is stamped with a time from before it, and
@@ -85,7 +90,8 @@
 #include "sdkconfig.h"
 
 #include "microlink.h"
-#include "microlink_internal.h"   /* the stop request, WG_READY, the home DERP region and muse_reg: no getters */
+#include "microlink_internal.h"   /* the stop request, WG_READY, the DERP regions, muse_reg and the priority peer:
+                                   * no getters */
 #include "ml_lwip_lock.h"         /* lwIP's core lock, for the route guard's netif check */
 #include "wireguard-platform.h"   /* the handshake timestamps' floor (a Muse patch) */
 
@@ -175,6 +181,7 @@ static volatile bool s_ip_changed;
 static int64_t s_retry_at, s_retry_ms;
 static int64_t s_down_since;         /* the session hasn't been connected since then (0: it is) */
 static bool s_connected_once;        /* this session has been connected */
+static uint16_t s_relay;             /* the DERP region the session's relay was last logged in; 0: none */
 static int64_t s_mem_at, s_expiry_at;
 
 static int64_t now_ms(void)
@@ -313,6 +320,12 @@ static const ts_store_t s_store = {
     .erase_all = store_erase_all,
 };
 
+/* ts.ha as MicroLink's priority peer: its address, or its name, which MicroLink resolves in the netmap. */
+static void set_priority(microlink_t *ml)
+{
+    muse_ml_set_priority(ml, s_set.ha.is_ip ? s_set.ha.ip : 0, s_set.ha.is_ip ? "" : s_set.ha.host);
+}
+
 static void load_settings(void)
 {
     char host[TS_HOST_MAX];
@@ -323,6 +336,9 @@ static void load_settings(void)
     wipe(s_set.authkey, sizeof(s_set.authkey));
     if (strcmp(host, s_set.ha.host) != 0) {
         s_ha_learned = 0;   /* another ts.ha: what the last one resolved to says nothing about it */
+        if (s_ml) {
+            set_priority(s_ml);   /* no restart: a name brings a fresh netmap, WireGuard carrying on */
+        }
     }
 }
 
@@ -408,14 +424,15 @@ static bool tunnel_up(void)
 /* Home Assistant's tailnet endpoint (ts.ha's address, or the one its name last resolved to), and its node
  * among the peers: its address, how it's reached, and the URL while the tunnel carries it there, that is
  * while it's one of the WireGuard netif's peers. The control connection doesn't count: WireGuard carries on
- * while MicroLink reconnects that. */
+ * while MicroLink reconnects that. A name resolves in the netmap, among all its peers (MicroLink's priority
+ * peer, set_priority()), not only among the peers MicroLink holds. */
 static void ha_route(ts_status_t *st)
 {
     if (!s_set.ha.host[0]) {
         return;
     }
     st->ha_path = "absent";
-    uint32_t ip = s_set.ha.is_ip ? s_set.ha.ip : s_ml ? microlink_resolve(s_ml, s_set.ha.host) : 0;
+    uint32_t ip = s_set.ha.is_ip ? s_set.ha.ip : s_ml ? s_ml->config.priority_peer_ip : 0;
     if (ip && !s_set.ha.is_ip) {
         s_ha_learned = ip;
     }
@@ -466,13 +483,19 @@ static void refresh(void)
                 break;
             }
         }
+        if (s_set.ha.host[0] && s_ml->muse_prio_known) {
+            st.ha_region = s_ml->muse_prio_region;   /* Home Assistant's home DERP region, as the netmap has it */
+        }
+        /* Each region the relay connects to, once it's there: the home is Home Assistant's whenever the
+         * netmap gives it (MicroLink's priority peer), else the nearest MicroLink found. */
+        uint16_t relay = s_ml->muse_derp_region;
+        if (relay && relay == st.derp && relay != s_relay) {
+            s_relay = relay;
+            ESP_LOGI(TAG, "relay: DERP region %u (%s), %s", relay, st.derp_code[0] ? st.derp_code : "-",
+                     relay == st.ha_region ? "Home Assistant's" : "the nearest");
+        }
     }
     ha_route(&st);
-    if (s_ml && s_ml->config.priority_peer_ip != st.ha_ip) {
-        /* MicroLink reads it each time a peer arrives (ml_wg_mgr.c), so a new ts.ha, or a name that
-         * has just resolved, gets Home Assistant its WireGuard slot without a restart. */
-        s_ml->config.priority_peer_ip = st.ha_ip;
-    }
 
     portENTER_CRITICAL(&s_lock);
     bool reachable = strcmp(st.ha_url, s_shown.ha_url) != 0;
@@ -582,6 +605,7 @@ static void stop_session(const char *why)
     wipe(s_auth, sizeof(s_auth));
     s_connected_once = false;
     s_down_since = 0;
+    s_relay = 0;
 }
 
 /* The key the session sends, as stored now (ts_next_way). Its own frame, gone before MicroLink's
@@ -628,7 +652,6 @@ static void start_session(void)
         .enable_derp = true,
         .enable_stun = true,
         .enable_disco = true,
-        .priority_peer_ip = s_set.ha.is_ip ? s_set.ha.ip : 0,   /* Home Assistant always gets a WireGuard slot */
         .disco_heartbeat_ms = DISCO_HEARTBEAT_MS,
         .stun_interval_ms = STUN_INTERVAL_MS,
         .ctrl_tls = CTRL_TLS,
@@ -653,6 +676,7 @@ static void start_session(void)
         return;
     }
     s_unsaved = false;
+    set_priority(ml);   /* Home Assistant: a WireGuard slot always, and the home DERP region its own */
     s_ml = ml;
     if (microlink_start(ml) != ESP_OK) {
         ESP_LOGE(TAG, "MicroLink's tasks didn't start");

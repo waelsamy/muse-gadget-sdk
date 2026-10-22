@@ -248,6 +248,12 @@ class SessionDecisions(unittest.TestCase):
     def test_a_ts_ha_name_gives_the_address_it_resolves_to(self):
         self.run_case(15)
 
+    def test_ts_ha_is_microlinks_priority_peer_found_in_the_whole_netmap(self):
+        self.run_case(18)
+
+    def test_the_relay_says_where_it_is_and_whether_its_home_assistants(self):
+        self.run_case(19)
+
     def test_a_connected_session_reconnects_by_itself(self):
         self.run_case(13)
 
@@ -278,9 +284,13 @@ class SessionDecisions(unittest.TestCase):
                       "ml_derp_region_t derp_regions[ML_MAX_DERP_REGIONS];", "uint8_t derp_region_count;",
                       "uint16_t derp_home_region;", "volatile uint8_t muse_reg;", "uint16_t region_id;",
                       "char code[8];", "microlink_state_t state;", "ml_peer_t peers[ML_MAX_PEERS];",
-                      "int wg_peer_index;"):
+                      "int wg_peer_index;", "volatile bool muse_prio_known;", "volatile uint16_t muse_prio_region;",
+                      "volatile uint16_t muse_derp_region;"):
             with self.subTest(field=field):
                 self.assertIn(field, real)
+        setter = "void muse_ml_set_priority(microlink_t *ml, uint32_t ip, const char *name);"
+        self.assertIn(setter, real)
+        self.assertIn(setter, fake)
         # The fake's peer table is as big as the Tailscale build's.
         self.assertIn("#define ML_MAX_PEERS            CONFIG_ML_MAX_PEERS\n", real)
         self.assertIn(f"#define ML_MAX_PEERS {FRAGMENT_KEYS['CONFIG_ML_MAX_PEERS']} ", fake)

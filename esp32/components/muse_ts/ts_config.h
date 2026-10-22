@@ -224,6 +224,7 @@ typedef struct {
     bool ha_is_ip;                  /* ts.ha is set, and an address rather than a name */
     uint32_t ha_ip;                 /* what it resolves to; 0: not (yet) */
     const char *ha_path;            /* "direct", "derp" or "absent" (not in the netmap); NULL: not set */
+    uint16_t ha_region;             /* its home DERP region in the netmap, which the panel's follows; 0: unknown */
     char ha_url[TS_URL_MAX];        /* what muse_ts_ha_url() hands out; "": nothing */
     char ha_tailnet[TS_URL_MAX];    /* what muse_ts_ha_tailnet_url() hands out; "": nothing */
     int64_t key_expiry;             /* the node key's expiry, Unix seconds; 0: none known */
@@ -231,7 +232,8 @@ typedef struct {
 } ts_status_t;
 
 /* The console's @ts JSON: Home Assistant's whether it's set, an address, resolved, how it's reached, whether
- * there's an endpoint and the tunnel carries it, never the address. Returns snprintf's length. */
+ * there's an endpoint and the tunnel carries it, its home DERP region, never the address. Returns snprintf's
+ * length. */
 int ts_status_json(const ts_status_t *s, char *out, size_t len);
 
 /* One line, for the BLE command's result: "connected 100.64.1.2 dbi 3 peers". */

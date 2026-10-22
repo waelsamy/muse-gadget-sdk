@@ -605,14 +605,14 @@ int ts_status_json(const ts_status_t *s, char *out, size_t len)
                     "{\"state\":\"%s\",\"enabled\":%s,\"key\":%s,\"joined\":%s,\"ip\":\"%s\",\"name\":\"%s\","
                     "\"derp\":{\"region\":%u,\"code\":\"%s\"},\"peers\":%d,"
                     "\"ha\":{\"set\":%s,\"address\":%s,\"resolved\":%s,\"peer\":\"%s\",\"endpoint\":%s,"
-                    "\"reachable\":%s},"
+                    "\"reachable\":%s,\"region\":%u},"
                     "\"clock\":%s,\"key_expiry\":%" PRId64 ","
                     "\"mem\":{\"internal\":%" PRIu32 ",\"internal_min\":%" PRIu32 ",\"psram\":%" PRIu32 "}}",
                     s->state ? s->state : "off", json_bool(s->enabled), json_bool(s->key), json_bool(s->joined), ip,
                     name, (unsigned)s->derp, code, s->peers, json_bool(s->ha[0]), json_bool(s->ha_is_ip),
                     json_bool(s->ha_ip), s->ha_path ? s->ha_path : "", json_bool(s->ha_tailnet[0]),
-                    json_bool(s->ha_url[0]), json_bool(s->clock), s->key_expiry, s->internal_free, s->internal_min,
-                    s->psram_free);
+                    json_bool(s->ha_url[0]), (unsigned)s->ha_region, json_bool(s->clock), s->key_expiry,
+                    s->internal_free, s->internal_min, s->psram_free);
 }
 
 int ts_status_line(const ts_status_t *s, char *out, size_t len)

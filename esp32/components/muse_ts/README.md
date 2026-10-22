@@ -76,7 +76,7 @@ the home pages' or MicroLink's) is named, never printed.
 Home Assistant already has the Tailscale add-on. Then:
 
 1. In Tailscale's admin console (Machines), note Home Assistant's 100.x
-   address (better than its MagicDNS name: Home Assistant, below), and turn
+   address or its machine name (MagicDNS: Home Assistant, below), and turn
    on "Disable key expiry" for it. From a
    phone on Tailscale with Wi-Fi off, check that `http://<that address>:8123`
    opens Home Assistant.
@@ -94,7 +94,7 @@ Home Assistant already has the Tailscale add-on. Then:
    characteristic takes the same text without it):
 
    ```
-   >ts.ha=100.101.102.103        # Home Assistant's tailnet address
+   >ts.ha=100.101.102.103        # Home Assistant's tailnet address or machine name
    >ts.authkey=tskey-auth-...    # never echoed
    >ts.status                    # until "connected"
    >ts.authkey=                  # once connected: the key isn't needed any more
@@ -132,7 +132,7 @@ key out of both the bin and the log.
 | Command | What it does | Answer |
 |---|---|---|
 | `ts.authkey=K` | saves the auth key (`tskey-`, letters, digits, `-`, `_`; 20 to 127 characters; not one of Tailscale's OAuth, API, SCIM or webhook secrets, which can't register a machine) and restarts the session with it, joined or not; empty clears it, and a panel that has joined stays on the tailnet with its node key | `ok: saved`, `ok: cleared`, `error: an OAuth or API secret, not an auth key`; never the key |
-| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address (better) or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none. Private, like `ha.remote`'s URL: logged and kept in the BLE status by its name alone | `ok: saved`, `ok: none`; never the address |
+| `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address or its MagicDNS name (the machine's name or the whole name), `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none. Private, like `ha.remote`'s URL: logged and kept in the BLE status by its name alone | `ok: saved`, `ok: none`; never the address |
 | `ts.name=N` | the panel's tailnet name (one DNS label, nothing like a secret: it's logged and sent to the control server); empty: `muse-p4-86-` and the end of its MAC | `ok`, `error: looks like a secret` |
 | `ts.up`, `ts.down` | on or off, kept across restarts | `ok` |
 | `ts.status` | the state; over serial `>ts.status` prints `@ts {json}` instead | `connected 100.x.y.z dbi 3 peers` (the panel's address masked, as in the log) |
@@ -156,10 +156,11 @@ again with), `node key expired` (only a new machine helps: `ts.forget`, then
 the panel knows of Home Assistant's address but never the address (`ha`:
 `set`, `address` for an address rather than a name, `resolved`, `peer`,
 how it's reached: `direct`, `derp`, or `absent` from the netmap,
-`endpoint`, whether ha.c has a tailnet URL, and `reachable`, whether the
-tunnel carries it), whether the clock is set, the node key's expiry, and
-free internal RAM and PSRAM. No secrets: the status has no field the key
-could go in.
+`endpoint`, whether ha.c has a tailnet URL, `reachable`, whether the
+tunnel carries it, and `region`, its home DERP region as the netmap has it,
+0 while that isn't known: The relay, below), whether the clock is set, the
+node key's expiry, and free internal RAM and PSRAM. No secrets: the status
+has no field the key could go in.
 
 ## Settings
 
@@ -309,13 +310,35 @@ The clock), the same in both builds.
   direct path for 15 s from its last answer, so one lost answer doesn't drop
   it to the DERP relay; a ping slower than that window would flap between the
   two.
+- **The relay.** MicroLink keeps one DERP connection, to its home region, and
+  sends every relayed packet, DISCO ping and CallMeMaybe through it, but a
+  DERP server hands a packet only to a client connected to it: Tailscale's
+  own clients connect to a peer's home region to reach it, and MicroLink
+  doesn't. So with Home Assistant homed in another region than the panel's
+  nearest, nothing the panel relayed reached it, and behind two NATs (a
+  phone's hotspot) no direct path could be set up either: the panel joined,
+  and every connection to Home Assistant over the tailnet failed. The panel's
+  home region follows Home Assistant's instead (Muse changes): at once when
+  its node is first found in the netmap, after that once the netmap has had
+  it in a new region for 10 s, at most once a minute, and back to the
+  nearest 10 minutes after it left the netmap (at once without `ts.ha`). The
+  relay moves there, the control server hears of it (PreferredDERP), so
+  every node sends to the panel there too, and Home Assistant gets a
+  CallMeMaybe with each round of direct-path probes and whenever the relay
+  connects, which has it open its own NAT toward the panel. `muse_ts` logs
+  each region the relay connects to (`relay: DERP region 3 (sin), Home
+  Assistant's`, or `the nearest`), `@ts`'s `derp` is the panel's home and
+  `ha`'s `region` Home Assistant's, and a relay that can't connect is tried
+  again every 30 s.
 - **Routing.** MicroLink's WireGuard netif takes 100.64.0.0/10 and nothing
   else, so only tailnet traffic goes through it and the default route stays
   on Wi-Fi. Peers get a /32 each: no subnet routes, which is why Home
   Assistant needs its own tailnet address. Home Assistant's node is
-  MicroLink's priority peer, which keeps its WireGuard slot in a full peer
-  table: set from `ts.ha` (or what its name resolves to) as it changes,
-  without a restart.
+  MicroLink's priority peer (`muse_ml_set_priority()`, a Muse change: `ts.ha`,
+  an address or a name, as it changes, without a restart): MicroLink looks
+  for it in every netmap, among all the tailnet's peers rather than the 16 it
+  holds, keeps it a WireGuard slot in a full peer table, and makes its home
+  DERP region the panel's (The relay).
 - **The route guard.** That netif exists only once a session has
   registered: not while the panel waits for the clock or joins at each
   start, not after `ts.down`, a refusal or a restart, not for the 100 ms a
@@ -367,12 +390,12 @@ does) are its own.
 
 - **The endpoint.** `muse_ts_ha_tailnet_url()` gives ha.c its
   `url_tailnet`, `http://<address>:<port>`: `ts.ha` when it's an address, or
-  the address a `ts.ha` name last resolved to among the tunnel's peers (a
-  name never goes to ha.c: the panel's own DNS would resolve it outside the
-  tunnel). It stays while the tunnel comes and goes. A new one, another
-  `ts.ha` or a name that resolves elsewhere, starts ha.c over as any
-  settings change does (ha.h has no setter): one reconnect, local first, and
-  one catalogue hand-off.
+  the address a `ts.ha` name last resolved to in the netmap (a name never
+  goes to ha.c: the panel's own DNS would resolve it outside the tunnel). It
+  stays while the tunnel comes and goes. A new one, another `ts.ha` or a
+  name that resolves elsewhere, starts ha.c over as any settings change does
+  (ha.h has no setter): one reconnect, local first, and one catalogue
+  hand-off.
 - **The tunnel.** `muse_ts_ha_url()` answers that URL while MicroLink's
   WireGuard netif is up (as lwIP has it at that moment, not as of the
   `muse_ts` task's last pass) and Home Assistant's node is one of that
@@ -415,13 +438,16 @@ does) are its own.
   and MagicDNS name show masked too: `ts.status` answers `connected
   100.x.y.z ...`, and `@ts` has `100.x.y.z` and `x.ts.net`. To change it,
   set it again.
-- **Give `ts.ha` an address.** A MagicDNS name resolves only among the
-  peers MicroLink holds right then (`microlink_resolve()` looks at its active
-  WireGuard peers, `CONFIG_ML_MAX_PEERS` of them, 16 here, filled as the map
-  lists them), so on a bigger tailnet Home Assistant may never be among them,
-  and until it resolves there's no endpoint at all. An address is the
-  endpoint at once, and makes Home Assistant MicroLink's priority peer from
-  the first map, which keeps its WireGuard slot when the table is full.
+- **A name or an address.** `ts.ha` takes Home Assistant's 100.x address
+  or its MagicDNS name: the machine's name (`homeassistant`) or the whole
+  name, in any case, and only exactly (`tailscale-homeassistant` and
+  `homeassistant-2` are other machines). MicroLink looks for it in every
+  netmap as it reads it, among all the tailnet's peers, not only the 16 it
+  holds as WireGuard peers (`CONFIG_ML_MAX_PEERS`), so a name resolves on a
+  tailnet of any size with the first map, and follows Home Assistant to a new
+  address; an address is the endpoint before the first map. Either way Home
+  Assistant gets its WireGuard slot when the table is full, and the panel's
+  relay follows its region.
 - The Settings row says "Connected via Tailscale" while the panel is on
   the tailnet, and `@ha`'s `via` is `tailnet`. Without `ts.ha` ha.c has no
   tailnet, and everything is as without Tailscale.
@@ -508,6 +534,13 @@ None of this has run on a panel or against a tailnet yet:
 - the forwarding hook against a real packet from Muse's tunnel (the build
   test checks it's compiled into lwIP's `ip4.c`, and a host test checks its
   decisions);
+- the relay following Home Assistant's region (The relay): MicroLink's name
+  match, its hysteresis and its reading of the long poll's deltas run on the
+  host (`tests/ml_derp_follow_harness.c`, the deltas as tailcfg defines
+  them), and `muse_ts`'s side in the session harness, but no panel has moved
+  its relay yet, and what Tailscale's control server sends other nodes when
+  a node's home region changes (`PeersChangedPatch` or `PeersChanged`) hasn't
+  been captured;
 - the time floor across a real restart with the clock set back, a join that
   waits for the clock (the home pages' SNTP set it about 1.5 s after the IP
   on the 86 panel, so the wait hasn't been seen), and the add-on's networking

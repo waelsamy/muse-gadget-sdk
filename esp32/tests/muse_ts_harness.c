@@ -529,6 +529,7 @@ static void status_text(void)
         .ha_is_ip = true,
         .ha_ip = 0x64656667u,
         .ha_path = "direct",
+        .ha_region = 3,
         .ha_url = "http://100.101.102.103:8123",
         .ha_tailnet = "http://100.101.102.103:8123",
         .key_expiry = 1793000000,
@@ -543,14 +544,14 @@ static void status_text(void)
               "{\"state\":\"connected\",\"enabled\":true,\"key\":true,\"joined\":true,\"ip\":\"100.64.1.2\","
               "\"name\":\"muse-p4-86-a1b2c3.tail?1234?.ts.net\",\"derp\":{\"region\":24,\"code\":\"dbi\"},"
               "\"peers\":3,\"ha\":{\"set\":true,\"address\":true,\"resolved\":true,\"peer\":\"direct\","
-              "\"endpoint\":true,\"reachable\":true},"
+              "\"endpoint\":true,\"reachable\":true,\"region\":3},"
               "\"clock\":true,\"key_expiry\":1793000000,"
               "\"mem\":{\"internal\":123456,\"internal_min\":98765,\"psram\":30000000}}");
     CHECK(!strstr(out, "tskey") && !strstr(out, "100.101.102.103"));
     ts_status_t named = { .state = "connected", .ha = "homeassistant:8123", .ha_path = "absent" };
     ts_status_json(&named, out, sizeof(out));
     CHECK(strstr(out, "\"ha\":{\"set\":true,\"address\":false,\"resolved\":false,\"peer\":\"absent\","
-                      "\"endpoint\":false,\"reachable\":false}") && !strstr(out, "homeassistant"));
+                      "\"endpoint\":false,\"reachable\":false,\"region\":0}") && !strstr(out, "homeassistant"));
     char line[56];
     ts_status_line(&st, line, sizeof(line));
     CHECK_STR(line, "connected 100.64.1.2 dbi 3 peers");
@@ -560,7 +561,7 @@ static void status_text(void)
     CHECK(strstr(out, "\"state\":\"no auth key\",\"enabled\":false,\"key\":false"));
     CHECK(strstr(out, "\"ip\":\"\""));
     CHECK(strstr(out, "\"ha\":{\"set\":false,\"address\":false,\"resolved\":false,\"peer\":\"\","
-                      "\"endpoint\":false,\"reachable\":false}"));
+                      "\"endpoint\":false,\"reachable\":false,\"region\":0}"));
     CHECK(strstr(out, "\"clock\":false,"));
     ts_status_line(&off, line, sizeof(line));
     CHECK_STR(line, "no auth key");
@@ -572,8 +573,8 @@ static void status_text(void)
     ts_status_t longest = {
         .state = "waiting for approval", .enabled = true, .key = true, .joined = true, .clock = true,
         .ip = 0x647FFFFFu, .derp = 65535, .derp_code = "abcdefg", .peers = -2147483647, .ha_ip = 0x647FFFFFu,
-        .ha_path = "absent", .key_expiry = INT64_MIN, .internal_free = UINT32_MAX, .internal_min = UINT32_MAX,
-        .psram_free = UINT32_MAX,
+        .ha_path = "absent", .ha_region = 65535, .key_expiry = INT64_MIN, .internal_free = UINT32_MAX,
+        .internal_min = UINT32_MAX, .psram_free = UINT32_MAX,
     };
     memset(longest.name, 'n', sizeof(longest.name) - 1);
     memset(longest.ha, 'h', sizeof(longest.ha) - 1);
