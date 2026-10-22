@@ -1,0 +1,76 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// A Wi-Fi network's access points (a mesh has several, one BSSID each):
+// which one to join, when to move to another, and the radio's line for the
+// serial console. wifi_mgr.c feeds it scans and the station's signal; it has
+// no ESP-IDF calls of its own, so the host tests run it as it is.
+
+// One access point, as a scan or the station saw it.
+typedef struct {
+    uint8_t bssid[6];
+    int8_t rssi;
+    uint8_t channel;
+} wifi_radio_ap_t;
+
+// The strongest of n access points (its index; the first of equals), or -1
+// for none.
+int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n);
+
+// Moving off a weak access point: once the joined one's signal has stayed
+// below WIFI_RADIO_ROAM_FLOOR_DBM for WIFI_RADIO_ROAM_LOW_US, look for one
+// at least WIFI_RADIO_ROAM_GAIN_DB stronger, and look (so move) at most once
+// every WIFI_RADIO_ROAM_EVERY_US.
+#define WIFI_RADIO_ROAM_FLOOR_DBM (-70)
+#define WIFI_RADIO_ROAM_GAIN_DB   10
+#define WIFI_RADIO_ROAM_LOW_US    (60LL * 1000 * 1000)
+#define WIFI_RADIO_ROAM_EVERY_US  (5LL * 60 * 1000 * 1000)
+
+typedef struct {
+    int64_t low_since;  // when the signal went below the floor; 0 while above it
+    int64_t looked;     // the last look; 0 before the first
+} wifi_radio_roam_t;
+
+// The joined access point's signal now (now: microseconds of uptime, above
+// 0). True when it's time to look for a stronger one, which counts as the
+// look.
+bool wifi_radio_roam_due(wifi_radio_roam_t *roam, int8_t rssi, int64_t now);
+
+// Off Wi-Fi: the signal's time below the floor starts over on the next join.
+void wifi_radio_roam_away(wifi_radio_roam_t *roam);
+
+// From a look's scan, the access point to move to (its index), or -1 to stay:
+// the strongest other one at least WIFI_RADIO_ROAM_GAIN_DB stronger than the
+// joined one (joined: its BSSID), taking the better of rssi, the station's
+// reading, and the scan's own reading of it.
+int wifi_radio_roam_pick(const wifi_radio_ap_t *aps, int n, const uint8_t joined[6], int8_t rssi);
+
+// The radio for the serial console's >status: the power save mode (ps, a
+// wifi_ps_type_t, or -1 when it couldn't be read) and the joined access
+// point (NULL off Wi-Fi), as
+// {"ps":"none","rssi":-52,"channel":6,"bssid":"aa:bb:cc:dd:ee:ff"}, with 0, 0
+// and "" off Wi-Fi. Returns snprintf()'s count.
+int wifi_radio_json(char *out, size_t len, int ps, const wifi_radio_ap_t *joined);
+
+// Access points for the log, in their order: "aa:bb:cc:dd:ee:ff ch6 -52, ...",
+// as many as fit. Returns out.
+const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n);
