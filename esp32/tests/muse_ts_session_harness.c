@@ -758,7 +758,7 @@ static void first_join(void)
     connect_session();
     step();
     CHECK(stored_u8(TS_KEY_JOINED) == 1);
-    CHECK(logged("on the tailnet: 100.64.1.2"));
+    CHECK(logged("on the tailnet: 100.x.y.z, 0 peers"));   /* the panel's own address masked */
     CHECK_STR(state(), "connected 100.64.1.2 - 0 peers");
     CHECK_STR(command("ts.name", "kitchen"), "ok");   /* a restart, on the node key */
     step();
@@ -799,7 +799,7 @@ static void not_joined_yet(void)
     ml.last->muse_reg = ML_REG_OK;         /* approved: MicroLink read it in a map */
     step();
     CHECK(stored_u8(TS_KEY_JOINED) == 1);
-    CHECK(logged("on the tailnet: 100.64.1.2"));
+    CHECK(logged("on the tailnet: 100.x.y.z, 0 peers"));
     CHECK_STR(state(), "connected 100.64.1.2 - 0 peers");
 }
 
@@ -1471,6 +1471,7 @@ int main(int argc, char **argv)
     case 19: relay_follows_home_assistant(); break;
     default: return 2;
     }
+    CHECK(!logged("100.64.1.2"));   /* never the panel's own tailnet address in the log */
     for (size_t i = 0; i + 8 <= sizeof(KEY) - 1; i++) {   /* no piece of a key in any log line */
         char piece[9];
         memcpy(piece, KEY + i, 8);

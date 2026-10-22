@@ -435,9 +435,10 @@ does) are its own.
   lines that name a peer by its MagicDNS name or address (a full peer table,
   no usable path to it) log at info, which only a
   `CONFIG_MUSE_HOME_TS_VERBOSE` build has. The panel's own tailnet address
-  and MagicDNS name show masked too: `ts.status` answers `connected
-  100.x.y.z ...`, and `@ts` has `100.x.y.z` and `x.ts.net`. To change it,
-  set it again.
+  and MagicDNS name show masked too: `muse_ts` logs `on the tailnet:
+  100.x.y.z, 3 peers` once a session connects, `ts.status` answers
+  `connected 100.x.y.z ...`, and `@ts` has `100.x.y.z` and `x.ts.net`. To
+  change it, set it again.
 - **A name or an address.** `ts.ha` takes Home Assistant's 100.x address
   or its MagicDNS name: the machine's name (`homeassistant`) or the whole
   name, in any case, and only exactly (`tailscale-homeassistant` and

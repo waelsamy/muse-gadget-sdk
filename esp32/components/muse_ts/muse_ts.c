@@ -804,9 +804,10 @@ static void reconcile(void)
         if (!s_connected_once) {
             s_connected_once = true;
             joined();
-            char ip[16];
-            ts_ip_str(microlink_get_vpn_ip(s_ml), ip);
-            ESP_LOGI(TAG, "on the tailnet: %s, %d peers", ip, microlink_get_peer_count(s_ml));
+            /* Masked, as ts.status and @ts show it: the panel's own tailnet address is private too. */
+            ESP_LOGI(TAG, "on the tailnet: %s, %d peers",
+                     ts_ip_in_tailnet(microlink_get_vpn_ip(s_ml)) ? "100.x.y.z" : "x.x.x.x",
+                     microlink_get_peer_count(s_ml));
             log_memory("connected");
             s_mem_at = t;
         }
