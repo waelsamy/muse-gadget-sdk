@@ -67,10 +67,17 @@ void muse_home_set_edge_cb(muse_home_edge_cb_t cb);
 void muse_home_show(muse_home_page_t page, bool anim);
 muse_home_page_t muse_home_page(void);
 
+typedef enum {
+    MUSE_HOME_WIFI_DOWN,      /* off, nothing saved, none in range, or a join failed */
+    MUSE_HOME_WIFI_JOINING,
+    MUSE_HOME_WIFI_UP,
+} muse_home_wifi_t;
+
 /* Muse's settings shown on the Settings page: screen brightness (percent, -1
- * to leave it) and the Wi-Fi signal (dBm, 0 when not connected). Cheap when
- * nothing changed. */
-void muse_home_set_status(int brightness, int rssi);
+ * to leave it) and its Wi-Fi: joined or joining, the network's name (an
+ * SSID, any bytes: the page escapes and cuts it to fit) and the signal (dBm,
+ * 0 when not connected). Cheap when nothing changed. */
+void muse_home_set_status(int brightness, muse_home_wifi_t wifi, const char *ssid, int rssi);
 /* Minutes since midnight for the Home header's clock; negative: no time shown
  * (the pages start so, until the clock is set: muse_home_clock_minutes()). */
 void muse_home_set_clock(int minutes);

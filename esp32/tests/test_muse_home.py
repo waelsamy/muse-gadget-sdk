@@ -88,13 +88,16 @@ void lv_timer_delete(lv_timer_t *t);
 typedef struct lv_observer_t lv_observer_t;
 typedef struct lv_subject_t lv_subject_t;
 typedef void (*lv_observer_cb_t)(lv_observer_t *o, lv_subject_t *s);
-struct lv_subject_t { int32_t v; lv_observer_t *obs[8]; };
-typedef enum { LV_SUBJECT_TYPE_INT } lv_subject_type_t;
+struct lv_subject_t { int32_t v; lv_observer_t *obs[8]; char *str; size_t size; };
+typedef enum { LV_SUBJECT_TYPE_INT, LV_SUBJECT_TYPE_STRING } lv_subject_type_t;
 extern bool on_lvgl_task;
 extern int subject_calls_off_task, subject_sets;
 lv_subject_t *lv_subject_create(lv_subject_type_t type);
 int32_t lv_subject_get_int(lv_subject_t *s);
 void lv_subject_set_int(lv_subject_t *s, int32_t v);
+void lv_subject_set_string_buffer_static(lv_subject_t *s, char *buf, char *prev_buf, size_t size);
+void lv_subject_set_string(lv_subject_t *s, const char *v);
+const char *lv_subject_get_string(lv_subject_t *s);
 lv_observer_t *lv_subject_add_observer(lv_subject_t *s, lv_observer_cb_t cb, void *user_data);
 void lv_observer_delete(lv_observer_t *o);
 uint32_t lv_tick_get(void);
@@ -219,6 +222,22 @@ void lv_subject_set_int(lv_subject_t *s, int32_t v) {
         if (s->obs[i]) s->obs[i]->cb(s->obs[i], s);
     }
 }
+void lv_subject_set_string_buffer_static(lv_subject_t *s, char *buf, char *prev_buf, size_t size) {
+    (void)prev_buf;
+    s->str = buf;
+    s->size = size;
+    buf[0] = '\0';
+}
+void lv_subject_set_string(lv_subject_t *s, const char *v) {
+    subject_calls_off_task += !on_lvgl_task;
+    if (!strcmp(s->str, v)) return;
+    subject_sets++;
+    lv_strlcpy(s->str, v, s->size);
+    for (int i = 0; i < 8; i++) {
+        if (s->obs[i]) s->obs[i]->cb(s->obs[i], s);
+    }
+}
+const char *lv_subject_get_string(lv_subject_t *s) { subject_calls_off_task += !on_lvgl_task; return s->str; }
 lv_observer_t *lv_subject_add_observer(lv_subject_t *s, lv_observer_cb_t cb, void *user_data) {
     (void)user_data;
     lv_observer_t *o = calloc(1, sizeof(*o));
@@ -3622,6 +3641,8 @@ typedef enum {
 } presence_state_t;
 typedef void (*assist_talk_cb_t)(bool down);
 extern lv_subject_t *model_brightness, *model_wifi_rssi, *model_clock_min;
+typedef enum { MODEL_WIFI_DOWN, MODEL_WIFI_JOINING, MODEL_WIFI_UP } model_wifi_t;
+void model_set_wifi(model_wifi_t state, const char *name, int32_t rssi);
 lv_display_t *lv_obj_get_display(const lv_obj_t *obj);
 int32_t lv_display_get_horizontal_resolution(const lv_display_t *disp);
 int32_t lv_display_get_vertical_resolution(const lv_display_t *disp);
@@ -3691,6 +3712,13 @@ size_t cache_mem_bytes(void) { return 0; }
 void nav_start(nav_id_t id) { (void)id; }
 void nav_set_edge_cb(nav_edge_cb_t cb) { (void)cb; }
 nav_id_t nav_current(void) { return NAV_HOME; }
+static struct { int calls; model_wifi_t state; char name[40]; int32_t rssi; } wifi_set;
+void model_set_wifi(model_wifi_t state, const char *name, int32_t rssi) {
+    wifi_set.calls++;
+    wifi_set.state = state;
+    snprintf(wifi_set.name, sizeof(wifi_set.name), "%s", name);
+    wifi_set.rssi = rssi;
+}
 
 /* What the pages were told, in order: N nav_set_active, A assist_set_active, H assist_hide, G nav_goto. */
 static char order[64];
@@ -3818,9 +3846,31 @@ static void off_leaves_assist_alone(void) {
 }
 #endif
 
+/* Muse's Wi-Fi reaches the Settings page's row once the pages are ready: joined, joining or down, the network's name
+ * as it is and the signal. */
+static void status_hands_wifi_over(void) {
+    muse_home_set_status(70, MUSE_HOME_WIFI_UP, "Home Net", -54);
+    assert(wifi_set.calls == 0 && brightness.v == 0);
+    bake();
+    static const struct { muse_home_wifi_t wifi; model_wifi_t state; const char *ssid; int rssi; } map[] = {
+        { MUSE_HOME_WIFI_UP, MODEL_WIFI_UP, "Home Net", -54 },
+        { MUSE_HOME_WIFI_JOINING, MODEL_WIFI_JOINING, "Joe's Caf\xc3\xa9", 0 },
+        { MUSE_HOME_WIFI_DOWN, MODEL_WIFI_DOWN, "", 0 },
+        { MUSE_HOME_WIFI_UP, MODEL_WIFI_UP, "Home\nNet", -71 },
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        muse_home_set_status(-1, map[i].wifi, map[i].ssid, map[i].rssi);
+        assert(wifi_set.calls == (int)i + 1 && wifi_set.state == map[i].state && !strcmp(wifi_set.name, map[i].ssid));
+        assert(wifi_set.rssi == map[i].rssi);
+    }
+    muse_home_set_status(70, MUSE_HOME_WIFI_UP, "Home Net", -54);
+    assert(brightness.v == 70);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
+    case 20: status_hands_wifi_over(); break;
 #if CONFIG_MUSE_HOME_ASSIST
     case 0: init_hands_over(); break;
     case 1: active_needs_both(); break;
@@ -4133,6 +4183,15 @@ class HomeAssist(unittest.TestCase):
 
     def test_showing_a_page_hides_the_sheet_first(self):
         self.run_case(self.on, 3)
+
+    def test_muses_wifi_reaches_the_settings_row_once_the_pages_are_ready(self):
+        for binary in (self.on, self.off):
+            self.run_case(binary, 20)
+        # muse_ui.c hands over Muse's state, its network's name and, joined, the signal.
+        self.assertRegex(self.ui, r"muse_home_wifi_t wifi = w\.state == MUSE_WIFI_CONNECTED \? MUSE_HOME_WIFI_UP :\n"
+                                  r"\s+w\.state == MUSE_WIFI_CONNECTING \? MUSE_HOME_WIFI_JOINING : MUSE_HOME_WIFI_DOWN;\n"
+                                  r"\s+muse_home_set_status\(brightness, wifi, w\.ssid, "
+                                  r"w\.state == MUSE_WIFI_CONNECTED \? w\.rssi : 0\);")
 
     def test_with_assist_off_the_sheet_never_shows(self):
         self.run_case(self.off, 10)

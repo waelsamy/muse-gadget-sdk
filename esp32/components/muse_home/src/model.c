@@ -46,6 +46,8 @@ lv_subject_t * model_hvac_action;
 lv_subject_t * model_climate;
 lv_subject_t * model_climate_avail;
 lv_subject_t * model_wifi_rssi;
+lv_subject_t * model_wifi;
+lv_subject_t * model_wifi_name;
 lv_subject_t * model_power_w;
 lv_subject_t * model_clock_min;
 lv_subject_t * model_local_ctrl;
@@ -68,6 +70,7 @@ static char (*names)[HA_NAME_MAX];
 static pend_t * pend;
 static area_t areas[MODEL_AREAS_MAX];
 static int areas_n;
+static char wifi_name[MODEL_WIFI_NAME_MAX + 1], wifi_name_prev[MODEL_WIFI_NAME_MAX + 1];
 static char default_id[HA_ID_MAX];
 static int default_room = MODEL_ROOM_PANEL;
 static uint32_t revision;
@@ -589,6 +592,13 @@ void model_set_link_via(model_via_t via)
     set_int(model_link_via, via);
 }
 
+void model_set_wifi(model_wifi_t state, const char * name, int32_t rssi)
+{
+    lv_subject_set_string(model_wifi_name, name ? name : "");
+    set_int(model_wifi_rssi, rssi);
+    set_int(model_wifi, state);
+}
+
 void model_set_local_state(entity_t * e, int32_t on, int32_t level)
 {
     if(level >= 0) set_int(e->level, level);
@@ -731,6 +741,9 @@ void model_init(void)
     model_climate = int_subject();
     model_climate_avail = int_subject();
     model_wifi_rssi = int_subject();
+    model_wifi = int_subject();
+    model_wifi_name = lv_subject_create(LV_SUBJECT_TYPE_STRING);
+    lv_subject_set_string_buffer_static(model_wifi_name, wifi_name, wifi_name_prev, sizeof(wifi_name));
     model_power_w = int_subject();
     model_clock_min = int_subject();
     model_local_ctrl = int_subject();

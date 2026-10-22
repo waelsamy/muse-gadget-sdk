@@ -1461,7 +1461,9 @@ static void update_chrome(float now)
         /* Not while the slider's value waits to be saved: Muse's clamped one
          * would leave the label and the knob apart. */
         int brightness = s_home_brightness >= 0 ? -1 : muse_settings_brightness();
-        muse_home_set_status(brightness, w.state == MUSE_WIFI_CONNECTED ? w.rssi : 0);
+        muse_home_wifi_t wifi = w.state == MUSE_WIFI_CONNECTED ? MUSE_HOME_WIFI_UP :
+                                w.state == MUSE_WIFI_CONNECTING ? MUSE_HOME_WIFI_JOINING : MUSE_HOME_WIFI_DOWN;
+        muse_home_set_status(brightness, wifi, w.ssid, w.state == MUSE_WIFI_CONNECTED ? w.rssi : 0);
 #if !CONFIG_MUSE_BOARD_SIMULATOR
         muse_home_set_clock(muse_home_clock_minutes());   /* no time until SNTP has set the clock */
 #endif

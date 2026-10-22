@@ -64,6 +64,14 @@ typedef enum {
     MODEL_VIA_TAILNET,      /* Home Assistant's tailnet address, through Tailscale */
 } model_via_t;
 
+/* The panel's Wi-Fi, as its backend reports it (the Settings page's Wi-Fi row). */
+typedef enum {
+    MODEL_WIFI_DOWN,        /* not connected: off, nothing saved, no saved network in range, or a join failed */
+    MODEL_WIFI_JOINING,
+    MODEL_WIFI_UP,
+} model_wifi_t;
+#define MODEL_WIFI_NAME_MAX 32   /* an SSID's bytes */
+
 /* Entity flags: HA_F_* (ha.h). */
 typedef struct {
     const char * id;      /* Home Assistant entity id: "light.ceiling", "switch.coffee" */
@@ -117,6 +125,8 @@ extern lv_subject_t * model_hvac_action;  /* shown room's climate: ha_action_t *
 extern lv_subject_t * model_climate;      /* slot of the shown room's climate, -1 none (changes with room or AC) */
 extern lv_subject_t * model_climate_avail;/* MODEL_OK / UNAVAILABLE / UNKNOWN of that climate */
 extern lv_subject_t * model_wifi_rssi;    /* dBm, -71..-46, 1 Hz random walk; 0: not connected */
+extern lv_subject_t * model_wifi;         /* model_wifi_t */
+extern lv_subject_t * model_wifi_name;    /* string: the network's name as it is, any bytes; "" not known */
 extern lv_subject_t * model_power_w;      /* W; -1: the backend has no power figure */
 extern lv_subject_t * model_clock_min;    /* minutes since midnight; < 0: not known yet, no time shown */
 extern lv_subject_t * model_local_ctrl;   /* int 0/1 */
@@ -195,5 +205,8 @@ void model_apply_state(const ha_state_t * st);
 void model_apply_result(uint32_t tag, bool ok);
 void model_set_link(model_link_t link, int32_t count);
 void model_set_link_via(model_via_t via);   /* MODEL_VIA_NONE until a backend sets it */
+/* The panel's Wi-Fi: its state, the network's name (an SSID, cut at MODEL_WIFI_NAME_MAX bytes; "" or NULL not
+ * known) and its signal in dBm (0 while not connected). */
+void model_set_wifi(model_wifi_t state, const char * name, int32_t rssi);
 void model_set_default_room_id(const char * area_id); /* the setting, before or after the catalogue */
 void model_set_local_state(entity_t * e, int32_t on, int32_t level);   /* a local's backend: its confirmed state */

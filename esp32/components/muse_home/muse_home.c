@@ -166,7 +166,7 @@ muse_home_page_t muse_home_page(void)
     return (muse_home_page_t)nav_current();
 }
 
-void muse_home_set_status(int brightness, int rssi)
+void muse_home_set_status(int brightness, muse_home_wifi_t wifi, const char *ssid, int rssi)
 {
     if (!s_ready) {
         return;
@@ -175,9 +175,8 @@ void muse_home_set_status(int brightness, int rssi)
         s_shown_brightness = brightness;
         lv_subject_set_int(model_brightness, brightness);
     }
-    if (rssi != lv_subject_get_int(model_wifi_rssi)) {
-        lv_subject_set_int(model_wifi_rssi, rssi);
-    }
+    model_set_wifi(wifi == MUSE_HOME_WIFI_UP ? MODEL_WIFI_UP : wifi == MUSE_HOME_WIFI_JOINING ? MODEL_WIFI_JOINING :
+                   MODEL_WIFI_DOWN, ssid, rssi);
 }
 
 void muse_home_set_clock(int minutes)

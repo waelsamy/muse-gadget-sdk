@@ -21,9 +21,10 @@
  * and a 40 px (portrait 44) Lottie (recoloured to the app's green) that plays once per live and is idle otherwise (R10).
  * Every change while parked is reported to nav (nav_mark_dirty), which keeps the page snapshot in step.
  *
- * Group 1 (HA_SPEC 7.4): Wi-Fi; Home Assistant (the link's state, its endpoint when a fallback, the tailnet or the
- * remote, is configured, and a coloured dot; a tap retries while offline or after a rejected token); Room (the panel's
- * own room: a tap opens the room picker in "set default" mode).
+ * Group 1 (HA_SPEC 7.4): Wi-Fi (the network's name from the backend, escaped and cut to fit, and the link's state);
+ * Home Assistant (the link's state, its endpoint when a fallback, the tailnet or the remote, is configured, and a
+ * coloured dot; a tap retries while offline or after a rejected token); Room (the panel's own room: a tap opens the
+ * room picker in "set default" mode).
  */
 #include "ui.h"
 #include "src/widgets/lottie/lv_lottie_private.h"
@@ -125,14 +126,65 @@ static void label_mark_set(lv_obj_t * label, const char * text)
     nav_mark_dirty(NAV_SETTINGS, label);
 }
 
-static void rssi_observer_cb(lv_observer_t * o, lv_subject_t * s)
+/* A network's name as the Wi-Fi row shows it: an SSID is up to 32 bytes of anything. Well-formed UTF-8 is kept; a
+ * control character, or a byte that isn't part of a well-formed character, shows as "?", so the row stays one line. */
+static void wifi_name_escape(char * out, size_t cap, const char * name)
 {
-    int32_t rssi = lv_subject_get_int(s);
-    char buf[64];
-    if(rssi == 0) lv_snprintf(buf, sizeof(buf), "Not connected");
-    else lv_snprintf(buf, sizeof(buf), "Home-5G \xc2\xb7 connected \xc2\xb7 %d dBm", (int)rssi);
+    static const uint32_t least[] = { 0, 0, 0x80, 0x800, 0x10000 };   /* below it, an overlong form */
+    size_t o = 0;
+    for(const uint8_t * s = (const uint8_t *)name; *s;) {
+        size_t n = *s < 0x80 ? 1 : (*s & 0xe0) == 0xc0 ? 2 : (*s & 0xf0) == 0xe0 ? 3 : (*s & 0xf8) == 0xf0 ? 4 : 0;
+        uint32_t c = n == 1 ? *s : *s & (0x7f >> n);
+        for(size_t k = 1; k < n; k++) {
+            if((s[k] & 0xc0) != 0x80) {
+                n = 0;
+                break;
+            }
+            c = c << 6 | (s[k] & 0x3f);
+        }
+        bool shown = n && c >= least[n] && c <= 0x10ffff && (c < 0xd800 || c > 0xdfff) && c >= 0x20 &&
+                     (c < 0x7f || c >= 0xa0);
+        if(o + (shown ? n : 1) >= cap) break;
+        if(shown) lv_memcpy(out + o, s, n);
+        else out[o] = '?';
+        o += shown ? n : 1;
+        s += n ? n : 1;
+    }
+    out[o] = '\0';
+}
+
+/* "name · state" in out, the name cut with an ellipsis, by whole characters, until the text fits the value's column. */
+static void wifi_text_fit(char * out, size_t cap, const char * name, const char * state)
+{
+    lv_obj_update_layout(lbl_wifi);   /* the column's width, before the page is first drawn too */
+    int32_t room = lv_obj_get_content_width(lv_obj_get_parent(lbl_wifi));
+    const lv_font_t * font = lv_obj_get_style_text_font(lbl_wifi, LV_PART_MAIN);
+    int32_t space = lv_obj_get_style_text_letter_space(lbl_wifi, LV_PART_MAIN);
+    size_t len = lv_strlen(name), n = len;
+    for(;;) {
+        lv_snprintf(out, cap, "%.*s%s \xc2\xb7 %s", (int)n, name, n < len ? "\xe2\x80\xa6" : "", state);
+        lv_point_t sz;
+        lv_text_get_size(&sz, out, font, space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if(sz.x <= room || n == 0) return;
+        do n--; while(n > 0 && ((uint8_t)name[n] & 0xc0) == 0x80);
+    }
+}
+
+/* The Wi-Fi row: the network's name and the link's state, on one line (a name too long for it is cut, the state
+ * kept), and the signal's bars while connected. */
+static void wifi_observer_cb(lv_observer_t * o, lv_subject_t * s)
+{
+    int32_t wifi = lv_subject_get_int(model_wifi);
+    int32_t rssi = lv_subject_get_int(model_wifi_rssi);
+    char name[MODEL_WIFI_NAME_MAX + 1], state[32], buf[96];
+    if(wifi == MODEL_WIFI_UP && rssi) lv_snprintf(state, sizeof(state), "connected \xc2\xb7 %d dBm", (int)rssi);
+    else lv_snprintf(state, sizeof(state), "%s", wifi == MODEL_WIFI_UP ? "connected" : "connecting\xe2\x80\xa6");
+    wifi_name_escape(name, sizeof(name), lv_subject_get_string(model_wifi_name));
+    if(wifi == MODEL_WIFI_DOWN) lv_snprintf(buf, sizeof(buf), "Not connected");
+    else if(name[0]) wifi_text_fit(buf, sizeof(buf), name, state);
+    else lv_snprintf(buf, sizeof(buf), "C%s", state + 1);   /* "Connected · -54 dBm", "Connecting…" */
     label_mark_set(lbl_wifi, buf);
-    int32_t level = rssi == 0 ? 0 : rssi > -55 ? 4 : rssi > -62 ? 3 : rssi > -68 ? 2 : 1;
+    int32_t level = wifi != MODEL_WIFI_UP || rssi == 0 ? 0 : rssi > -55 ? 4 : rssi > -62 ? 3 : rssi > -68 ? 2 : 1;
     if(level == bars_level) return;
     bars_level = level;
     for(int i = 0; i < 4; i++) lv_obj_set_style_bg_opa(bars[i], i < level ? LV_OPA_COVER : 60, 0);
@@ -395,7 +447,9 @@ static void group_network_create(lv_obj_t * screen)
     lv_obj_t * wifi = row_create(g, &B_WIFI, "Wi-Fi", &lbl_wifi);
     wifi_bars_create(wifi);
     sep_add(wifi, S(24), S(ROW_H));
-    lv_subject_add_observer_obj(model_wifi_rssi, rssi_observer_cb, lbl_wifi, NULL);
+    lv_subject_add_observer_obj(model_wifi, wifi_observer_cb, lbl_wifi, NULL);
+    lv_subject_add_observer_obj(model_wifi_name, wifi_observer_cb, lbl_wifi, NULL);
+    lv_subject_add_observer_obj(model_wifi_rssi, wifi_observer_cb, lbl_wifi, NULL);
 
     lv_obj_t * ha = row_create(g, &B_HA, "Home Assistant", &lbl_ha);
     status_dot_create(ha);
