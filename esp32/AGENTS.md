@@ -229,8 +229,10 @@ panel, but without touch input, a voice turn or the relays switching.
   alone and every channel only when the strongest one there is weaker than
   -65 dBm: every channel's probe adds about 1.4 s, so don't make it run on
   every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs each association
-  (`link.wifi: associated with <bssid> ch6 (rssi -50)`) and has `>status`
-  print an `@radio` line. Both need the P4 target, and
+  (`link.wifi: associated with xx:xx:xx:dd:ee:ff ch6 (rssi -50)`) and has
+  `>status` print an `@radio` line with the whole BSSID. A BSSID in a
+  `link.*` line shows its last three octets only (`WIFI_RADIO_LOG_BSSID`):
+  bug reports upload those lines. Both need the P4 target, and
   their code in `main/wifi_mgr.c` sits below `wifi_mgr_init()`'s
   `ESP_ERROR_CHECK`s: the other boards compile that file, and a line added
   above a check changes the line number it compiles into their images

@@ -85,6 +85,13 @@ int wifi_radio_roam_pick(const wifi_radio_ap_t *aps, int n, const uint8_t joined
 // and "" off Wi-Fi. Returns snprintf()'s count.
 int wifi_radio_json(char *out, size_t len, int ps, const wifi_radio_ap_t *joined);
 
-// Access points for the log, in their order: "aa:bb:cc:dd:ee:ff ch6 -52, ...",
+// A BSSID in Link's log (link.*, which a bug report uploads): its last three
+// octets tell a home's access points apart, where all six of two or more of
+// them would let a Wi-Fi geolocation service place the home. The @radio
+// line has the joined one's whole BSSID.
+#define WIFI_RADIO_LOG_BSSID "xx:xx:xx:%02x:%02x:%02x"
+#define WIFI_RADIO_LOG_BSSID_ARGS(b) (b)[3], (b)[4], (b)[5]
+
+// Access points for the log, in their order: "xx:xx:xx:dd:ee:ff ch6 -52, ...",
 // as many as fit. Returns out.
 const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *aps, int n);

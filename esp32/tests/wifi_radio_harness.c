@@ -184,14 +184,14 @@ static void aps_text(void) {
     char out[200];
     wifi_radio_ap_t aps[] = {ROUTER, POINT, FAR};
     wifi_radio_aps_text(out, sizeof(out), aps, 3);
-    CHECK(strcmp(out, "aa:bb:cc:00:00:01 ch6 -47, aa:bb:cc:00:00:02 ch6 -52, aa:bb:cc:00:00:03 ch11 -80") == 0,
+    CHECK(strcmp(out, "xx:xx:xx:00:00:01 ch6 -47, xx:xx:xx:00:00:02 ch6 -52, xx:xx:xx:00:00:03 ch11 -80") == 0,
           "%s", out);
     CHECK(wifi_radio_aps_text(out, sizeof(out), aps, 0) == out && out[0] == '\0', "none");
 
     // As many as fit, whole.
     char small[40];
     wifi_radio_aps_text(small, sizeof(small), aps, 3);
-    CHECK(strcmp(small, "aa:bb:cc:00:00:01 ch6 -47") == 0, "%s", small);
+    CHECK(strcmp(small, "xx:xx:xx:00:00:01 ch6 -47") == 0, "%s", small);
     char tiny[8];
     wifi_radio_aps_text(tiny, sizeof(tiny), aps, 3);
     CHECK(tiny[0] == '\0', "none fits: %s", tiny);

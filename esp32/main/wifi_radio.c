@@ -99,8 +99,8 @@ const char *wifi_radio_aps_text(char *out, size_t len, const wifi_radio_ap_t *ap
     if (len) out[0] = '\0';
     for (int i = 0; i < n; i++) {
         char one[40];
-        int w = snprintf(one, sizeof(one), "%s" BSSID_FMT " ch%u %d", i ? ", " : "",
-                         BSSID_ARGS(aps[i].bssid), (unsigned)aps[i].channel, aps[i].rssi);
+        int w = snprintf(one, sizeof(one), "%s" WIFI_RADIO_LOG_BSSID " ch%u %d", i ? ", " : "",
+                         WIFI_RADIO_LOG_BSSID_ARGS(aps[i].bssid), (unsigned)aps[i].channel, aps[i].rssi);
         if (w < 0 || used + (size_t)w >= len) break;
         memcpy(out + used, one, (size_t)w + 1);
         used += (size_t)w;

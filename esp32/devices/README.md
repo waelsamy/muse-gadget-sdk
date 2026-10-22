@@ -754,18 +754,22 @@ mesh), the panels choose between them with
   the one it left, then to the strongest there is, and keeps retrying as
   after any drop.
 - **The log** has each scan's access points, the one each join chose, each
-  association and each look for a stronger one:
+  association and each look for a stronger one, each access point by the
+  last three octets of its BSSID: `link.*` lines go into the support log a
+  bug report uploads, and two or more whole BSSIDs would place the home on
+  a Wi-Fi geolocation service's map:
 
   ```
-  link.wifi: 2 access points: aa:bb:cc:00:00:01 ch6 -50, aa:bb:cc:00:00:02 ch6 -71
-  link.wifi: joining access point aa:bb:cc:00:00:01 ch6 (rssi -50, seen 7 ms ago)
-  link.wifi: associated with aa:bb:cc:00:00:01 ch6 (rssi -50)
+  link.wifi: 2 access points: xx:xx:xx:00:00:01 ch6 -50, xx:xx:xx:00:00:02 ch6 -71
+  link.wifi: joining access point xx:xx:xx:00:00:01 ch6 (rssi -50, seen 7 ms ago)
+  link.wifi: associated with xx:xx:xx:00:00:01 ch6 (rssi -50)
   link.wifi: rssi -74 for a minute: looking for a stronger access point
-  link.wifi: staying on aa:bb:cc:00:00:01: none 10 dB stronger
+  link.wifi: staying on xx:xx:xx:00:00:01: none 10 dB stronger
   ```
 
-  and `>status` prints an `@radio` line before Muse's `@status`, with the
-  power save mode as the C6 reads it back, and 0, 0 and "" off Wi-Fi
+  `>status` prints an `@radio` line before Muse's `@status`, on the console
+  alone, with the joined access point's whole BSSID and the power save mode
+  as the C6 reads it back, and 0, 0 and "" off Wi-Fi
   (`CONFIG_HOMEHUB_WIFI_RADIO_STATUS`, on with the target):
   `@radio {"ps":"none","rssi":-50,"channel":6,"bssid":"aa:bb:cc:00:00:01"}`.
 

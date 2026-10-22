@@ -346,9 +346,9 @@ static bool choose_ap_locked(const char *ssid, wifi_config_t *wc) {
     memcpy(wc->sta.bssid, ap->bssid, sizeof(wc->sta.bssid));
     wc->sta.bssid_set = true;
     wc->sta.channel = ap->channel;
-    ESP_LOGI(TAG, "joining access point %02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d, seen %d ms ago)",
-             ap->bssid[0], ap->bssid[1], ap->bssid[2], ap->bssid[3], ap->bssid[4], ap->bssid[5],
-             ap->channel, ap->rssi, (int)((now - s_bssid_seen_us[i]) / 1000));
+    ESP_LOGI(TAG, "joining access point " WIFI_RADIO_LOG_BSSID " ch%u (rssi %d, seen %d ms ago)",
+             WIFI_RADIO_LOG_BSSID_ARGS(ap->bssid), ap->channel, ap->rssi,
+             (int)((now - s_bssid_seen_us[i]) / 1000));
     return true;
 }
 #endif
@@ -763,9 +763,8 @@ static void ap_event_handler(void *arg, esp_event_base_t base,
         const wifi_event_sta_connected_t *ev = data;
         wifi_ap_record_t ap;
         int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
-        ESP_LOGI(TAG, "associated with %02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d)",
-                 ev->bssid[0], ev->bssid[1], ev->bssid[2], ev->bssid[3], ev->bssid[4],
-                 ev->bssid[5], ev->channel, rssi);
+        ESP_LOGI(TAG, "associated with " WIFI_RADIO_LOG_BSSID " ch%u (rssi %d)",
+                 WIFI_RADIO_LOG_BSSID_ARGS(ev->bssid), ev->channel, rssi);
     }
 #endif
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
@@ -874,9 +873,8 @@ bool wifi_mgr_roam(void) {
         if (n < 0) {
             ESP_LOGI(TAG, "the radio is busy; staying for now");
         } else {
-            ESP_LOGI(TAG, "staying on %02x:%02x:%02x:%02x:%02x:%02x: none %d dB stronger",
-                     joined.bssid[0], joined.bssid[1], joined.bssid[2], joined.bssid[3],
-                     joined.bssid[4], joined.bssid[5], WIFI_RADIO_ROAM_GAIN_DB);
+            ESP_LOGI(TAG, "staying on " WIFI_RADIO_LOG_BSSID ": none %d dB stronger",
+                     WIFI_RADIO_LOG_BSSID_ARGS(joined.bssid), WIFI_RADIO_ROAM_GAIN_DB);
         }
         return false;
     }
@@ -892,10 +890,8 @@ bool wifi_mgr_roam(void) {
     wifi_radio_ap_t left = {.rssi = joined.rssi, .channel = joined.primary};
     memcpy(left.bssid, joined.bssid, sizeof(left.bssid));
     const uint8_t *to = aps[pick].bssid;
-    ESP_LOGI(TAG, "moving from %02x:%02x:%02x:%02x:%02x:%02x (rssi %d) to "
-             "%02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d)",
-             left.bssid[0], left.bssid[1], left.bssid[2], left.bssid[3], left.bssid[4],
-             left.bssid[5], left.rssi, to[0], to[1], to[2], to[3], to[4], to[5],
+    ESP_LOGI(TAG, "moving from " WIFI_RADIO_LOG_BSSID " (rssi %d) to " WIFI_RADIO_LOG_BSSID " ch%u (rssi %d)",
+             WIFI_RADIO_LOG_BSSID_ARGS(left.bssid), left.rssi, WIFI_RADIO_LOG_BSSID_ARGS(to),
              aps[pick].channel, aps[pick].rssi);
 
     xSemaphoreTake(s_scan_mutex, portMAX_DELAY);
@@ -903,9 +899,7 @@ bool wifi_mgr_roam(void) {
     xSemaphoreGive(s_scan_mutex);
     bool ok = wifi_mgr_connect(ssid, pass, ROAM_JOIN_MS);
     if (!ok) {
-        ESP_LOGW(TAG, "couldn't move; back to %02x:%02x:%02x:%02x:%02x:%02x",
-                 left.bssid[0], left.bssid[1], left.bssid[2], left.bssid[3],
-                 left.bssid[4], left.bssid[5]);
+        ESP_LOGW(TAG, "couldn't move; back to " WIFI_RADIO_LOG_BSSID, WIFI_RADIO_LOG_BSSID_ARGS(left.bssid));
         xSemaphoreTake(s_scan_mutex, portMAX_DELAY);
         remember_ap(ssid, &left);
         xSemaphoreGive(s_scan_mutex);
