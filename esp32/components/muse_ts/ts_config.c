@@ -116,6 +116,144 @@ static bool parse_ipv4(const char *s, uint32_t *out)
     return true;
 }
 
+/* s[0, n) as lwIP's ip4addr_aton() reads a host, which dns_gethostbyname() then takes for an address without asking
+ * DNS: one to four parts, each decimal, octal (a leading 0) or hex (0x), wrapping as lwIP does, the last filling the
+ * bytes left ("100.64.1" is 100.64.0.1, and "1681915905" too). */
+static bool parse_aton(const char *s, size_t n, uint32_t *out)
+{
+    const char *end = s + n;
+    uint32_t parts[4];
+    int count = 0;
+    for (;;) {
+        if (s == end || *s < '0' || *s > '9') {
+            return false;
+        }
+        uint32_t base = 10, v = 0;
+        if (*s == '0') {
+            s++;
+            base = s < end && lower(*s) == 'x' ? 16 : 8;
+            s += base == 16;
+        }
+        for (; s < end; s++) {
+            char c = lower(*s);
+            uint32_t d = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : 16;
+            if (d >= base) {
+                break;
+            }
+            v = v * base + d;
+        }
+        parts[count++] = v;
+        if (s == end || *s != '.' || count == 4) {
+            break;
+        }
+        s++;
+    }
+    uint32_t last = parts[count - 1];
+    static const uint32_t last_max[] = { 0xFFFFFFFFu, 0xFFFFFFu, 0xFFFFu, 0xFFu };
+    if (s != end || last > last_max[count - 1]) {
+        return false;
+    }
+    uint32_t ip = last;
+    for (int i = 0; i < count - 1; i++) {
+        if (parts[i] > 0xFF) {
+            return false;
+        }
+        ip |= parts[i] << (24 - 8 * i);
+    }
+    *out = ip;
+    return true;
+}
+
+static int hex_digit(char c)
+{
+    c = lower(c);
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* s[0, n) as inet_pton() reads an IPv6 address: groups of one to four hex digits, one "::" at most, maybe a dotted
+ * quad last. */
+static bool parse_ipv6(const char *s, size_t n, uint8_t out[16])
+{
+    uint8_t head[16], tail[16];
+    size_t heads = 0, tails = 0;
+    bool gap = false;
+    const char *end = s + n;
+    if (n >= 2 && s[0] == ':' && s[1] == ':') {
+        gap = true;
+        s += 2;
+    }
+    while (s < end) {
+        uint8_t *bytes = gap ? tail : head;
+        size_t *used = gap ? &tails : &heads;
+        const char *colon = memchr(s, ':', (size_t)(end - s));
+        size_t len = colon ? (size_t)(colon - s) : (size_t)(end - s);
+        if (!colon && memchr(s, '.', len)) {
+            char quad[16];
+            uint32_t ip;
+            if (len >= sizeof(quad) || *used + 4 > 16) {
+                return false;
+            }
+            memcpy(quad, s, len);
+            quad[len] = '\0';
+            if (!parse_ipv4(quad, &ip)) {
+                return false;
+            }
+            for (int i = 3; i >= 0; i--) {
+                bytes[(*used)++] = (uint8_t)(ip >> (8 * i));
+            }
+            break;
+        }
+        if (!len || len > 4 || *used + 2 > 16) {
+            return false;
+        }
+        unsigned group = 0;
+        for (size_t i = 0; i < len; i++) {
+            int d = hex_digit(s[i]);
+            if (d < 0) {
+                return false;
+            }
+            group = group << 4 | (unsigned)d;
+        }
+        bytes[(*used)++] = (uint8_t)(group >> 8);
+        bytes[(*used)++] = (uint8_t)group;
+        s += len;
+        if (s == end) {
+            break;
+        }
+        if (++s == end) {
+            return false;   /* a lone ':' last */
+        }
+        if (*s == ':') {
+            if (gap) {
+                return false;
+            }
+            gap = true;
+            s++;
+        }
+    }
+    if (gap ? heads + tails > 14 : heads != 16) {
+        return false;
+    }
+    memset(out, 0, 16);
+    memcpy(out, head, heads);
+    memcpy(out + 16 - tails, tail, tails);
+    return true;
+}
+
+/* In Tailscale's IPv6 range (fd7a:115c:a1e0::/48), or a tailnet address mapped into IPv6 (in ::ffff:0:0/96), which
+ * lwIP's sockets connect to over IPv4. */
+static bool ipv6_in_tailnet(const char *s, size_t n)
+{
+    static const uint8_t range[] = { 0xFD, 0x7A, 0x11, 0x5C, 0xA1, 0xE0 };
+    static const uint8_t mapped[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+    uint8_t a[16];
+    if (!parse_ipv6(s, n, a)) {
+        return false;
+    }
+    uint32_t ip = (uint32_t)a[12] << 24 | (uint32_t)a[13] << 16 | (uint32_t)a[14] << 8 | a[15];
+    return !memcmp(a, range, sizeof(range)) || (!memcmp(a, mapped, sizeof(mapped)) && ts_ip_in_tailnet(ip));
+}
+
 bool ts_url_in_tailnet(const char *url)
 {
     const char *p = url ? url : "";
@@ -125,15 +263,12 @@ bool ts_url_in_tailnet(const char *url)
     if (at && at < p + strcspn(p, "/")) {
         p = at + 1;
     }
-    char host[16];
-    size_t n = strcspn(p, ":/");
-    if (n >= sizeof(host)) {
-        return false;
+    if (*p == '[') {
+        const char *close = strchr(p, ']');
+        return close && ipv6_in_tailnet(p + 1, (size_t)(close - p - 1));
     }
-    memcpy(host, p, n);
-    host[n] = '\0';
     uint32_t ip;
-    return parse_ipv4(host, &ip) && ts_ip_in_tailnet(ip);
+    return parse_aton(p, strcspn(p, ":/?#"), &ip) && ts_ip_in_tailnet(ip);
 }
 
 static bool starts_with(const char *s, const char *prefix)
@@ -203,10 +338,10 @@ const char *ts_ha_parse(const char *text, ts_ha_t *out)
             return "error: not an IPv4 address";
         }
         if (!ts_ip_in_tailnet(out->ip)) {
-            return "error: not a tailnet address (100.64.0.0/10)";
+            return "error: not a tailnet address (100.64/10)";
         }
         if (out->ip == 0x64646464u) {
-            return "error: 100.100.100.100 is Tailscale's DNS";
+            return "error: that's Tailscale's DNS, not Home Assistant";
         }
         out->is_ip = true;
         ts_ip_str(out->ip, out->host);

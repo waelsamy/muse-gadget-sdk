@@ -836,7 +836,10 @@ static void tunnel_elsewhere(void) {
  * carry the token there in clear. One stored before this rule, or a seed, is ignored and said so, never the address. */
 static void url_refuses_the_tailnet(void) {
     char res[48];   /* muse_ble.c's room for it */
-    static const char *const tailnet[] = { TAILNET, "ws://100.64.0.1/api/websocket", "http://user@100.64.1.2:8123" };
+    static const char *const tailnet[] = {
+        TAILNET, "ws://100.64.0.1/api/websocket", "http://user@100.64.1.2:8123", "http://1681915905:8123",
+        "http://0x64.0x65.0x66.0x67:8123", "ws://[fd7a:115c:a1e0::1]:8123", "http://[::ffff:100.101.102.103]:8123",
+    };
     for (size_t i = 0; i < sizeof(tailnet) / sizeof(tailnet[0]); i++) {
         assert(muse_home_command("ha.url", tailnet[i], res, sizeof(res)));
         assert(!strcmp(res, "error: a tailnet address goes in ts.ha") && !nvs_value("ha_url"));
@@ -996,8 +999,8 @@ static void ts_commands(void) {
     }
     assert(ts_saved(TS_KEY_HA)[0]);
     expect("ts.ha=" TS_HA ":0", "cmd ts.ha -> error: bad port", "ts.ha: error: bad port");
-    expect("ts.ha=100.63.0.1", "cmd ts.ha -> error: not a tailnet address (100.64.0.0/10)",
-           "ts.ha: error: not a tailnet address (100.64.0.0/10)");
+    expect("ts.ha=100.63.0.1", "cmd ts.ha -> error: not a tailnet address (100.64/10)",
+           "ts.ha: error: not a tailnet address (100.64/10)");
     expect("ts.ha=", "cmd ts.ha -> ok: none", "ts.ha: ok: none");
     assert(!ts_saved(TS_KEY_HA)[0]);
     expect("ts.name=kitchen", "cmd ts.name=kitchen -> ok", "ts.name: ok");
