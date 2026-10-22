@@ -1200,6 +1200,21 @@ static void ts_lines(void) {
     no_address("two lines");
 }
 
+/* 3: wifi.ssid and wifi.forget refuse a network name holding one of this build's ts.* commands too, as any command's
+ * (muse_ble.c's ssid_error()), and show Home Assistant's address after one nowhere. */
+static void ts_ssid_lines(void) {
+    static const char *const commands[] = {
+        "Home ts.ha=" TS_HA, "Home ts.ha " TS_HA, "Home ts.up", "Home TS.Forget", "Home;ts.name=kitchen",
+        "Home ts.status", "Home ts.down=1",
+    };
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        ssid_case(commands[i], SSID_COMMAND);
+    }
+    no_address("a network name holding ts.ha");
+    ssid_case("ts.net", NULL);
+    ssid_case("Home ts", NULL);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("TZ");
@@ -1211,11 +1226,13 @@ int main(int argc, char **argv) {
     case 0: ts_commands(); break;
     case 1: misplaced_keys(); break;
     case 2: ts_lines(); break;
+    case 3: ts_ssid_lines(); break;
     /* The stock build's own lines, which the Tailscale build leaves as they are. */
-    case 3: value_lines(); break;
-    case 4: sdk_token_lines(); break;
-    case 5: ble_writes(); break;
-    case 6: notifications(); break;
+    case 4: value_lines(); break;
+    case 5: sdk_token_lines(); break;
+    case 6: ble_writes(); break;
+    case 7: notifications(); break;
+    case 8: ssid_lines(); break;
     default: return 2;
     }
     return 0;
@@ -1412,8 +1429,11 @@ class SetupCommandLog(unittest.TestCase):
     def test_serial_lines_and_ble_writes_take_the_same_path(self):
         self.run_case(2)
 
+    def test_a_network_name_holding_a_ts_command_is_refused(self):
+        self.run_case(3)
+
     def test_the_stock_builds_lines_are_as_they_are_there(self):
-        for case in (3, 4, 5, 6):
+        for case in (4, 5, 6, 7, 8):
             with self.subTest(case=case):
                 self.run_case(case)
 
