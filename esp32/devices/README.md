@@ -782,25 +782,33 @@ What led to it, on the one 86 panel, in a home whose mesh has all its
 access points on channel 6 (2026-10-19 to 22):
 
 - The one-channel probe took about 250 ms and heard two or three of them,
-  at -46 to -63 dBm in the boots logged, and from boot to boot the panel
-  joined one or the other of the two strongest, then stayed there.
+  at -46 to -63 dBm in the boots logged. Each boot joined whichever it
+  heard loudest at that moment and stayed there: on 2026-10-21 the first,
+  at -51 to -53 dBm; in all seven boots logged on 2026-10-22 the second, at
+  about -50 dBm.
 - The evening of 2026-10-21 its ping times from a Mac on the same network
-  were bad while it sat on one of them. On the other, which the probe
-  usually heard a few dB louder, at -47 to -50 dBm, the median was about 19
-  to 26 ms. Turning Bluetooth off made no difference.
+  were bad while it sat on the first. The median of about 19 to 26 ms seen
+  on the second was measured at night (19.9 ms between midnight and 06:00
+  on 2026-10-22). Turning Bluetooth off made no difference.
 - With the option's first version, which probed every channel on every
   boot (2026-10-22, the panel's own firmware with and without it), that
   probe took 1.64 s instead of 0.25 s, and the panel had its address a
   median 8.8 s after a reset instead of 7.5 s (four boots against seven):
   hence the one-channel probe first. Each scan found the second access
   point at -50 dBm and the first at -63 to -72, with one or two others at
-  -79 to -84 now and then, and every join chose the second. A scan while
-  joined took 2.1 to 2.3 s.
-- Its ping times that evening, on the access point it had chosen, were
-  still higher than that: a median of about 40 ms, a tenth of them over
-  140 ms, between 17:45 and 19:00. Signal is all the panel sees: an access
-  point's backhaul and load aren't in a scan, and neither rule moves it off
-  one it hears at -50 dBm.
+  -79 to -84 now and then, and every join chose the second, as the old
+  code had. A scan while joined took 2.1 to 2.3 s.
+- Its ping times that evening, on the second, were poor too: a median of
+  40 ms, a tenth of them over 143 ms, between 17:45 and 19:00, and 51 ms
+  (a tenth over 164 ms) between 19:11 and 21:00.
+
+So on a mesh whose access points share one channel the option doesn't
+change which one a boot joins: both rules take the loudest the probe of
+that channel hears, and the roam only acts below -70 dBm. Nor does the
+choice explain the evening ping times. Signal is all the panel sees: an
+access point's backhaul and load aren't in a scan. What the option changes
+is a mesh with access points on several channels, a drop, and a panel left
+on one it hears faintly.
 
 The C6 doesn't steer itself either. ESP-Hosted's RPC carries `rm_enabled`,
 `btm_enabled` and `mbo_enabled` to it, but its 2.13.0 image is built with
