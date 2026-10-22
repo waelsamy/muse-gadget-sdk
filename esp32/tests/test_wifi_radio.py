@@ -170,6 +170,23 @@ class WifiRadioWiringTest(unittest.TestCase):
         self.assertIn("n = join_scan(deadline, seen, 0, list->nets[0].ssid);", join)
         self.assertNotIn("n = join_scan(deadline, seen, channel, list->nets[0].ssid);", join)
 
+    def test_the_heartbeat_roams_under_the_gate(self) -> None:
+        app = _preprocess((MAIN / "app.c").read_text(), "CONFIG_MUSE_ENABLED", STRONGEST)
+        run = _function_body(app, "void app_run(void) {")
+        beat = run[run.index("while (1) {"):]
+        self.assertIn('if (wifi_mgr_roam_due() && operation_gate_take(0, "Wi-Fi roam")) {', beat)
+        self.assertIn("if (wifi_mgr_roam()) persist_connected_wifi_channel();", beat)
+        self.assertLess(beat.index("wifi_mgr_roam()"), beat.index("operation_gate_give();"))
+
+    def test_a_roam_never_leaves_wifi_without_trying_back(self) -> None:
+        roam = _function_body(self.source, "bool wifi_mgr_roam(void) {")
+        tries = [m.start() for m in re.finditer(r"wifi_mgr_connect\(ssid, pass, ROAM_JOIN_MS\)", roam)]
+        self.assertEqual(len(tries), 3)   # the stronger one, the one it left, any
+        self.assertIn("remember_ap(ssid, &aps[pick])", roam[:tries[0]])
+        self.assertIn("remember_ap(ssid, &left)", roam[tries[0]:tries[1]])
+        self.assertIn("memset(pass, 0, sizeof(pass));", roam[tries[2]:])
+        self.assertIn("wifi_radio_roam_pick(aps, n, joined.bssid, joined.rssi)", roam)
+
     def test_status_prints_the_radio_before_muse(self) -> None:
         glue = _preprocess((MAIN / "muse_glue.c").read_text(), "CONFIG_MUSE_ENABLED", STATUS)
         hook = _function_body(glue, "static bool console_command(const char *line) {")

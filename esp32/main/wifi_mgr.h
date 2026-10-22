@@ -89,3 +89,15 @@ void wifi_mgr_radio_start(void);
 // joined access point's signal, channel and BSSID.
 int wifi_mgr_radio_json(char *out, size_t len);
 #endif
+
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+// Notes the joined access point's signal (each heartbeat): true when it has
+// been weak long enough to look for a stronger one (wifi_radio.h).
+bool wifi_mgr_roam_due(void);
+// Scans for the network's access points and moves to one at least
+// WIFI_RADIO_ROAM_GAIN_DB stronger, if there is one; back to the one it
+// left if that fails, then to the strongest there is. Blocks for the scan
+// and the move: call it under the setup operation gate. True when it moved
+// and is on Wi-Fi again.
+bool wifi_mgr_roam(void);
+#endif

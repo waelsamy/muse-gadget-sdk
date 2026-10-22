@@ -2899,6 +2899,14 @@ void app_run(void) {
         muse_keep_vm_session();
 #endif
 
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+        // Off a weak access point, to a much stronger one (wifi_mgr_roam()).
+        if (wifi_mgr_roam_due() && operation_gate_take(0, "Wi-Fi roam")) {
+            if (wifi_mgr_roam()) persist_connected_wifi_channel();
+            operation_gate_give();
+        }
+#endif
+
         // Runs on every heartbeat tick, and does two things.
         //
         // Retries the setup paths that need WiFi and may have been skipped at

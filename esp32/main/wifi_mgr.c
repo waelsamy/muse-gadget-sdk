@@ -250,9 +250,11 @@ void wifi_mgr_init(void) {
 // strongest. A cached BSSID can be from long before, when another was.
 #define AP_FRESH_US (10LL * 1000 * 1000)
 #define APS_MAX 8               // one network's access points from a scan
+#define ROAM_JOIN_MS 15000
 
 // When a scan last saw each s_bssid_cache entry's access point.
 static int64_t s_bssid_seen_us[MAX_CACHED_SCANS];
+static wifi_radio_roam_t s_roam;    // the heartbeat's alone
 
 static int cached_ap(const char *ssid) {
     for (int i = 0; i < s_bssid_cache_count; i++) {
@@ -808,5 +810,83 @@ int wifi_mgr_radio_json(char *out, size_t len) {
     wifi_radio_ap_t joined = {.rssi = ap.rssi, .channel = ap.primary};
     memcpy(joined.bssid, ap.bssid, sizeof(joined.bssid));
     return wifi_radio_json(out, len, mode, &joined);
+}
+#endif
+
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+bool wifi_mgr_roam_due(void) {
+    wifi_ap_record_t ap;
+    if (!wifi_mgr_is_connected() || s_connecting || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        wifi_radio_roam_away(&s_roam);
+        return false;
+    }
+    return wifi_radio_roam_due(&s_roam, ap.rssi, esp_timer_get_time());
+}
+
+bool wifi_mgr_roam(void) {
+    wifi_ap_record_t joined;
+    wifi_config_t wc;
+    if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK
+        || esp_wifi_get_config(WIFI_IF_STA, &wc) != ESP_OK) {
+        return false;
+    }
+    char ssid[33] = {0};
+    char pass[65] = {0};
+    memcpy(ssid, wc.sta.ssid, strnlen((const char *)wc.sta.ssid, sizeof(wc.sta.ssid)));
+    memcpy(pass, wc.sta.password, strnlen((const char *)wc.sta.password, sizeof(wc.sta.password)));
+    memset(&wc, 0, sizeof(wc));
+    ESP_LOGI(TAG, "rssi %d for a minute: looking for a stronger access point", joined.rssi);
+
+    wifi_radio_ap_t aps[APS_MAX];
+    int n = -1;
+    if (xSemaphoreTake(s_scan_mutex, 0) == pdTRUE) {
+        if (!atomic_load(&s_connect_pending)) n = scan_aps_locked(ssid, aps);
+        xSemaphoreGive(s_scan_mutex);
+    }
+    int pick = n > 0 ? wifi_radio_roam_pick(aps, n, joined.bssid, joined.rssi) : -1;
+    if (pick < 0) {
+        if (n < 0) {
+            ESP_LOGI(TAG, "the radio is busy; staying for now");
+        } else {
+            ESP_LOGI(TAG, "staying on %02x:%02x:%02x:%02x:%02x:%02x: none %d dB stronger",
+                     joined.bssid[0], joined.bssid[1], joined.bssid[2], joined.bssid[3],
+                     joined.bssid[4], joined.bssid[5], WIFI_RADIO_ROAM_GAIN_DB);
+        }
+        memset(pass, 0, sizeof(pass));
+        return false;
+    }
+    wifi_radio_ap_t left = {.rssi = joined.rssi, .channel = joined.primary};
+    memcpy(left.bssid, joined.bssid, sizeof(left.bssid));
+    const uint8_t *to = aps[pick].bssid;
+    ESP_LOGI(TAG, "moving from %02x:%02x:%02x:%02x:%02x:%02x (rssi %d) to "
+             "%02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d)",
+             left.bssid[0], left.bssid[1], left.bssid[2], left.bssid[3], left.bssid[4],
+             left.bssid[5], left.rssi, to[0], to[1], to[2], to[3], to[4], to[5],
+             aps[pick].channel, aps[pick].rssi);
+
+    xSemaphoreTake(s_scan_mutex, portMAX_DELAY);
+    remember_ap(ssid, &aps[pick]);
+    xSemaphoreGive(s_scan_mutex);
+    bool ok = wifi_mgr_connect(ssid, pass, ROAM_JOIN_MS);
+    if (!ok) {
+        ESP_LOGW(TAG, "couldn't move; back to %02x:%02x:%02x:%02x:%02x:%02x",
+                 left.bssid[0], left.bssid[1], left.bssid[2], left.bssid[3],
+                 left.bssid[4], left.bssid[5]);
+        xSemaphoreTake(s_scan_mutex, portMAX_DELAY);
+        remember_ap(ssid, &left);
+        xSemaphoreGive(s_scan_mutex);
+        ok = wifi_mgr_connect(ssid, pass, ROAM_JOIN_MS);
+    }
+    if (!ok) {
+        ESP_LOGW(TAG, "couldn't go back; joining the strongest there is");
+        ok = wifi_mgr_connect(ssid, pass, ROAM_JOIN_MS);
+    }
+    memset(pass, 0, sizeof(pass));
+    if (!ok) {
+        // Never off Wi-Fi: keep trying, as after any drop.
+        s_keep_connected = true;
+        schedule_reconnect();
+    }
+    return ok;
 }
 #endif
