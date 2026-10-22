@@ -248,7 +248,7 @@ class P4PartitionTest(unittest.TestCase):
     # scratch, the same size for both (a record: the pages grow). Any panel
     # build there is gets checked too, and the one MUSE_P4_BUILD_DIR names
     # (CI's panel builds).
-    HOME_IMAGE = 0x3C1000
+    HOME_IMAGE = 0x3D1000
     HEADROOM = 0.2   # a fifth of an app slot left for the pages to grow into
 
     @staticmethod
