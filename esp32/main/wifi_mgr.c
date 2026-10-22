@@ -225,7 +225,7 @@ void wifi_mgr_init(void) {
 #endif
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     s_inited = true;
-#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS || CONFIG_HOMEHUB_WIFI_STRONGEST_AP
     wifi_mgr_radio_start();
 #endif
 
@@ -238,8 +238,113 @@ void wifi_mgr_init(void) {
     }
 }
 
-#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+#include "esp_timer.h"
+#endif
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS || CONFIG_HOMEHUB_WIFI_STRONGEST_AP
 #include "wifi_radio.h"
+#endif
+
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+// A scan this recent says which of a network's access points is the
+// strongest. A cached BSSID can be from long before, when another was.
+#define AP_FRESH_US (10LL * 1000 * 1000)
+#define APS_MAX 8               // one network's access points from a scan
+
+// When a scan last saw each s_bssid_cache entry's access point.
+static int64_t s_bssid_seen_us[MAX_CACHED_SCANS];
+
+static int cached_ap(const char *ssid) {
+    for (int i = 0; i < s_bssid_cache_count; i++) {
+        if (strcmp(s_bssid_cache[i].ssid, ssid) == 0) return i;
+    }
+    return -1;
+}
+
+// Has wifi_mgr_connect() join ap for ssid, as if a scan had just found it
+// the strongest. Call with s_scan_mutex held.
+static void remember_ap(const char *ssid, const wifi_radio_ap_t *ap) {
+    int i = cached_ap(ssid);
+    if (i < 0) {
+        if (s_bssid_cache_count >= MAX_CACHED_SCANS) return;
+        i = s_bssid_cache_count++;
+    }
+    bssid_cache_entry_t *entry = &s_bssid_cache[i];
+    strlcpy(entry->ssid, ssid, sizeof(entry->ssid));
+    memcpy(entry->bssid, ap->bssid, sizeof(entry->bssid));
+    entry->rssi = ap->rssi;
+    entry->channel = ap->channel;
+    s_bssid_seen_us[i] = esp_timer_get_time();
+}
+
+// ssid's access points among a scan's records, into aps (APS_MAX at most):
+// logs them all and remembers the strongest. Returns how many.
+static int note_aps(const char *ssid, const wifi_ap_record_t *recs, int count,
+                    wifi_radio_ap_t *aps) {
+    int n = 0;
+    for (int i = 0; i < count && n < APS_MAX; i++) {
+        if (strcmp((const char *)recs[i].ssid, ssid) != 0) continue;
+        memcpy(aps[n].bssid, recs[i].bssid, sizeof(aps[n].bssid));
+        aps[n].rssi = recs[i].rssi;
+        aps[n].channel = recs[i].primary;
+        n++;
+    }
+    int best = wifi_radio_strongest(aps, n);
+    if (best >= 0) remember_ap(ssid, &aps[best]);
+    char text[200];
+    ESP_LOGI(TAG, "%d access point%s: %s", n, n == 1 ? "" : "s",
+             wifi_radio_aps_text(text, sizeof(text), aps, n));
+    return n;
+}
+
+// Scans every channel for ssid's access points (note_aps()). Call with
+// s_scan_mutex held. Returns how many, or -1 if no scan ran.
+static int scan_aps_locked(const char *ssid, wifi_radio_ap_t *aps) {
+    wifi_scan_config_t sc = {
+        .ssid = (uint8_t *)ssid,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+    };
+    esp_err_t err = esp_wifi_scan_start(&sc, true);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "access point scan failed: %s", esp_err_to_name(err));
+        return -1;
+    }
+    uint16_t count = SCAN_MAX_RECORDS;
+    wifi_ap_record_t *recs = calloc(count, sizeof(*recs));
+    if (!recs) {
+        esp_wifi_clear_ap_list();
+        return -1;
+    }
+    esp_wifi_scan_get_ap_records(&count, recs);
+    int n = note_aps(ssid, recs, count, aps);
+    free(recs);
+    return n;
+}
+
+// The access point wifi_mgr_connect() joins: ssid's strongest from a scan in
+// the last AP_FRESH_US (the join's own, or a roam's choice), else from one
+// now. Call with s_scan_mutex held. False if no scan found one: the channel
+// hint or the driver's own scan looks for it then.
+static bool choose_ap_locked(const char *ssid, wifi_config_t *wc) {
+    int i = cached_ap(ssid);
+    int64_t now = esp_timer_get_time();
+    bool fresh = i >= 0 && s_bssid_seen_us[i] && now - s_bssid_seen_us[i] <= AP_FRESH_US;
+    if (!fresh) {
+        wifi_radio_ap_t aps[APS_MAX];
+        if (scan_aps_locked(ssid, aps) <= 0) return false;
+        i = cached_ap(ssid);
+        if (i < 0) return false;
+        now = esp_timer_get_time();
+    }
+    const bssid_cache_entry_t *ap = &s_bssid_cache[i];
+    memcpy(wc->sta.bssid, ap->bssid, sizeof(wc->sta.bssid));
+    wc->sta.bssid_set = true;
+    wc->sta.channel = ap->channel;
+    ESP_LOGI(TAG, "joining access point %02x:%02x:%02x:%02x:%02x:%02x ch%u (rssi %d, seen %d ms ago)",
+             ap->bssid[0], ap->bssid[1], ap->bssid[2], ap->bssid[3], ap->bssid[4], ap->bssid[5],
+             ap->channel, ap->rssi, (int)((now - s_bssid_seen_us[i]) / 1000));
+    return true;
+}
 #endif
 
 bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
@@ -296,6 +401,9 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     // Fall back to the full scan when no cache is available (e.g. reconnect
     // after the AP changed channels).
     bool have_bssid = false;
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+    have_bssid = choose_ap_locked(ssid, &wc);
+#else
     for (int i = 0; i < s_bssid_cache_count; i++) {
         if (strcmp(s_bssid_cache[i].ssid, ssid) == 0) {
             memcpy(wc.sta.bssid, s_bssid_cache[i].bssid, 6);
@@ -309,6 +417,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
             break;
         }
     }
+#endif
 
     bool have_channel_hint = !have_bssid && s_channel_hint.channel != 0
                              && strcmp(s_channel_hint.ssid, ssid) == 0;
@@ -549,9 +658,18 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
             memcpy(entry->bssid, recs[i].bssid, sizeof(entry->bssid));
             entry->rssi = recs[i].rssi;
             entry->channel = recs[i].primary;
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+            s_bssid_seen_us[cached] = esp_timer_get_time();
+#endif
         }
         n++;
     }
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+    // A probe for one network: all its access points, for the log, and the
+    // strongest of them for wifi_mgr_connect().
+    wifi_radio_ap_t aps[APS_MAX];
+    if (target_ssid) note_aps(target_ssid, recs, want, aps);
+#endif
     free(recs);
     xSemaphoreGive(s_scan_mutex);
 
@@ -626,11 +744,12 @@ int wifi_mgr_scan_and_merge_cache(void) {
     return total;
 }
 
-#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS || CONFIG_HOMEHUB_WIFI_STRONGEST_AP
 static void ap_event_handler(void *arg, esp_event_base_t base,
                              int32_t id, void *data) {
     (void)arg;
     (void)base;
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
     if (id == WIFI_EVENT_STA_CONNECTED) {
         const wifi_event_sta_connected_t *ev = data;
         wifi_ap_record_t ap;
@@ -639,15 +758,43 @@ static void ap_event_handler(void *arg, esp_event_base_t base,
                  ev->bssid[0], ev->bssid[1], ev->bssid[2], ev->bssid[3], ev->bssid[4],
                  ev->bssid[5], ev->channel, rssi);
     }
+#endif
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+    // After a drop, wifi_mgr reconnects with the config it had: back to the
+    // access point it lost, when another may well be stronger by now.
+    if (id == WIFI_EVENT_STA_DISCONNECTED && !s_connecting && s_keep_connected) {
+        wifi_config_t wc;
+        if (esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK && wc.sta.bssid_set) {
+            wc.sta.bssid_set = false;
+            wc.sta.channel = 0;
+            wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            if (esp_wifi_set_config(WIFI_IF_STA, &wc) == ESP_OK) {
+                ESP_LOGI(TAG, "reconnecting to the strongest access point");
+            }
+        }
+        memset(&wc, 0, sizeof(wc));
+    }
+#endif
 }
 
 void wifi_mgr_radio_start(void) {
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
     if (esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED,
                                             &ap_event_handler, NULL, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "can't log associations");
     }
+#endif
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+    if (esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                                            &ap_event_handler, NULL, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "a drop will rejoin the access point it left");
+    }
+#endif
 }
+#endif
 
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
 _Static_assert(WIFI_PS_NONE == 0 && WIFI_PS_MIN_MODEM == 1 && WIFI_PS_MAX_MODEM == 2,
                "wifi_radio_json() names the modes by these values");
 

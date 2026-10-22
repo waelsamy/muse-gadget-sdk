@@ -490,8 +490,14 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
 
     channel = saved_wifi_channel(list->nets[0].ssid);
     if (channel && mode == JOIN_ANY) {
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+        // On every channel: the strongest of its access points, which
+        // wifi_mgr_connect() then joins, needn't be on the last one's.
+        n = join_scan(deadline, seen, 0, list->nets[0].ssid);
+#else
         // A probe on one channel takes a moment; a full scan takes seconds.
         n = join_scan(deadline, seen, channel, list->nets[0].ssid);
+#endif
         scanned = n >= 0;
         if (n > 0 && seen[0].rssi >= WIFI_QUICK_MIN_RSSI) {
             tried[0] = true;

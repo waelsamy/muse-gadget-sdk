@@ -37,13 +37,13 @@ PANELS = {
 }
 P4_IDS = [ids[1] for ids in PANELS.values()]
 # What a P4 panel's overlay may set: the board, its chip, flash and PSRAM, its
-# panel, the C6's ESP-Hosted and Bluetooth, LVGL's draw units, and the 86
-# panel's relay level and watchdog. Everything else comes from the shared
-# overlays loaded before it.
+# panel, the C6's ESP-Hosted and Bluetooth, the Wi-Fi access point choice,
+# LVGL's draw units, and the 86 panel's relay level and watchdog. Everything
+# else comes from the shared overlays loaded before it.
 BOARD_OVERLAY_KEY = re.compile(
     r"CONFIG_(IDF_TARGET|MUSE_BOARD_WAVESHARE_P4_\w+|ESPTOOLPY_FLASHSIZE\w*"
-    r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|LV_DRAW_SW_DRAW_UNIT_CNT"
-    r"|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+)")
+    r"|ESP32P4_\w+|SPIRAM\w*|CACHE_L2_\w+|BSP_LCD_\w+|ESP_HOSTED_\w+|BT_\w+|HOMEHUB_WIFI_STRONGEST_AP"
+    r"|LV_DRAW_SW_DRAW_UNIT_CNT|MUSE_P4_86_RELAY_ACTIVE_LEVEL|ESP_TASK_WDT_\w+)")
 # Lines that had no effect in the build the 86 panel was verified with.
 DEAD = ("CONFIG_ESP_HOSTED=", "CONFIG_BT_NIMBLE_42_FEATURE_SUPPORT", "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM",
         "CONFIG_SPIRAM_IGNORE_NOTFOUND")

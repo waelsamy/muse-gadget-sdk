@@ -72,6 +72,23 @@ menu "ESP32 Device SDK"
             the joined access point's signal, channel and BSSID. For the
             Waveshare P4 panels, whose radio is an ESP32-C6 on ESP-Hosted.
 
+    config HOMEHUB_WIFI_STRONGEST_AP
+        bool "Join a Wi-Fi network's strongest access point, and leave a weak one"
+        depends on IDF_TARGET_ESP32P4
+        default n
+        help
+            For a network with several access points (a mesh): joins the
+            strongest one a scan from the last few seconds found, on any
+            channel, instead of one remembered from an earlier scan; a join
+            with no such scan makes one. A drop reconnects to the strongest
+            one too. While joined, once the signal has stayed below -70 dBm
+            for a minute, it scans and moves to an access point at least
+            10 dB stronger, at most once every five minutes, going back to
+            the one it left if the move fails. Each scan's access points and
+            each move are logged (main/wifi_radio.h). The Waveshare P4
+            panels' overlays turn it on; their C6's ESP-Hosted firmware has
+            no 802.11k/v roaming to do it instead (devices/README.md).
+
     config HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS
         int "Proactive device token refresh interval (days, 0 = disabled)"
         range 0 365

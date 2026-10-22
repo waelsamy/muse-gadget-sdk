@@ -78,10 +78,13 @@ int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries);
 // Whether the cached scan has this network, broadcasting its name.
 bool wifi_mgr_cached_scan_has(const char *ssid);
 
-#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
-// Logs the access point of each association; wifi_mgr_init() calls it.
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS || CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+// Logs the access point of each association, and has wifi_mgr's reconnect
+// after a drop join the strongest one; wifi_mgr_init() calls it.
 void wifi_mgr_radio_start(void);
+#endif
 
+#if CONFIG_HOMEHUB_WIFI_RADIO_STATUS
 // The radio for '>status' (wifi_radio_json()): the power save mode, and the
 // joined access point's signal, channel and BSSID.
 int wifi_mgr_radio_json(char *out, size_t len);

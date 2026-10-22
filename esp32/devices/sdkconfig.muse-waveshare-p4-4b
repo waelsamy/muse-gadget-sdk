@@ -66,6 +66,9 @@ CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_TRANSPORT_UART=n
 CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
 CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+# Join the network's strongest access point and leave a weak one for a much
+# stronger one (main/wifi_mgr.c): the C6's firmware has no 802.11k/v.
+CONFIG_HOMEHUB_WIFI_STRONGEST_AP=y
 
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
