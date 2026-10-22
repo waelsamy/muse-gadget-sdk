@@ -749,10 +749,14 @@ mesh), the panels choose between them with
   2 s off its own) and moves to an access point at least 10 dB stronger,
   at most once every five minutes. Each look that leaves it on the same
   access point doubles the wait for the next, up to an hour, until it's on
-  another one or the signal is back; it doesn't look during a voice turn or
-  while a setup operation has the radio. If the move fails it goes back to
-  the one it left, then to the strongest there is, and keeps retrying as
-  after any drop.
+  another one or the signal has stayed at -65 dBm or above for ten minutes:
+  a reading at -70 dBm or above starts the minute over but not the waits,
+  so a signal that hovers about -70 dBm is looked at no more often than a
+  weak one (27 looks a day at most, from up to 288 when one reading started
+  the waits over). It doesn't look during a voice turn or while a setup
+  operation has the radio. If the move fails it goes back to the one it
+  left, then to the strongest there is, and keeps retrying as after any
+  drop.
 - **The log** has each scan's access points, the one each join chose, each
   association and each look for a stronger one, each access point by the
   last three octets of its BSSID: `link.*` lines go into the support log a

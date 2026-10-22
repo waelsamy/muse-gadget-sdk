@@ -65,6 +65,7 @@ class WifiRadioHarnessTest(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                 ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertIn("looks a day: weak 27, ", ran.stdout)   # roam_day(), a day of readings
                 self.assertIn("wifi_radio ok", ran.stdout)
 
 

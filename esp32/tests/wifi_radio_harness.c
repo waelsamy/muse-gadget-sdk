@@ -81,15 +81,49 @@ static void roam_due(void) {
     }
     CHECK(roam.wait == WIFI_RADIO_ROAM_MAX_US, "an hour at most");
 
-    // A reading at the floor or above starts the minute over, and the waits.
+    // A reading at the floor or above starts the minute over, but not the
+    // waits: a signal that hovers about the floor looks no more often than a
+    // weak one.
     int64_t u = look + 10 * 60 * S;
     CHECK(!wifi_radio_roam_due(&roam, on, -72, u), "weak");
-    CHECK(!wifi_radio_roam_due(&roam, on, -69, u + 30 * S), "a better reading");
-    CHECK(roam.low_since == 0 && roam.wait == 0, "clears the low signal and the waits");
-    CHECK(!wifi_radio_roam_due(&roam, on, -72, u + 40 * S), "weak again");
-    CHECK(!wifi_radio_roam_due(&roam, on, -72, u + 99 * S), "59 s since it went weak again");
-    CHECK(wifi_radio_roam_due(&roam, on, -72, u + 100 * S), "a minute since, and over five since the last look");
-    look = u + 100 * S;
+    CHECK(!wifi_radio_roam_due(&roam, on, -60, u + 30 * S), "one strong reading");
+    CHECK(roam.low_since == 0 && roam.wait == WIFI_RADIO_ROAM_MAX_US, "starts the minute over, not the waits");
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, u + 35 * S), "weak again");
+    CHECK(roam.low_since == u + 35 * S && roam.good_since == 0, "a new minute");
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_MAX_US - 1), "an hour from the last look");
+    CHECK(wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_MAX_US), "an hour on");
+    look += WIFI_RADIO_ROAM_MAX_US;
+    wifi_radio_roam_looked(&roam, look);
+
+    // Between the floor and -65 dBm, however long: no look, and the waits go
+    // on.
+    int64_t m = look + S;
+    for (int64_t when = m; when <= m + 2 * WIFI_RADIO_ROAM_GOOD_US; when += 5 * S) {
+        CHECK(!wifi_radio_roam_due(&roam, on, -66, when), "-66 at %lld s", (long long)((when - m) / S));
+    }
+    CHECK(roam.wait == WIFI_RADIO_ROAM_MAX_US && roam.good_since == 0, "the waits go on");
+
+    // Ten minutes at -65 dBm or above start the waits over; a reading below
+    // it on the way starts the ten minutes over.
+    int64_t g = m + 2 * WIFI_RADIO_ROAM_GOOD_US + 5 * S;
+    CHECK(!wifi_radio_roam_due(&roam, on, -65, g), "good");
+    CHECK(roam.good_since == g, "good since now");
+    CHECK(!wifi_radio_roam_due(&roam, on, -66, g + 9 * 60 * S), "just below it, at nine minutes");
+    CHECK(roam.good_since == 0 && roam.wait == WIFI_RADIO_ROAM_MAX_US, "the ten minutes start over");
+    int64_t h = g + 9 * 60 * S + 5 * S;
+    CHECK(!wifi_radio_roam_due(&roam, on, -60, h), "good again");
+    CHECK(!wifi_radio_roam_due(&roam, on, -60, h + WIFI_RADIO_ROAM_GOOD_US - 1), "not quite ten minutes");
+    CHECK(roam.wait == WIFI_RADIO_ROAM_MAX_US, "the waits go on");
+    CHECK(!wifi_radio_roam_due(&roam, on, -60, h + WIFI_RADIO_ROAM_GOOD_US), "ten minutes");
+    CHECK(roam.wait == 0, "the waits start over");
+
+    // Weak again: a minute below the floor looks, five minutes or more since
+    // the last look, and the waits double from five minutes again.
+    int64_t w = h + WIFI_RADIO_ROAM_GOOD_US + 5 * S;
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, w), "weak again");
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, w + 59 * S), "59 s since it went weak");
+    CHECK(wifi_radio_roam_due(&roam, on, -72, w + 60 * S), "a minute since, and long since the last look");
+    look = w + 60 * S;
     wifi_radio_roam_looked(&roam, look);
     CHECK(!wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_EVERY_US - 1), "five minutes again");
     CHECK(wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
@@ -97,10 +131,11 @@ static void roam_due(void) {
     wifi_radio_roam_looked(&roam, look);
     CHECK(roam.wait == 2 * WIFI_RADIO_ROAM_EVERY_US, "then ten");
 
-    // On another access point (a move), the waits start over, but the next
-    // look is still five minutes from the last.
+    // On another access point (a move), the minute and the waits start over,
+    // but the next look is still five minutes from the last.
     CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + S), "moved, and weak there too");
-    CHECK(roam.wait == 0 && memcmp(roam.bssid, ROUTER.bssid, 6) == 0, "the waits start over");
+    CHECK(roam.wait == 0 && roam.low_since == look + S && memcmp(roam.bssid, ROUTER.bssid, 6) == 0,
+          "the minute and the waits start over");
     CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + WIFI_RADIO_ROAM_EVERY_US - 1),
           "within five minutes of the last look");
     CHECK(wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
@@ -120,6 +155,21 @@ static void roam_due(void) {
           "a minute since the join, but not five since the look");
     CHECK(wifi_radio_roam_due(&roam, ROUTER.bssid, -80, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
 
+    // Off Wi-Fi or on another access point in the middle of ten good
+    // minutes, they start over at the join.
+    wifi_radio_roam_t gap = {.wait = WIFI_RADIO_ROAM_MAX_US};
+    memcpy(gap.bssid, ROUTER.bssid, sizeof(gap.bssid));
+    CHECK(!wifi_radio_roam_due(&gap, ROUTER.bssid, -60, 10 * S), "good");
+    wifi_radio_roam_away(&gap);
+    CHECK(gap.good_since == 0, "away: the good minutes go");
+    int64_t back = 10 * S + WIFI_RADIO_ROAM_GOOD_US;
+    CHECK(!wifi_radio_roam_due(&gap, ROUTER.bssid, -60, back), "joined again, good");
+    CHECK(gap.good_since == back && gap.wait == WIFI_RADIO_ROAM_MAX_US, "ten minutes from the join");
+    CHECK(!wifi_radio_roam_due(&gap, ROUTER.bssid, -60, back + WIFI_RADIO_ROAM_GOOD_US), "ten minutes on");
+    CHECK(gap.wait == 0, "the waits start over");
+    CHECK(!wifi_radio_roam_due(&gap, POINT.bssid, -60, back + WIFI_RADIO_ROAM_GOOD_US + 5 * S), "moved, good there");
+    CHECK(gap.good_since == back + WIFI_RADIO_ROAM_GOOD_US + 5 * S, "good since the move");
+
     // A move (a look) just before leaving still holds off the next one.
     wifi_radio_roam_t moved = {0};
     wifi_radio_roam_due(&moved, POINT.bssid, -80, 40 * S);
@@ -128,6 +178,99 @@ static void roam_due(void) {
     CHECK(!wifi_radio_roam_due(&moved, ROUTER.bssid, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US - 1),
           "within five minutes of the last look");
     CHECK(wifi_radio_roam_due(&moved, ROUTER.bssid, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
+}
+
+// A day of the heartbeat's readings, every 5 s, each look staying where it
+// is: how many looks.
+#define DAY (24LL * 3600 * S)
+#define BEAT (5 * S)
+
+static int day_of_looks(int8_t (*signal)(int64_t t)) {
+    wifi_radio_roam_t roam = {0};
+    int looks = 0;
+    for (int64_t t = BEAT; t < DAY; t += BEAT) {
+        if (wifi_radio_roam_due(&roam, POINT.bssid, signal(t), t)) {
+            wifi_radio_roam_looked(&roam, t);
+            looks++;
+        }
+    }
+    return looks;
+}
+
+// A signal about s_mean dBm, give or take s_sd (twelve uniform draws, close
+// to normal), from a fixed sequence.
+static int s_mean;
+static int s_sd;
+static uint32_t s_draw;
+
+static int8_t hovering(int64_t t) {
+    (void)t;
+    int64_t sum = 0;
+    for (int i = 0; i < 12; i++) {
+        s_draw ^= s_draw << 13;
+        s_draw ^= s_draw >> 17;
+        s_draw ^= s_draw << 5;
+        sum += s_draw >> 16;
+    }
+    int64_t scaled = (int64_t)s_mean * 65536 + (int64_t)s_sd * (sum - 6 * 65536);
+    int64_t dbm = (scaled + (scaled < 0 ? -32768 : 32768)) / 65536;
+    return (int8_t)(dbm > 0 ? 0 : dbm < -100 ? -100 : dbm);
+}
+
+static int8_t weak(int64_t t) {
+    (void)t;
+    return -80;
+}
+
+// Two hours at -78 dBm, then s_good_min minutes at -58, over and over.
+static int s_good_min;
+
+static int8_t evenings(int64_t t) {
+    int64_t cycle = (120 + s_good_min) * 60 * S;
+    return t % cycle < 120 * 60 * S ? -78 : -58;
+}
+
+static void roam_day(void) {
+    // Weak all day: a look at a minute, then 5, 10, 20 and 40 minutes
+    // apart, then hourly.
+    int steady = day_of_looks(weak);
+    CHECK(steady == 27, "weak all day: %d looks", steady);
+
+    // A signal hovering about the floor, at it or above now and then (at -65
+    // or better, for a reading or two): no more looks than weak all day. A
+    // single reading at the floor used to start the waits over: up to a look
+    // every five minutes, 288 a day.
+    static const int hover[][2] = {{-71, 1}, {-72, 1}, {-72, 2}, {-72, 3}, {-74, 2}, {-74, 3},
+                                   {-74, 4}, {-76, 3}, {-76, 4}, {-80, 4}, {-80, 6}};
+    printf("looks a day: weak %d", steady);
+    for (size_t i = 0; i < sizeof(hover) / sizeof(hover[0]); i++) {
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            s_mean = hover[i][0];
+            s_sd = hover[i][1];
+            s_draw = seed * 2654435761u;
+            int looks = day_of_looks(hovering);
+            CHECK(looks <= steady, "%d dBm give or take %d (seed %u): %d looks", s_mean, s_sd, seed, looks);
+            if (seed == 1) printf(", %d sd %d: %d", s_mean, s_sd, looks);
+        }
+    }
+    s_mean = -76;
+    s_sd = 3;
+    s_draw = 2654435761u;
+    CHECK(day_of_looks(hovering) >= 24, "still looks from an access point heard faintly");
+    s_mean = -67;
+    s_sd = 1;
+    CHECK(day_of_looks(hovering) == 0, "never a minute below the floor: no look");
+
+    // Back at -58 for 15 minutes every two hours: each time, the waits start
+    // over, five looks in each two hours (at 1, 6, 16, 36 and 76 minutes).
+    // For nine minutes, never ten: they go on as if weak all day.
+    s_good_min = 15;
+    int evening = day_of_looks(evenings);
+    CHECK(evening == 55, "15 good minutes every two hours: %d looks", evening);
+    s_good_min = 9;
+    int short_good = day_of_looks(evenings);
+    CHECK(short_good <= steady, "9 good minutes every two hours: %d looks", short_good);
+    printf(", 15 good minutes every 2 h: %d, 9: %d\n", evening, short_good);
 }
 
 static void roam_pick(void) {
@@ -204,6 +347,7 @@ static void aps_text(void) {
 int main(void) {
     strongest();
     roam_due();
+    roam_day();
     roam_pick();
     json();
     aps_text();

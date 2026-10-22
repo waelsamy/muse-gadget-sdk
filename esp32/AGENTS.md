@@ -225,10 +225,14 @@ panel, but without touch input, a voice turn or the relays switching.
   strongest one a scan saw in the last 10 s, and a signal below -70 dBm for
   a minute moves them to one at least 10 dB stronger, at most once every
   five minutes, each look from the same one doubling the wait for the next
-  (up to an hour). A boot back on its saved channel probes that channel
-  alone and every channel only when the strongest one there is weaker than
-  -65 dBm: every channel's probe adds about 1.4 s, so don't make it run on
-  every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs each association
+  (up to an hour). Only another access point or ten minutes at -65 dBm or
+  above start the waits over, never one reading back at -70 dBm: keep the
+  day of readings in `tests/wifi_radio_harness.c` at 27 looks or fewer for
+  a signal that hovers about the floor. A boot back on its saved channel
+  probes that channel alone and every channel only when the strongest one
+  there is weaker than -65 dBm: every channel's probe adds about 1.4 s, so
+  don't make it run on every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs
+  each association
   (`link.wifi: associated with xx:xx:xx:dd:ee:ff ch6 (rssi -50)`) and has
   `>status` print an `@radio` line with the whole BSSID. A BSSID in a
   `link.*` line shows its last three octets only (`WIFI_RADIO_LOG_BSSID`):

@@ -87,10 +87,12 @@ menu "ESP32 Device SDK"
             it scans and moves to an access point at least 10 dB stronger,
             at most once every five minutes, going back to the one it left
             if the move fails; each look that stays on the same one doubles
-            the wait for the next, up to an hour. Each scan's access points
-            and each move are logged (main/wifi_radio.h). The Waveshare P4
-            panels' overlays turn it on; their C6's ESP-Hosted firmware has
-            no 802.11k/v roaming to do it instead (devices/README.md).
+            the wait for the next, up to an hour, until it's on another one
+            or the signal has stayed at -65 dBm or above for ten minutes.
+            Each scan's access points and each move are logged
+            (main/wifi_radio.h). The Waveshare P4 panels' overlays turn it
+            on; their C6's ESP-Hosted firmware has no 802.11k/v roaming to
+            do it instead (devices/README.md).
 
     config HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS
         int "Proactive device token refresh interval (days, 0 = disabled)"

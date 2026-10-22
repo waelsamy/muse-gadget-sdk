@@ -47,29 +47,37 @@ int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n);
 // at least WIFI_RADIO_ROAM_GAIN_DB stronger. Looks (so moves) are
 // WIFI_RADIO_ROAM_EVERY_US apart at least, and each one from the same
 // access point doubles that, up to WIFI_RADIO_ROAM_MAX_US, until the panel
-// is on another one or its signal is back at the floor or above: a single
-// access point heard faintly isn't scanned for every five minutes all day.
+// is on another one or its signal has stayed at WIFI_RADIO_ROAM_GOOD_DBM or
+// above for WIFI_RADIO_ROAM_GOOD_US: a single access point heard faintly, or
+// one whose signal hovers about the floor, isn't scanned for every five
+// minutes all day.
 #define WIFI_RADIO_ROAM_FLOOR_DBM (-70)
 #define WIFI_RADIO_ROAM_GAIN_DB   10
 #define WIFI_RADIO_ROAM_LOW_US    (60LL * 1000 * 1000)
 #define WIFI_RADIO_ROAM_EVERY_US  (5LL * 60 * 1000 * 1000)
 #define WIFI_RADIO_ROAM_MAX_US    (60LL * 60 * 1000 * 1000)
+#define WIFI_RADIO_ROAM_GOOD_DBM  (-65)
+#define WIFI_RADIO_ROAM_GOOD_US   (10LL * 60 * 1000 * 1000)
 
 typedef struct {
-    int64_t low_since;  // when the signal went below the floor; 0 while above it
+    int64_t low_since;  // when the signal went below the floor; 0 while at it or above
+    int64_t good_since; // when it went to WIFI_RADIO_ROAM_GOOD_DBM or above; 0 while below
     int64_t looked;     // the last look; 0 before the first
     int64_t wait;       // from the last look to the next; 0: WIFI_RADIO_ROAM_EVERY_US
     uint8_t bssid[6];   // the access point joined at the last reading
 } wifi_radio_roam_t;
 
 // The joined access point (bssid) and its signal now (now: microseconds of
-// uptime, above 0): true when it's time to look for a stronger one.
+// uptime, above 0): true when it's time to look for a stronger one. On
+// another access point than at the last reading, everything but the last
+// look starts over.
 bool wifi_radio_roam_due(wifi_radio_roam_t *roam, const uint8_t bssid[6], int8_t rssi, int64_t now);
 
 // A look for a stronger one, at now: the next waits longer.
 void wifi_radio_roam_looked(wifi_radio_roam_t *roam, int64_t now);
 
-// Off Wi-Fi: the signal's time below the floor starts over on the next join.
+// Off Wi-Fi: the signal's time below the floor, and its time at
+// WIFI_RADIO_ROAM_GOOD_DBM or above, start over on the next join.
 void wifi_radio_roam_away(wifi_radio_roam_t *roam);
 
 // From a look's scan, the access point to move to (its index), or -1 to stay:

@@ -33,11 +33,18 @@ int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n) {
 bool wifi_radio_roam_due(wifi_radio_roam_t *roam, const uint8_t bssid[6], int8_t rssi, int64_t now) {
     if (memcmp(roam->bssid, bssid, sizeof(roam->bssid)) != 0) {
         memcpy(roam->bssid, bssid, sizeof(roam->bssid));
+        roam->low_since = 0;
+        roam->good_since = 0;
         roam->wait = 0;
+    }
+    if (rssi >= WIFI_RADIO_ROAM_GOOD_DBM) {
+        if (!roam->good_since) roam->good_since = now;
+        if (now - roam->good_since >= WIFI_RADIO_ROAM_GOOD_US) roam->wait = 0;
+    } else {
+        roam->good_since = 0;
     }
     if (rssi >= WIFI_RADIO_ROAM_FLOOR_DBM) {
         roam->low_since = 0;
-        roam->wait = 0;
         return false;
     }
     if (!roam->low_since) roam->low_since = now;
@@ -57,6 +64,7 @@ void wifi_radio_roam_looked(wifi_radio_roam_t *roam, int64_t now) {
 
 void wifi_radio_roam_away(wifi_radio_roam_t *roam) {
     roam->low_since = 0;
+    roam->good_since = 0;
 }
 
 int wifi_radio_roam_pick(const wifi_radio_ap_t *aps, int n, const uint8_t joined[6], int8_t rssi) {
