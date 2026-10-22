@@ -1039,7 +1039,8 @@ class HomeAssistantTailnet(unittest.TestCase):
         # helpers the home pages' cases use and these don't are unused here.
         includes = [fakes, HOME / "include", HOME, HOME / "src", HOME / "port", TS / "include", TS, parser, home.JSON]
         cls.binary = home.build(tmp, "ha_tailnet_test",
-                                [world + HA_TAILNET_TESTS, HOME / "src/ha.c", TS / "ts_config.c", *objects], includes,
+                                [world + HA_TAILNET_TESTS, HOME / "src/ha.c", HOME / "muse_home_redact.c",
+                                 TS / "ts_config.c", *objects], includes,
                                 extra=["-Wno-unused-parameter", "-Wno-unused-function"])
 
     @classmethod

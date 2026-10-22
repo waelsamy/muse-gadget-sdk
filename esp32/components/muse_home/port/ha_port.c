@@ -1459,14 +1459,14 @@ bool muse_home_command(const char *cmd, const char *value, char *res, size_t len
             out = "error: not an http(s) or ws(s) URL";
         } else if (cloud_host(v)) {
             out = "error: Home Assistant Cloud: use ha.remote";
-        } else if (muse_home_name_looks_secret(v)) {
-            out = "error: looks like a secret";
-        } else if (*v && !plain_url(v)) {
-            out = "error: not an http(s) or ws(s) URL";
 #if CONFIG_MUSE_HOME_TAILSCALE
         } else if (muse_ts_url_in_tailnet(v)) {
             out = "error: a tailnet address goes in ts.ha";
 #endif
+        } else if (muse_home_name_looks_secret(v)) {
+            out = "error: looks like a secret";
+        } else if (*v && !plain_url(v)) {
+            out = "error: not an http(s) or ws(s) URL";
         } else if (save_str("ha_url", v) != ESP_OK) {
             out = "error: not saved";
         } else {
