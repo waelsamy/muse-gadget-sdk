@@ -85,8 +85,9 @@ bool muse_ts_tunnel_ifname(char *out, size_t len);
  */
 int muse_ts_abort(const char *url);
 
-/* A setup command whose value mustn't be logged or echoed: ts.authkey in any case, or a tailnet key
- * ("tskey-", any case) in the command or its value, sent by mistake under another command. */
+/* Whether a setup line is ts.authkey (any case) or holds a tailnet key ("tskey-", any case) in its command or
+ * value. Nothing calls it: what a setup command logs is muse_ble.c's allowlist's to decide (VALUE_LOGGED,
+ * COMMANDS), in every build, and a key under another command is refused with muse_ts_misplaced_key(). */
 bool muse_ts_secret(const char *cmd, const char *value);
 
 /* text holds a tailnet key ("tskey-", any case): a key sent without its command. */
@@ -97,8 +98,8 @@ bool muse_ts_holds_key(const char *text);
  * sent on (a chat=); NULL for any other line. */
 const char *muse_ts_misplaced_key(const char *cmd, const char *value);
 
-/* Zeroes buf (NULL: nothing) in a way the compiler keeps: a command buffer that may have held a key,
- * before it's freed. */
+/* Zeroes buf (NULL: nothing) in a way the compiler keeps. Nothing calls it: muse_ble.c and the console wipe
+ * every command buffer with mbedtls_platform_zeroize(). */
 void muse_ts_wipe(void *buf, size_t len);
 
 /* Goes up each time muse_ts_ha_url()'s or muse_ts_ha_tailnet_url()'s answer changes. */
