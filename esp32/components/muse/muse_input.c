@@ -705,7 +705,8 @@ static void set_face(const char *name)
             return;
         }
     }
-    printf("@face.error unknown face \"%s\": boot idle listening thinking speaking error off happy\n", name);
+    /* Not the name: whatever followed "face=" (a token pasted on the wrong line, say) stays off the console. */
+    printf("@face.error unknown face: boot idle listening thinking speaking error off happy\n");
     fflush(stdout);
 }
 

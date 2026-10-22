@@ -376,7 +376,7 @@ and `_vm()` check through `muse_home_hatch_host_error()` and `_vm_error()`
 for every caller, the panel's Settings included, and a value kept from
 before that they refuse is dropped at boot. A network's name like a secret
 goes in Muse's and Link's log lines by its length
-(`muse_home_ssid_shown()`).
+(`muse_home_ssid_shown()`), and `>face=` never echoes what follows it.
 Any other line, secret, misspelled, unknown or refused, is logged by the
 command it starts with, else by its namespace alone (`wifi.pasiloveyou`
 shows `wifi.`) or a plain command's name, else `?`, so a misspelled
