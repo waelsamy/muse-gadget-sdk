@@ -374,7 +374,9 @@ whatever `muse_home_redact()` would mask (a tailnet address, a MagicDNS
 name, a Cloud host, an odd numeric host). `muse_settings_set_hatch_host()`
 and `_vm()` check through `muse_home_hatch_host_error()` and `_vm_error()`
 for every caller, the panel's Settings included, and a value kept from
-before that they refuse is dropped at boot.
+before that they refuse is dropped at boot. A network's name like a secret
+goes in Muse's and Link's log lines by its length
+(`muse_home_ssid_shown()`).
 Any other line, secret, misspelled, unknown or refused, is logged by the
 command it starts with, else by its namespace alone (`wifi.pasiloveyou`
 shows `wifi.`) or a plain command's name, else `?`, so a misspelled

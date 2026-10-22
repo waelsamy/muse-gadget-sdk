@@ -18,6 +18,7 @@
 
 #include <ctype.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -211,6 +212,15 @@ bool muse_home_looks_secret(const char *text)
 bool muse_home_name_looks_secret(const char *text)
 {
     return looks_secret(text, ALNUM "_");
+}
+
+const char *muse_home_ssid_shown(const char *ssid, char *buf, size_t len)
+{
+    if (!muse_home_looks_secret(ssid)) {
+        return ssid;
+    }
+    snprintf(buf, len, "(%u characters)", (unsigned)strlen(ssid));
+    return buf;
 }
 
 bool muse_home_host_ok(const char *host, size_t n)

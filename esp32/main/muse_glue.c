@@ -41,6 +41,7 @@
 
 #include "muse_ble.h"
 #include "muse_board.h"
+#include "muse_home_redact.h"
 #include "muse_input.h"
 #include "muse_link.h"
 #include "muse_mem.h"
@@ -581,7 +582,8 @@ static void keeper_task(void *arg) {
             } else {
                 s_joining = true;
                 if (first) {
-                    ESP_LOGI(TAG, "joining %s", s_ssid);
+                    char shown[MUSE_HOME_SSID_SHOWN_MAX];
+                    ESP_LOGI(TAG, "joining %s", muse_home_ssid_shown(s_ssid, shown, sizeof(shown)));
                 } else {
                     ESP_LOGI(TAG, "looking for a saved wifi network");
                 }

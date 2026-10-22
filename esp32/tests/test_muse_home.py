@@ -2438,6 +2438,13 @@ static void value_forms(void) {
     assert(!muse_home_name_looks_secret("homeassistant-raspberrypi-living-room-01"));
     assert(muse_home_name_looks_secret(HEX40) && muse_home_name_looks_secret("x-" TSKEY));
     assert(muse_home_name_looks_secret(BARE) && muse_home_name_looks_secret(HA_JWT));
+    /* A network's name like a secret goes in Muse's and Link's log lines by its length. */
+    char shown[MUSE_HOME_SSID_SHOWN_MAX];
+    assert(!strcmp(muse_home_ssid_shown("Home Net", shown, sizeof(shown)), "Home Net"));
+    assert(!strcmp(muse_home_ssid_shown("Network-name-that-is-32-bytes-ok", shown, sizeof(shown)),
+                   "Network-name-that-is-32-bytes-ok"));
+    assert(!strcmp(muse_home_ssid_shown(BARE, shown, sizeof(shown)), "(25 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("tskey-DUMMY", shown, sizeof(shown)), "(11 characters)"));
 }
 
 /* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */
@@ -4333,6 +4340,22 @@ class TokenStaysOutOfLogs(unittest.TestCase):
         self.assertRegex(console, r"if \(line && !console_command\(line, whole\)\) \{\n\s*muse_ble_command\(line\);\n"
                                   r"\s*\}\n\s*if \(line\) \{\n\s*mbedtls_platform_zeroize\(line, SERIAL_LINE\);[^\n]*\n"
                                   r"\s*\}\n\s*free\(line\);")
+
+    def test_a_network_name_like_a_secret_is_logged_by_its_length(self):
+        # A password typed into the phone page's Network name field: wifi.ssid takes it (a network may be called
+        # that) and logs it by name alone, and Muse's settings and Link, whose link.* lines go into bug reports, log
+        # it by its length (muse_home_ssid_shown(), which value_forms() runs). Every log line naming a network does.
+        lines = 0
+        for path in (MUSE / "muse_settings.c", ROOT / "main/muse_glue.c", ROOT / "main/app.c"):
+            source = path.read_text()
+            for args in re.findall(r'ESP_LOG[EWI]\(TAG, "[^"]*%s[^"]*",([^;]*)\);', source):
+                if "ssid" in args.lower():
+                    lines += 1
+                    self.assertRegex(args, r"\bssid_shown\(|muse_home_ssid_shown\(", f"{path.name}: {args.strip()}")
+        self.assertEqual(lines, 8)
+        app = (ROOT / "main/app.c").read_text()
+        shown = app[app.index("static const char *ssid_shown("):app.index("// Joins saved network k.")]
+        self.assertIn("#if CONFIG_MUSE_ENABLED\n    return muse_home_ssid_shown(ssid, buf, len);\n#else", shown)
 
     def test_home_assistant_never_logs_its_auth_message(self):
         if not (JSON / "cJSON.c").exists():

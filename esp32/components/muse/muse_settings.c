@@ -257,8 +257,10 @@ void muse_settings_set_ble_on(bool on)
 
 void muse_settings_set_wifi(const char *ssid, const char *pass)
 {
+    char shown[MUSE_HOME_SSID_SHOWN_MAX];
     if (muse_link_wifi_set(ssid ? ssid : "", ssid && ssid[0] && pass ? pass : "")) {
-        ESP_LOGI(TAG, "wifi network: %s", ssid && ssid[0] ? ssid : "(all forgotten)");
+        ESP_LOGI(TAG, "wifi network: %s",
+                 ssid && ssid[0] ? muse_home_ssid_shown(ssid, shown, sizeof(shown)) : "(all forgotten)");
         notify(MUSE_SETTING_WIFI);
         return;
     }
@@ -268,7 +270,7 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
         save_str("ssid", s.ssid);
         save_str("pass", s.pass);
     });
-    ESP_LOGI(TAG, "wifi network: %s", s.ssid[0] ? s.ssid : "(forgotten)");
+    ESP_LOGI(TAG, "wifi network: %s", s.ssid[0] ? muse_home_ssid_shown(s.ssid, shown, sizeof(shown)) : "(forgotten)");
     notify(MUSE_SETTING_WIFI);
 }
 

@@ -75,6 +75,8 @@ set(GADGET_REQUIRES
     mbedtls
     efuse
     muse
+    # With Muse, its setup values' checks (muse_home_redact.h) for the log.
+    muse_home
     # The voice board's. Requirements are resolved before the configuration
     # is loaded, so this is unconditional; unused code is not linked.
     esp_driver_i2s

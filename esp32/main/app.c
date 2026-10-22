@@ -87,6 +87,7 @@
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#include "muse_home_redact.h"
 #include "muse_input.h"
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
@@ -433,6 +434,19 @@ static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     return -1;
 }
 
+// A network's name for the log. With Muse, by its length alone if it looks
+// like a credential (muse_home_ssid_shown()): a password typed into the name's
+// field on Muse's phone page or keyboard.
+static const char *ssid_shown(const char *ssid, char *buf, size_t len) {
+#if CONFIG_MUSE_ENABLED
+    return muse_home_ssid_shown(ssid, buf, len);
+#else
+    (void)buf;
+    (void)len;
+    return ssid;
+#endif
+}
+
 // Joins saved network k. The one joined goes first in the list, so it's tried
 // first next time and its channel is the one saved. hidden: whether the scan
 // showed it doesn't broadcast its name (-1: it couldn't tell).
@@ -440,18 +454,19 @@ static bool join_saved_network(const wifi_known_list_t *list, int k,
                                int timeout_ms, bool led, int hidden,
                                char *joined) {
     const wifi_known_net_t *net = &list->nets[k];
-    ESP_LOGI(TAG, "joining saved network %s", net->ssid);
+    char shown[24];
+    ESP_LOGI(TAG, "joining saved network %s", ssid_shown(net->ssid, shown, sizeof(shown)));
     ui_set_status("wifi_connecting");
     if (led) led_status_set_state(LED_STATE_WIFI_CONNECTING);
     if (!wifi_mgr_connect(net->ssid, net->password, timeout_ms)) {
-        ESP_LOGW(TAG, "couldn't join %s", net->ssid);
+        ESP_LOGW(TAG, "couldn't join %s", ssid_shown(net->ssid, shown, sizeof(shown)));
         return false;
     }
     bool now_hidden = hidden < 0 ? net->hidden : hidden != 0;
     if ((k > 0 || now_hidden != net->hidden)
         && !wifi_known_remember(net->ssid, net->password, now_hidden)) {
         ESP_LOGW(TAG, "failed to move %s first among the saved networks",
-                 net->ssid);
+                 ssid_shown(net->ssid, shown, sizeof(shown)));
     }
     snprintf(joined, WIFI_KNOWN_SSID_MAX + 1, "%s", net->ssid);
     return true;
@@ -2832,19 +2847,21 @@ void app_run(void) {
 
     const char *wifi_ssid = NULL;
     const char *wifi_pwd = NULL;
+    char shown[24];
 
     if (ovr_ssid[0]) {
         // Menuconfig override takes priority.
         wifi_ssid = ovr_ssid;
         wifi_pwd = ovr_pwd;
-        ESP_LOGI(TAG, "wifi override active, connecting to %s", wifi_ssid);
+        ESP_LOGI(TAG, "wifi override active, connecting to %s", ssid_shown(wifi_ssid, shown, sizeof(shown)));
     } else if (config_get_str("ssid", nvs_ssid, sizeof(nvs_ssid))
                && config_get_str("password", nvs_pwd, sizeof(nvs_pwd))) {
         // Previously provisioned via BLE — auto-reconnect, to whichever saved
         // network is in range.
         memset(nvs_pwd, 0, sizeof(nvs_pwd));
         wifi_ssid = nvs_ssid;
-        ESP_LOGI(TAG, "found provisioned creds in NVS, reconnecting (first: %s)", wifi_ssid);
+        ESP_LOGI(TAG, "found provisioned creds in NVS, reconnecting (first: %s)",
+                 ssid_shown(wifi_ssid, shown, sizeof(shown)));
     }
 
     if (wifi_ssid) {
