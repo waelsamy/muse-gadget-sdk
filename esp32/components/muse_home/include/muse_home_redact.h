@@ -60,12 +60,27 @@ bool muse_home_looks_secret(const char *text);
 bool muse_home_name_looks_secret(const char *text);
 
 /*
+ * Whether text holds a control character: a byte below 0x20 or 0x7f, or in
+ * UTF-8 a C1 control (U+0080-U+009F, NEL among them) or a line or paragraph
+ * separator (U+2028, U+2029), which log viewers and Python's splitlines()
+ * take for a line break. With `utf8`, also any byte that isn't part of
+ * well-formed UTF-8 (a raw 0x9b is a terminal's 8-bit CSI), as the Settings
+ * row shows such bytes as "?". wifi.ssid and wifi.forget refuse the first
+ * kind (an SSID in another encoding is still a name); a log line shows no
+ * value holding either.
+ */
+bool muse_home_has_control(const char *text, bool utf8);
+
+/*
  * A network's name as the log shows it: the name, or "(N characters)" in buf
  * where it looks like a credential (muse_home_looks_secret()), as a password
- * typed into the name's field does, or holds a control character or an '='
- * (a name kept from before wifi.ssid refused one holding a second command,
- * "Home wifi.pass=..."; or one from a scan, which may hold anything). Muse's
- * settings and Link log names so.
+ * typed into the name's field does, holds a control character or bytes that
+ * aren't UTF-8 (muse_home_has_control()) or an '=' (a name kept from before
+ * wifi.ssid refused one holding a second command, "Home wifi.pass=..."; or
+ * one from a scan, which may hold anything), or holds anything
+ * muse_home_redact() masks: a tailnet address or a MagicDNS or Home
+ * Assistant Cloud name typed into the wrong field. Muse's settings and Link
+ * log names so.
  */
 #define MUSE_HOME_SSID_SHOWN_MAX 24
 const char *muse_home_ssid_shown(const char *ssid, char *buf, size_t len);

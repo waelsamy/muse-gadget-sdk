@@ -225,11 +225,12 @@ static bool holds_command(const char *v)
 }
 
 /* A value that may be logged: no '=' and no command's name, in any case, so no second command typed on the same line
- * (after a space, a ';' or a line break the serial console took for part of it) shows its value, and nothing like a
- * secret (muse_home_looks_secret()): one pasted into the wrong field. */
+ * (after a space, a ';' or a line break the serial console took for part of it) shows its value, nothing like a
+ * secret (muse_home_looks_secret()): one pasted into the wrong field, and no control character or byte that isn't
+ * UTF-8 (muse_home_has_control()), which could start a line of its own in a log viewer or drive a terminal. */
 static bool loggable(const char *v)
 {
-    return !strchr(v, '=') && !muse_home_looks_secret(v) && !holds_command(v);
+    return !strchr(v, '=') && !muse_home_looks_secret(v) && !holds_command(v) && !muse_home_has_control(v, true);
 }
 
 /* Whether s, at a word's start in a value, is a name in a namespace or a plain command's name followed by '=' (spaces

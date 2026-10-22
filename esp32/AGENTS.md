@@ -380,10 +380,13 @@ command's name anywhere, or a setting's name and `=` starting a word:
 `ssid_error()`), so `>wifi.ssid=Home wifi.pass=...` typed on one line, or
 sent in one write, never puts a password in a network's name; a refused
 `wifi.ssid` leaves none pending, so the `wifi.connect` the phone page sends
-after it joins nothing. A network's name like a secret, or holding an `=`
-or a control character (one kept from before, or from a scan), goes in
+after it joins nothing. A network's name like a secret, holding an `=`, a
+control character (C1 controls and U+2028 and U+2029 among them:
+`muse_home_has_control()`) or bytes that aren't UTF-8 (one kept from
+before, or from a scan), or anything `muse_home_redact()` masks goes in
 Muse's and Link's log lines by its length (`muse_home_ssid_shown()`; the
-saved list's line for a network it drops for room too), and `>face=` never
+saved list's line for a network it drops for room too), no logged value
+holds a control character or bytes that aren't UTF-8, and `>face=` never
 echoes what follows it.
 Any other line, secret, misspelled, unknown or refused, is logged by the
 command it starts with, else by its namespace alone (`wifi.pasiloveyou`

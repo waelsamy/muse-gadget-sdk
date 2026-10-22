@@ -2475,6 +2475,36 @@ static void value_forms(void) {
     assert(!strcmp(muse_home_ssid_shown("\x1b[2J", shown, sizeof(shown)), "(4 characters)"));
     assert(!strcmp(muse_home_ssid_shown("Home\x7f", shown, sizeof(shown)), "(5 characters)"));
     assert(!strcmp(muse_home_ssid_shown("Joe's Caf\xc3\xa9 5G", shown, sizeof(shown)), "Joe's Caf\xc3\xa9 5G"));
+    /* A C1 control (NEL, the 8-bit CSI), a line or paragraph separator, which a log viewer may break a line at, and
+     * bytes that aren't UTF-8 (a raw CSI, a cut or overlong character, a surrogate). */
+    assert(!strcmp(muse_home_ssid_shown("Home\xc2\x85" "E (1) link.app: x", shown, sizeof(shown)), "(23 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("Home\xc2\x9b" "2J", shown, sizeof(shown)), "(8 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("Home\xe2\x80\xa8Net", shown, sizeof(shown)), "(10 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("Home\xe2\x80\xa9", shown, sizeof(shown)), "(7 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("Home\x9b" "2J", shown, sizeof(shown)), "(7 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("Caf\xc3", shown, sizeof(shown)), "(4 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("\xc0\xaf", shown, sizeof(shown)), "(2 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("\xed\xa0\x80", shown, sizeof(shown)), "(3 characters)"));
+    /* What muse_home_redact() masks: a tailnet address, a MagicDNS or a Home Assistant Cloud name typed into the
+     * name's field. */
+    assert(!strcmp(muse_home_ssid_shown("100.101.102.103", shown, sizeof(shown)), "(15 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("ha 100.64.1.2", shown, sizeof(shown)), "(13 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("ha.tail1234.ts.net", shown, sizeof(shown)), "(18 characters)"));
+    assert(!strcmp(muse_home_ssid_shown("example.ui.nabu.casa", shown, sizeof(shown)), "(20 characters)"));
+    /* Names in UTF-8, a no-break space among them, and an address outside the tailnet are names. */
+    static const char *const names[] = {
+        "\xe5\xae\xb6 Wi-Fi \xf0\x9f\x8f\xa0", ("Caf\xc3\xa9\xc2\xa0" "5G"), "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7",
+        "192.168.86.1", "100.63.0.1", "ts.net", "My.Home.Wifi",
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        assert(!strcmp(muse_home_ssid_shown(names[i], shown, sizeof(shown)), names[i]));
+    }
+    /* The control rule alone: without `utf8`, bytes that aren't UTF-8 are a name's (an SSID in another encoding). */
+    assert(muse_home_has_control("Home\xc2\x85", false) && muse_home_has_control("Home\xe2\x80\xa8", false));
+    assert(muse_home_has_control("\x1f", false) && muse_home_has_control("x\x7f", false));
+    assert(!muse_home_has_control("Home\x9b" "2J", false) && muse_home_has_control("Home\x9b" "2J", true));
+    assert(!muse_home_has_control("\xbc\xd2 Wi-Fi", false) && muse_home_has_control("\xbc\xd2 Wi-Fi", true));
+    assert(!muse_home_has_control("\xc3\xa9\xc2\xa0\xe2\x80\xaf", true) && !muse_home_has_control("", true));
 }
 
 /* A CMD write through on_access(): its buffer wiped before it's freed, whatever became of the write. */

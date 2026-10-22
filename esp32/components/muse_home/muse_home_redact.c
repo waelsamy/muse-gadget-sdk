@@ -18,6 +18,7 @@
 
 #include <ctype.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -214,16 +215,59 @@ bool muse_home_name_looks_secret(const char *text)
     return looks_secret(text, ALNUM "_");
 }
 
+/* The code point of the UTF-8 character at s, its length in *n: 0 where none starts there (a stray or cut
+ * continuation byte, an overlong form, a surrogate, past U+10FFFF), as the Settings row's Wi-Fi name reads it. */
+static uint32_t utf8_char(const unsigned char *s, size_t *n)
+{
+    static const uint32_t least[] = { 0, 0, 0x80, 0x800, 0x10000 };   /* below it, an overlong form */
+    size_t k = *s < 0x80 ? 1 : (*s & 0xe0) == 0xc0 ? 2 : (*s & 0xf0) == 0xe0 ? 3 : (*s & 0xf8) == 0xf0 ? 4 : 0;
+    uint32_t c = k == 1 ? *s : *s & (0x7f >> k);
+    for (size_t i = 1; i < k; i++) {
+        if ((s[i] & 0xc0) != 0x80) {
+            k = 0;
+            break;
+        }
+        c = c << 6 | (s[i] & 0x3f);
+    }
+    *n = k && c >= least[k] && c <= 0x10ffff && (c < 0xd800 || c > 0xdfff) ? k : 0;
+    return c;
+}
+
+bool muse_home_has_control(const char *text, bool utf8)
+{
+    for (const unsigned char *s = (const unsigned char *)text; *s;) {
+        size_t n;
+        uint32_t c = utf8_char(s, &n);
+        if (!n) {
+            if (utf8) {
+                return true;
+            }
+            s++;
+            continue;
+        }
+        if (c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x2028 || c == 0x2029) {
+            return true;
+        }
+        s += n;
+    }
+    return false;
+}
+
 const char *muse_home_ssid_shown(const char *ssid, char *buf, size_t len)
 {
-    bool odd = strchr(ssid, '=') != NULL;
-    for (const char *s = ssid; *s && !odd; s++) {
-        odd = (unsigned char)*s < ' ' || *s == 0x7f;
+    char redacted[33];   /* an SSID's 32 bytes */
+    size_t n = strlen(ssid);
+    bool odd = strchr(ssid, '=') || muse_home_has_control(ssid, true) || muse_home_looks_secret(ssid) ||
+               n >= sizeof(redacted);
+    if (!odd) {
+        memcpy(redacted, ssid, n + 1);
+        muse_home_redact(redacted, false);
+        odd = strcmp(redacted, ssid) != 0;
     }
-    if (!odd && !muse_home_looks_secret(ssid)) {
+    if (!odd) {
         return ssid;
     }
-    snprintf(buf, len, "(%u characters)", (unsigned)strlen(ssid));
+    snprintf(buf, len, "(%u characters)", (unsigned)n);
     return buf;
 }
 
