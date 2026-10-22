@@ -81,6 +81,9 @@
 #endif
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
 #include "wifi_radio.h"
+#if CONFIG_MUSE_ENABLED
+#include "muse_state.h"
+#endif
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
@@ -2576,6 +2579,18 @@ static void *psram_malloc(size_t sz) {
     return p;
 }
 
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+// A voice turn under way, which a roam's scan off the channel would stall.
+static bool voice_turn_active(void) {
+#if CONFIG_MUSE_ENABLED
+    muse_mode_t mode = muse_state_mode(NULL);
+    return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING;
+#else
+    return false;
+#endif
+}
+#endif
+
 void app_run(void) {
     cJSON_Hooks hooks = { .malloc_fn = psram_malloc, .free_fn = free };
     cJSON_InitHooks(&hooks);
@@ -2905,8 +2920,11 @@ void app_run(void) {
 #endif
 
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
-        // Off a weak access point, to a much stronger one (wifi_mgr_roam()).
-        if (wifi_mgr_roam_due() && operation_gate_take(0, "Wi-Fi roam")) {
+        // Off a weak access point, to a much stronger one (wifi_mgr_roam()),
+        // between voice turns. The gate quietly: while a setup operation has
+        // it, the look waits for a later tick.
+        if (!voice_turn_active() && wifi_mgr_roam_due() && s_operation_gate
+            && xSemaphoreTake(s_operation_gate, 0) == pdTRUE) {
             if (wifi_mgr_roam()) persist_connected_wifi_channel();
             operation_gate_give();
         }

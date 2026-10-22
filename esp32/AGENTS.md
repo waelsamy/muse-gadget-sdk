@@ -224,12 +224,13 @@ panel, but without touch input, a voice turn or the relays switching.
   (`CONFIG_HOMEHUB_WIFI_STRONGEST_AP`, both overlays): each join takes the
   strongest one a scan saw in the last 10 s, and a signal below -70 dBm for
   a minute moves them to one at least 10 dB stronger, at most once every
-  five minutes. A boot back on its saved channel probes that channel alone
-  and every channel only when the strongest one there is weaker than
+  five minutes, each look from the same one doubling the wait for the next
+  (up to an hour). A boot back on its saved channel probes that channel
+  alone and every channel only when the strongest one there is weaker than
   -65 dBm: every channel's probe adds about 1.4 s, so don't make it run on
-  every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs
-  each association (`link.wifi: associated with <bssid> ch6 (rssi -50)`)
-  and has `>status` print an `@radio` line. Both need the P4 target, and
+  every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs each association
+  (`link.wifi: associated with <bssid> ch6 (rssi -50)`) and has `>status`
+  print an `@radio` line. Both need the P4 target, and
   their code in `main/wifi_mgr.c` sits below `wifi_mgr_init()`'s
   `ESP_ERROR_CHECK`s: the other boards compile that file, and a line added
   above a check changes the line number it compiles into their images

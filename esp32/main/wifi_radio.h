@@ -44,22 +44,30 @@ int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n);
 
 // Moving off a weak access point: once the joined one's signal has stayed
 // below WIFI_RADIO_ROAM_FLOOR_DBM for WIFI_RADIO_ROAM_LOW_US, look for one
-// at least WIFI_RADIO_ROAM_GAIN_DB stronger, and look (so move) at most once
-// every WIFI_RADIO_ROAM_EVERY_US.
+// at least WIFI_RADIO_ROAM_GAIN_DB stronger. Looks (so moves) are
+// WIFI_RADIO_ROAM_EVERY_US apart at least, and each one from the same
+// access point doubles that, up to WIFI_RADIO_ROAM_MAX_US, until the panel
+// is on another one or its signal is back at the floor or above: a single
+// access point heard faintly isn't scanned for every five minutes all day.
 #define WIFI_RADIO_ROAM_FLOOR_DBM (-70)
 #define WIFI_RADIO_ROAM_GAIN_DB   10
 #define WIFI_RADIO_ROAM_LOW_US    (60LL * 1000 * 1000)
 #define WIFI_RADIO_ROAM_EVERY_US  (5LL * 60 * 1000 * 1000)
+#define WIFI_RADIO_ROAM_MAX_US    (60LL * 60 * 1000 * 1000)
 
 typedef struct {
     int64_t low_since;  // when the signal went below the floor; 0 while above it
     int64_t looked;     // the last look; 0 before the first
+    int64_t wait;       // from the last look to the next; 0: WIFI_RADIO_ROAM_EVERY_US
+    uint8_t bssid[6];   // the access point joined at the last reading
 } wifi_radio_roam_t;
 
-// The joined access point's signal now (now: microseconds of uptime, above
-// 0). True when it's time to look for a stronger one, which counts as the
-// look.
-bool wifi_radio_roam_due(wifi_radio_roam_t *roam, int8_t rssi, int64_t now);
+// The joined access point (bssid) and its signal now (now: microseconds of
+// uptime, above 0): true when it's time to look for a stronger one.
+bool wifi_radio_roam_due(wifi_radio_roam_t *roam, const uint8_t bssid[6], int8_t rssi, int64_t now);
+
+// A look for a stronger one, at now: the next waits longer.
+void wifi_radio_roam_looked(wifi_radio_roam_t *roam, int64_t now);
 
 // Off Wi-Fi: the signal's time below the floor starts over on the next join.
 void wifi_radio_roam_away(wifi_radio_roam_t *roam);

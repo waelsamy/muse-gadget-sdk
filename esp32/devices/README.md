@@ -745,10 +745,14 @@ mesh), the panels choose between them with
   point there is weaker than -65 dBm. After a drop, the reconnect takes
   whichever access point is strongest then, not the one it lost.
 - **Joined**, the heartbeat reads the signal every few seconds. Once it has
-  stayed below -70 dBm for a minute, the panel scans every channel and
-  moves to an access point at least 10 dB stronger, at most once every five
-  minutes. If the move fails it goes back to the one it left, then to the
-  strongest there is, and keeps retrying as after any drop.
+  stayed below -70 dBm for a minute, the panel scans every channel (about
+  2 s off its own) and moves to an access point at least 10 dB stronger,
+  at most once every five minutes. Each look that leaves it on the same
+  access point doubles the wait for the next, up to an hour, until it's on
+  another one or the signal is back; it doesn't look during a voice turn or
+  while a setup operation has the radio. If the move fails it goes back to
+  the one it left, then to the strongest there is, and keeps retrying as
+  after any drop.
 - **The log** has each scan's access points, the one each join chose, each
   association and each look for a stronger one:
 

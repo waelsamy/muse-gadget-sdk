@@ -82,11 +82,13 @@ menu "ESP32 Device SDK"
             one remembered from an earlier scan; a join with no such scan
             makes one. Back on its saved channel, the join probes every
             channel only when the strongest one there is weaker than
-            -65 dBm. A drop reconnects to the strongest one too. While joined, once the signal has stayed below -70 dBm
-            for a minute, it scans and moves to an access point at least
-            10 dB stronger, at most once every five minutes, going back to
-            the one it left if the move fails. Each scan's access points and
-            each move are logged (main/wifi_radio.h). The Waveshare P4
+            -65 dBm. A drop reconnects to the strongest one too. While
+            joined, once the signal has stayed below -70 dBm for a minute,
+            it scans and moves to an access point at least 10 dB stronger,
+            at most once every five minutes, going back to the one it left
+            if the move fails; each look that stays on the same one doubles
+            the wait for the next, up to an hour. Each scan's access points
+            and each move are logged (main/wifi_radio.h). The Waveshare P4
             panels' overlays turn it on; their C6's ESP-Hosted firmware has
             no 802.11k/v roaming to do it instead (devices/README.md).
 

@@ -831,7 +831,7 @@ bool wifi_mgr_roam_due(void) {
         wifi_radio_roam_away(&s_roam);
         return false;
     }
-    return wifi_radio_roam_due(&s_roam, ap.rssi, esp_timer_get_time());
+    return wifi_radio_roam_due(&s_roam, ap.bssid, ap.rssi, esp_timer_get_time());
 }
 
 // The station config's network name and, unless pass is NULL, its password,
@@ -855,6 +855,7 @@ static bool sta_config_creds(char ssid[33], char pass[65]) {
 bool wifi_mgr_roam(void) {
     wifi_ap_record_t joined;
     if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK) return false;
+    wifi_radio_roam_looked(&s_roam, esp_timer_get_time());
     // The network's name as its access point gives it. One that hides its
     // name may give none: the config has it.
     char ssid[33] = {0};

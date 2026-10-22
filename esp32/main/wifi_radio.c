@@ -30,16 +30,29 @@ int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n) {
     return best;
 }
 
-bool wifi_radio_roam_due(wifi_radio_roam_t *roam, int8_t rssi, int64_t now) {
+bool wifi_radio_roam_due(wifi_radio_roam_t *roam, const uint8_t bssid[6], int8_t rssi, int64_t now) {
+    if (memcmp(roam->bssid, bssid, sizeof(roam->bssid)) != 0) {
+        memcpy(roam->bssid, bssid, sizeof(roam->bssid));
+        roam->wait = 0;
+    }
     if (rssi >= WIFI_RADIO_ROAM_FLOOR_DBM) {
         roam->low_since = 0;
+        roam->wait = 0;
         return false;
     }
     if (!roam->low_since) roam->low_since = now;
     if (now - roam->low_since < WIFI_RADIO_ROAM_LOW_US) return false;
-    if (roam->looked && now - roam->looked < WIFI_RADIO_ROAM_EVERY_US) return false;
+    int64_t wait = roam->wait ? roam->wait : WIFI_RADIO_ROAM_EVERY_US;
+    return !roam->looked || now - roam->looked >= wait;
+}
+
+void wifi_radio_roam_looked(wifi_radio_roam_t *roam, int64_t now) {
     roam->looked = now;
-    return true;
+    if (!roam->wait) {
+        roam->wait = WIFI_RADIO_ROAM_EVERY_US;
+    } else {
+        roam->wait = roam->wait >= WIFI_RADIO_ROAM_MAX_US / 2 ? WIFI_RADIO_ROAM_MAX_US : roam->wait * 2;
+    }
 }
 
 void wifi_radio_roam_away(wifi_radio_roam_t *roam) {

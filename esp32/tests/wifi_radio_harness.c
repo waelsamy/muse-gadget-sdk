@@ -54,47 +54,80 @@ static void strongest(void) {
 }
 
 static void roam_due(void) {
+    const uint8_t *on = POINT.bssid;
     wifi_radio_roam_t roam = {0};
     int64_t t = 10 * S;
-    CHECK(!wifi_radio_roam_due(&roam, -50, t), "a strong signal never looks");
-    CHECK(!wifi_radio_roam_due(&roam, -70, t), "-70 is not below the floor");
-    CHECK(!wifi_radio_roam_due(&roam, -71, t), "below it, not for long yet");
+    CHECK(!wifi_radio_roam_due(&roam, on, -50, t), "a strong signal never looks");
+    CHECK(!wifi_radio_roam_due(&roam, on, -70, t), "-70 is not below the floor");
+    CHECK(!wifi_radio_roam_due(&roam, on, -71, t), "below it, not for long yet");
     CHECK(roam.low_since == t, "the low signal started now");
-    CHECK(!wifi_radio_roam_due(&roam, -75, t + 59 * S), "59 s isn't a minute");
-    CHECK(wifi_radio_roam_due(&roam, -75, t + 60 * S), "a minute below the floor looks");
-    CHECK(roam.looked == t + 60 * S, "and counts as the look");
-    CHECK(!wifi_radio_roam_due(&roam, -75, t + 65 * S), "not again straight away");
-    CHECK(!wifi_radio_roam_due(&roam, -75, t + 60 * S + WIFI_RADIO_ROAM_EVERY_US - 1),
-          "nor before five minutes are up");
-    CHECK(wifi_radio_roam_due(&roam, -75, t + 60 * S + WIFI_RADIO_ROAM_EVERY_US),
-          "five minutes on, still weak: look again");
+    CHECK(!wifi_radio_roam_due(&roam, on, -75, t + 59 * S), "59 s isn't a minute");
+    CHECK(wifi_radio_roam_due(&roam, on, -75, t + 60 * S), "a minute below the floor looks");
+    CHECK(wifi_radio_roam_due(&roam, on, -75, t + 65 * S), "and until it does (the gate was busy), it's due");
+    int64_t look = t + 65 * S;
+    wifi_radio_roam_looked(&roam, look);
+    CHECK(roam.looked == look, "the look");
+    CHECK(!wifi_radio_roam_due(&roam, on, -75, look + S), "not again straight away");
 
-    // One reading at the floor or above starts the minute over.
-    int64_t u = t + 20 * 60 * S;
-    CHECK(!wifi_radio_roam_due(&roam, -60, u - S), "strong for a moment");
-    CHECK(!wifi_radio_roam_due(&roam, -72, u), "weak again");
-    CHECK(!wifi_radio_roam_due(&roam, -69, u + 30 * S), "a better reading");
-    CHECK(roam.low_since == 0, "clears the low signal");
-    CHECK(!wifi_radio_roam_due(&roam, -72, u + 40 * S), "weak again");
-    CHECK(!wifi_radio_roam_due(&roam, -72, u + 99 * S), "59 s since it went weak again");
-    CHECK(wifi_radio_roam_due(&roam, -72, u + 100 * S), "a minute since");
+    // Each look from the same access point waits twice as long for the next:
+    // 5, 10, 20, 40 minutes, then an hour.
+    static const int minutes[] = {5, 10, 20, 40, 60, 60};
+    for (size_t i = 0; i < sizeof(minutes) / sizeof(minutes[0]); i++) {
+        int64_t next = look + minutes[i] * 60 * S;
+        CHECK(!wifi_radio_roam_due(&roam, on, -75, next - 1), "look %zu: not before %d minutes", i, minutes[i]);
+        CHECK(wifi_radio_roam_due(&roam, on, -75, next), "look %zu: %d minutes on, still weak", i, minutes[i]);
+        look = next;
+        wifi_radio_roam_looked(&roam, look);
+    }
+    CHECK(roam.wait == WIFI_RADIO_ROAM_MAX_US, "an hour at most");
 
-    // Leaving Wi-Fi starts the minute over, but keeps the last look.
-    int64_t v = u + 30 * 60 * S;
-    CHECK(!wifi_radio_roam_due(&roam, -60, v - S), "strong for a moment");
-    CHECK(!wifi_radio_roam_due(&roam, -80, v), "weak");
+    // A reading at the floor or above starts the minute over, and the waits.
+    int64_t u = look + 10 * 60 * S;
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, u), "weak");
+    CHECK(!wifi_radio_roam_due(&roam, on, -69, u + 30 * S), "a better reading");
+    CHECK(roam.low_since == 0 && roam.wait == 0, "clears the low signal and the waits");
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, u + 40 * S), "weak again");
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, u + 99 * S), "59 s since it went weak again");
+    CHECK(wifi_radio_roam_due(&roam, on, -72, u + 100 * S), "a minute since, and over five since the last look");
+    look = u + 100 * S;
+    wifi_radio_roam_looked(&roam, look);
+    CHECK(!wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_EVERY_US - 1), "five minutes again");
+    CHECK(wifi_radio_roam_due(&roam, on, -72, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
+    look += WIFI_RADIO_ROAM_EVERY_US;
+    wifi_radio_roam_looked(&roam, look);
+    CHECK(roam.wait == 2 * WIFI_RADIO_ROAM_EVERY_US, "then ten");
+
+    // On another access point (a move), the waits start over, but the next
+    // look is still five minutes from the last.
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + S), "moved, and weak there too");
+    CHECK(roam.wait == 0 && memcmp(roam.bssid, ROUTER.bssid, 6) == 0, "the waits start over");
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + WIFI_RADIO_ROAM_EVERY_US - 1),
+          "within five minutes of the last look");
+    CHECK(wifi_radio_roam_due(&roam, ROUTER.bssid, -78, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
+
+    // Leaving Wi-Fi starts the minute over, but keeps the last look and the
+    // waits for the access point it was on.
+    look += WIFI_RADIO_ROAM_EVERY_US;
+    wifi_radio_roam_looked(&roam, look);
+    int64_t v = look + 30 * S;
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -80, v), "weak");
     wifi_radio_roam_away(&roam);
-    CHECK(roam.low_since == 0 && roam.looked == u + 100 * S, "away: the minute goes, the look stays");
-    CHECK(!wifi_radio_roam_due(&roam, -80, v + 30 * S), "joined again, weak");
-    CHECK(!wifi_radio_roam_due(&roam, -80, v + 89 * S), "59 s since the join");
-    CHECK(wifi_radio_roam_due(&roam, -80, v + 90 * S), "a minute since the join");
+    CHECK(roam.low_since == 0 && roam.looked == look && roam.wait == WIFI_RADIO_ROAM_EVERY_US,
+          "away: the minute goes, the look and the wait stay");
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -80, v + 30 * S), "joined again, weak");
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -80, v + 89 * S), "59 s since the join");
+    CHECK(!wifi_radio_roam_due(&roam, ROUTER.bssid, -80, look + WIFI_RADIO_ROAM_EVERY_US - 1),
+          "a minute since the join, but not five since the look");
+    CHECK(wifi_radio_roam_due(&roam, ROUTER.bssid, -80, look + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
 
     // A move (a look) just before leaving still holds off the next one.
-    wifi_radio_roam_t moved = {.looked = 100 * S};
-    CHECK(!wifi_radio_roam_due(&moved, -80, 101 * S), "weak after the move");
-    CHECK(!wifi_radio_roam_due(&moved, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US - 1),
+    wifi_radio_roam_t moved = {0};
+    wifi_radio_roam_due(&moved, POINT.bssid, -80, 40 * S);
+    wifi_radio_roam_looked(&moved, 100 * S);
+    CHECK(!wifi_radio_roam_due(&moved, ROUTER.bssid, -80, 101 * S), "weak after the move");
+    CHECK(!wifi_radio_roam_due(&moved, ROUTER.bssid, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US - 1),
           "within five minutes of the last look");
-    CHECK(wifi_radio_roam_due(&moved, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
+    CHECK(wifi_radio_roam_due(&moved, ROUTER.bssid, -80, 100 * S + WIFI_RADIO_ROAM_EVERY_US), "five minutes on");
 }
 
 static void roam_pick(void) {

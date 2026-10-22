@@ -192,12 +192,27 @@ class WifiRadioWiringTest(unittest.TestCase):
         self.assertIn("#define WIFI_RADIO_JOIN_STRONG_DBM (-65)\n", (MAIN / "wifi_radio.h").read_text())
 
     def test_the_heartbeat_roams_under_the_gate(self) -> None:
+        # Between voice turns, and with the gate taken quietly: a busy gate
+        # neither logs a warning every tick nor uses up the look, which only
+        # wifi_mgr_roam() counts.
         app = _preprocess((MAIN / "app.c").read_text(), "CONFIG_MUSE_ENABLED", STRONGEST)
         run = _function_body(app, "void app_run(void) {")
         beat = run[run.index("while (1) {"):]
-        self.assertIn('if (wifi_mgr_roam_due() && operation_gate_take(0, "Wi-Fi roam")) {', beat)
+        self.assertIn("if (!voice_turn_active() && wifi_mgr_roam_due() && s_operation_gate\n"
+                      "            && xSemaphoreTake(s_operation_gate, 0) == pdTRUE) {", beat)
+        self.assertNotIn('"Wi-Fi roam"', beat)
         self.assertIn("if (wifi_mgr_roam()) persist_connected_wifi_channel();", beat)
         self.assertLess(beat.index("wifi_mgr_roam()"), beat.index("operation_gate_give();"))
+        turn = _function_body(app, "static bool voice_turn_active(void) {")
+        for mode in ("MUSE_MODE_LISTENING", "MUSE_MODE_THINKING", "MUSE_MODE_SPEAKING"):
+            self.assertIn(f"mode == {mode}", turn)
+        self.assertIn("muse_mode_t mode = muse_state_mode(NULL);", turn)
+        due = _function_body(self.wifi_mgr, "bool wifi_mgr_roam_due(void) {")
+        self.assertIn("wifi_radio_roam_due(&s_roam, ap.bssid, ap.rssi, esp_timer_get_time())", due)
+        roam = _function_body(self.wifi_mgr, "bool wifi_mgr_roam(void) {")
+        looked = roam.index("wifi_radio_roam_looked(&s_roam, esp_timer_get_time());")
+        self.assertLess(roam.index("if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK) return false;"), looked)
+        self.assertLess(looked, roam.index("scan_aps_locked(ssid, aps)"))
 
     def test_a_roam_never_leaves_wifi_without_trying_back(self) -> None:
         roam = _function_body(self.source, "bool wifi_mgr_roam(void) {")
