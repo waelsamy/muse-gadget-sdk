@@ -737,11 +737,13 @@ mesh), the panels choose between them with
 `CONFIG_HOMEHUB_WIFI_STRONGEST_AP`, which both overlays turn on
 (`main/wifi_mgr.c`, its rules in `main/wifi_radio.h`):
 
-- **Joining**, the probe for the first saved network covers every channel,
-  and the panel joins the strongest of its access points that a scan saw in
-  the last 10 s; a join with no such scan (a network chosen in Settings,
-  phone setup) makes one first. After a drop, the reconnect takes whichever
-  access point is strongest then, not the one it lost.
+- **Joining**, the panel joins the strongest of the network's access points
+  that a scan saw in the last 10 s; a join with no such scan (a network
+  chosen in Settings, phone setup) makes one first. Back on its saved
+  channel, the probe for the first saved network covers that channel alone,
+  as without the option, and every channel only when the strongest access
+  point there is weaker than -65 dBm. After a drop, the reconnect takes
+  whichever access point is strongest then, not the one it lost.
 - **Joined**, the heartbeat reads the signal every few seconds. Once it has
   stayed below -70 dBm for a minute, the panel scans every channel and
   moves to an access point at least 10 dB stronger, at most once every five
@@ -778,13 +780,14 @@ access points on channel 6 (2026-10-19 to 22):
   were bad while it sat on one of them. On the other, which the probe
   usually heard a few dB louder, at -47 to -50 dBm, the median was about 19
   to 26 ms. Turning Bluetooth off made no difference.
-- With the option (2026-10-22, the panel's own firmware with and without
-  it), the every-channel probe took 1.64 s instead of 0.25 s, and the panel
-  had its address a median 8.8 s after a reset instead of 7.5 s (four boots
-  against seven). Each scan found the second access point at -50 dBm and
-  the first at -63 to -72, with one or two others at -79 to -84 now and
-  then, and every join chose the second. A scan while joined took 2.1 to
-  2.3 s.
+- With the option's first version, which probed every channel on every
+  boot (2026-10-22, the panel's own firmware with and without it), that
+  probe took 1.64 s instead of 0.25 s, and the panel had its address a
+  median 8.8 s after a reset instead of 7.5 s (four boots against seven):
+  hence the one-channel probe first. Each scan found the second access
+  point at -50 dBm and the first at -63 to -72, with one or two others at
+  -79 to -84 now and then, and every join chose the second. A scan while
+  joined took 2.1 to 2.3 s.
 - Its ping times that evening, on the access point it had chosen, were
   still higher than that: a median of about 40 ms, a tenth of them over
   140 ms, between 17:45 and 19:00. Signal is all the panel sees: an access

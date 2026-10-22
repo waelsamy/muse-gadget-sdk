@@ -164,11 +164,21 @@ class WifiRadioWiringTest(unittest.TestCase):
         self.assertIn("wc.sta.bssid_set = false;", dropped)
         self.assertIn("wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;", dropped)
 
-    def test_the_join_probes_every_channel(self) -> None:
+    def test_the_join_probes_every_channel_only_for_a_weak_access_point(self) -> None:
+        # Back on its saved channel a boot probes that channel alone (a
+        # quarter of a second), as before; every channel (over a second)
+        # only when the strongest one there is weak.
         app = _preprocess((MAIN / "app.c").read_text(), "CONFIG_MUSE_ENABLED", STRONGEST)
         join = _function_body(app, "static app_wifi_join_t join_saved_networks(")
-        self.assertIn("n = join_scan(deadline, seen, 0, list->nets[0].ssid);", join)
-        self.assertNotIn("n = join_scan(deadline, seen, channel, list->nets[0].ssid);", join)
+        saved = join.index("n = join_scan(deadline, seen, channel, list->nets[0].ssid);")
+        weak = join.index("if (n > 0 && seen[0].rssi < WIFI_RADIO_JOIN_STRONG_DBM) {")
+        every = join.index("int all = join_scan(deadline, seen, 0, list->nets[0].ssid);")
+        self.assertLess(saved, weak)
+        self.assertLess(weak, every)
+        self.assertIn("if (all > 0) n = all;", join[every:])
+        self.assertLess(every, join.index("scanned = n >= 0;"))
+        self.assertEqual(join.count("join_scan(deadline, seen, 0, list->nets[0].ssid)"), 1)
+        self.assertIn("#define WIFI_RADIO_JOIN_STRONG_DBM (-65)\n", (MAIN / "wifi_radio.h").read_text())
 
     def test_the_heartbeat_roams_under_the_gate(self) -> None:
         app = _preprocess((MAIN / "app.c").read_text(), "CONFIG_MUSE_ENABLED", STRONGEST)

@@ -36,6 +36,12 @@ typedef struct {
 // for none.
 int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n);
 
+// Joining: the probe of the saved channel alone takes a moment, every
+// channel's takes over a second. Only when the strongest access point the
+// first hears is weaker than this does the join run the second, for a
+// stronger one on another channel.
+#define WIFI_RADIO_JOIN_STRONG_DBM (-65)
+
 // Moving off a weak access point: once the joined one's signal has stayed
 // below WIFI_RADIO_ROAM_FLOOR_DBM for WIFI_RADIO_ROAM_LOW_US, look for one
 // at least WIFI_RADIO_ROAM_GAIN_DB stronger, and look (so move) at most once

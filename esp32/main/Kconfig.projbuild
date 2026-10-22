@@ -78,10 +78,11 @@ menu "ESP32 Device SDK"
         default n
         help
             For a network with several access points (a mesh): joins the
-            strongest one a scan from the last few seconds found, on any
-            channel, instead of one remembered from an earlier scan; a join
-            with no such scan makes one. A drop reconnects to the strongest
-            one too. While joined, once the signal has stayed below -70 dBm
+            strongest one a scan from the last few seconds found, instead of
+            one remembered from an earlier scan; a join with no such scan
+            makes one. Back on its saved channel, the join probes every
+            channel only when the strongest one there is weaker than
+            -65 dBm. A drop reconnects to the strongest one too. While joined, once the signal has stayed below -70 dBm
             for a minute, it scans and moves to an access point at least
             10 dB stronger, at most once every five minutes, going back to
             the one it left if the move fails. Each scan's access points and
