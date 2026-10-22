@@ -434,9 +434,10 @@ static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     return -1;
 }
 
-// A network's name for the log. With Muse, by its length alone if it looks
-// like a credential (muse_home_ssid_shown()): a password typed into the name's
-// field on Muse's phone page or keyboard.
+// A network's name for the log. With Muse, by its length alone where
+// muse_home_ssid_shown() masks it: one like a credential (a password typed
+// into the name's field on Muse's phone page or keyboard), or holding a
+// control character or an '='.
 static const char *ssid_shown(const char *ssid, char *buf, size_t len) {
 #if CONFIG_MUSE_ENABLED
     return muse_home_ssid_shown(ssid, buf, len);

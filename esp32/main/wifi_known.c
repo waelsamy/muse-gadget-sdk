@@ -24,6 +24,9 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#if CONFIG_MUSE_ENABLED
+#include "muse_home_redact.h"
+#endif
 
 static const char *TAG = "link.wifi_known";
 
@@ -50,6 +53,19 @@ static void unlock(void) {
 static void wipe(void *buf, size_t len) {
     volatile unsigned char *p = buf;
     while (len--) *p++ = 0;
+}
+
+// A network's name for the log. With Muse, by its length alone where
+// muse_home_ssid_shown() masks it: one like a credential, or holding a
+// control character or an '='.
+static const char *ssid_shown(const char *ssid, char *buf, size_t len) {
+#if CONFIG_MUSE_ENABLED
+    return muse_home_ssid_shown(ssid, buf, len);
+#else
+    (void)buf;
+    (void)len;
+    return ssid;
+#endif
 }
 
 void wifi_known_wipe(wifi_known_list_t *list) {
@@ -185,8 +201,9 @@ static bool others_json(wifi_known_list_t *list, char **out) {
         }
         free_json_text(text);
         list->count--;
+        char shown[24];
         ESP_LOGW(TAG, "saved networks too long; forgetting %s",
-                 list->nets[list->count].ssid);
+                 ssid_shown(list->nets[list->count].ssid, shown, sizeof(shown)));
         wipe(&list->nets[list->count], sizeof(list->nets[0]));
     }
     return true;

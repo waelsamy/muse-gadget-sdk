@@ -62,7 +62,10 @@ bool muse_home_name_looks_secret(const char *text);
 /*
  * A network's name as the log shows it: the name, or "(N characters)" in buf
  * where it looks like a credential (muse_home_looks_secret()), as a password
- * typed into the name's field does. Muse's settings and Link log names so.
+ * typed into the name's field does, or holds a control character or an '='
+ * (a name kept from before wifi.ssid refused one holding a second command,
+ * "Home wifi.pass=..."; or one from a scan, which may hold anything). Muse's
+ * settings and Link log names so.
  */
 #define MUSE_HOME_SSID_SHOWN_MAX 24
 const char *muse_home_ssid_shown(const char *ssid, char *buf, size_t len);

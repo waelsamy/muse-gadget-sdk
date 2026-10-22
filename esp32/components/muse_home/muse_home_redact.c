@@ -216,7 +216,11 @@ bool muse_home_name_looks_secret(const char *text)
 
 const char *muse_home_ssid_shown(const char *ssid, char *buf, size_t len)
 {
-    if (!muse_home_looks_secret(ssid)) {
+    bool odd = strchr(ssid, '=') != NULL;
+    for (const char *s = ssid; *s && !odd; s++) {
+        odd = (unsigned char)*s < ' ' || *s == 0x7f;
+    }
+    if (!odd && !muse_home_looks_secret(ssid)) {
         return ssid;
     }
     snprintf(buf, len, "(%u characters)", (unsigned)strlen(ssid));
