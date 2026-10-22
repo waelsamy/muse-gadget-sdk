@@ -359,6 +359,8 @@ static void run_command(char *cmd)
     const char *misplaced = muse_ts_misplaced_key(cmd, v);   /* a key under any command but ts.authkey */
     if (misplaced) {
         res = misplaced;
+    } else if (!strcmp(cmd, "ts.name") && muse_home_name_looks_secret(v)) {
+        res = "error: looks like a secret";   /* the name is logged, shown in @ts and sent to the control server */
     } else
 #endif
     if (!strcmp(cmd, "wifi.ssid")) {

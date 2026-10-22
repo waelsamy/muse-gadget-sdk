@@ -447,7 +447,8 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
             if (evict_idx >= 0) {
                 char evict_ip[16];
                 microlink_ip_to_str(ml->peers[evict_idx].vpn_ip, evict_ip);
-                ESP_LOGW(TAG, "Evicting LRU peer %s (%s) for priority peer %s",
+                /* Muse: info, not a warning: it names peers (Home Assistant, the priority one, among them). */
+                ESP_LOGI(TAG, "Evicting LRU peer %s (%s) for priority peer %s",
                          ml->peers[evict_idx].hostname, evict_ip, update->hostname);
                 if (ml->peers[evict_idx].wg_peer_index >= 0 && ml->wg_netif) {
                     { bool _wl = ml_lwip_lock();
@@ -461,7 +462,8 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
         }
 
         if (idx < 0) {
-            ESP_LOGW(TAG, "Peer table full (%d slots), cannot add %s",
+            /* Muse: info, not a warning: it names a peer. */
+            ESP_LOGI(TAG, "Peer table full (%d slots), cannot add %s",
                      ML_MAX_PEERS, update->hostname);
             return -1;
         }
@@ -836,9 +838,11 @@ static void disco_send_ping_to_peer(microlink_t *ml, int peer_idx, bool force) {
             }
         }
         if (!has_udp) {
-            ESP_LOGW(TAG, "  no UDP path for %s (sock4=%d)", p->hostname, ml->disco_sock4);
+            /* Muse: info, not a warning: it names a peer. */
+            ESP_LOGI(TAG, "  no UDP path for %s (sock4=%d)", p->hostname, ml->disco_sock4);
         } else if (!direct_sent && p->endpoint_count > 0) {
-            ESP_LOGW(TAG, "  %s: %d eps but none usable (all IPv6?)", p->hostname, p->endpoint_count);
+            /* Muse: info, not a warning: it names a peer. */
+            ESP_LOGI(TAG, "  %s: %d eps but none usable (all IPv6?)", p->hostname, p->endpoint_count);
         }
     }
 
@@ -1339,7 +1343,8 @@ static void disco_send_call_me_maybe(microlink_t *ml, int peer_idx) {
     }
 
     if (ep_count == 0) {
-        ESP_LOGW(TAG, "CMM: no endpoints available for %s", p->hostname);
+        /* Muse: info, not a warning: it names a peer. */
+        ESP_LOGI(TAG, "CMM: no endpoints available for %s", p->hostname);
         return;
     }
 
@@ -1365,7 +1370,8 @@ static void disco_send_call_me_maybe(microlink_t *ml, int peer_idx) {
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "CallMeMaybe sent to %s (%d endpoints)", p->hostname, ep_count);
     } else {
-        ESP_LOGW(TAG, "CallMeMaybe send failed for %s: %d", p->hostname, err);
+        /* Muse: info, not a warning: it names a peer. */
+        ESP_LOGI(TAG, "CallMeMaybe send failed for %s: %d", p->hostname, err);
     }
 }
 

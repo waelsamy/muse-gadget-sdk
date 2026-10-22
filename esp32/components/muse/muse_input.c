@@ -43,6 +43,7 @@
 #endif
 #include "muse_link.h"
 #if CONFIG_MUSE_HOME_TAILSCALE
+#include "muse_home_redact.h"
 #include "muse_ts.h"
 #endif
 #include "muse_mem.h"
@@ -814,6 +815,7 @@ static bool console_command(char *line, bool whole)
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
         if (json) {
             muse_ts_status_json(json, cap);
+            muse_home_redact(json, false);   /* the panel's tailnet address and MagicDNS name, as the log shows them */
             printf("@ts %s\n", json);
             fflush(stdout);
             free(json);

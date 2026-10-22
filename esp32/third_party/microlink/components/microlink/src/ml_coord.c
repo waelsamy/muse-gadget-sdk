@@ -1487,7 +1487,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
 
         /* Send to wg_mgr task via queue */
         if (xQueueSend(ml->peer_update_queue, &update, pdMS_TO_TICKS(100)) != pdTRUE) {
-            ESP_LOGW(TAG, "Peer update queue full, dropping %s", update->hostname);
+            /* Muse: info, not a warning: it names a peer. */
+            ESP_LOGI(TAG, "Peer update queue full, dropping %s", update->hostname);
             free(update);
         }
     }

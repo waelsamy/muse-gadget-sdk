@@ -133,15 +133,15 @@ key out of both the bin and the log.
 |---|---|---|
 | `ts.authkey=K` | saves the auth key (`tskey-`, letters, digits, `-`, `_`; 20 to 127 characters; not one of Tailscale's OAuth, API, SCIM or webhook secrets, which can't register a machine) and restarts the session with it, joined or not; empty clears it, and a panel that has joined stays on the tailnet with its node key | `ok: saved`, `ok: cleared`, `error: an OAuth or API secret, not an auth key`; never the key |
 | `ts.ha=A` | saves Home Assistant's address: a 100.64.0.0/10 address (better) or a host name, `:port` if it isn't 8123, with or without `http://`/`ws://`; empty: none. Private, like `ha.remote`'s URL: logged and kept in the BLE status by its name alone | `ok: saved`, `ok: none`; never the address |
-| `ts.name=N` | the panel's tailnet name (one DNS label); empty: `muse-p4-86-` and the end of its MAC | `ok` |
+| `ts.name=N` | the panel's tailnet name (one DNS label, nothing like a secret: it's logged and sent to the control server); empty: `muse-p4-86-` and the end of its MAC | `ok`, `error: looks like a secret` |
+| `ts.up`, `ts.down` | on or off, kept across restarts | `ok` |
+| `ts.status` | the state; over serial `>ts.status` prints `@ts {json}` instead | `connected 100.x.y.z dbi 3 peers` (the panel's address masked, as in the log) |
+| `ts.forget` | leaves the tailnet: stops, wipes MicroLink's keys and peer cache and the `ts` settings, then keeps an empty auth key there (so a key seed doesn't join again at once as a new machine) and `ts.down` if Tailscale was down; `ts.ha` and `ts.name` go back to their seeds. The panel joins again, as a new machine, once `ts.authkey` sets a key; delete the old machine in the admin console | `ok: leaving the tailnet`, or `error: leaving, but a key seed may join again` if the empty key couldn't be saved |
 
 Every command but `ts.authkey`, `ts.*` or not, refuses a line whose name or
 value holds a tailnet key (`tskey-`, any case) with `error: auth keys only
 as ts.authkey=KEY`, and does nothing else: `ts.ha` and `ts.name` would take
 one for a host or a name and say it back, `hatch.token` would send it on.
-| `ts.up`, `ts.down` | on or off, kept across restarts | `ok` |
-| `ts.status` | the state; over serial `>ts.status` prints `@ts {json}` instead | `connected 100.64.1.2 dbi 3 peers` |
-| `ts.forget` | leaves the tailnet: stops, wipes MicroLink's keys and peer cache and the `ts` settings, then keeps an empty auth key there (so a key seed doesn't join again at once as a new machine) and `ts.down` if Tailscale was down; `ts.ha` and `ts.name` go back to their seeds. The panel joins again, as a new machine, once `ts.authkey` sets a key; delete the old machine in the admin console | `ok: leaving the tailnet`, or `error: leaving, but a key seed may join again` if the empty key couldn't be saved |
 
 The states: `off`, `no auth key`, `waiting for Wi-Fi`, `waiting for the
 clock`, `starting`, `connecting`, `registering`, `connected`,
@@ -152,7 +152,7 @@ again with), `node key expired` (only a new machine helps: `ts.forget`, then
 `retrying`, and `not started` before the task runs.
 
 `@ts` has `state`, `enabled`, `key` (set or not), `joined`, the panel's
-`ip` and MagicDNS `name`, the home DERP `region` and `code`, `peers`, what
+`ip` and MagicDNS `name` (masked: `100.x.y.z`, `x.ts.net`), the home DERP `region` and `code`, `peers`, what
 the panel knows of Home Assistant's address but never the address (`ha`:
 `set`, `address` for an address rather than a name, `resolved`, `peer`,
 how it's reached: `direct`, `derp`, or `absent` from the netmap,
@@ -408,7 +408,12 @@ does) are its own.
   `muse_ts` logs `Home Assistant reachable over the tailnet (direct)` and
   the like, ha.c says `tailnet`, and while a tailnet URL is set the
   `esp-tls`, `transport_ws` and `websocket_client` tags log nothing (some of
-  their errors name the host), as for Home Assistant Cloud. To change it,
+  their errors name the host), as for Home Assistant Cloud. MicroLink's
+  lines that name a peer by its MagicDNS name or address (a full peer table,
+  no usable path to it) log at info, which only a
+  `CONFIG_MUSE_HOME_TS_VERBOSE` build has. The panel's own tailnet address
+  and MagicDNS name show masked too: `ts.status` answers `connected
+  100.x.y.z ...`, and `@ts` has `100.x.y.z` and `x.ts.net`. To change it,
   set it again.
 - **Give `ts.ha` an address.** A MagicDNS name resolves only among the
   peers MicroLink holds right then (`microlink_resolve()` looks at its active

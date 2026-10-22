@@ -956,9 +956,15 @@ static int ts_erase_all(void *ctx) {
 }
 static const ts_store_t ts_store = { ts_get_str, ts_set_str, ts_get_u8, ts_set_u8, ts_erase_all, NULL };
 
-/* muse_ts.c's names for what run_command() calls, on ts_config.c as there. */
+/* muse_ts.c's names for what run_command() calls, on ts_config.c as there; ts.status says ts_status_text. */
+static const char *ts_status_text = "off";
+static int ts_status_fake(void *ctx, char *out, size_t len) {
+    (void)ctx;
+    return snprintf(out, len, "%s", ts_status_text);
+}
 bool muse_ts_command(const char *cmd, const char *value, char *res, size_t len) {
-    return ts_command(&ts_store, NULL, cmd, value, res, len);
+    static const ts_hooks_t hooks = { .status = ts_status_fake };
+    return ts_command(&ts_store, &hooks, cmd, value, res, len);
 }
 const char *muse_ts_misplaced_key(const char *cmd, const char *value) {
     return ts_misplaced_key(cmd, value) ? TS_ANSWER_KEY_ELSEWHERE : NULL;
@@ -1006,7 +1012,11 @@ static void ts_commands(void) {
     expect("ts.name=kitchen", "cmd ts.name=kitchen -> ok", "ts.name: ok");
     expect("ts.name=Kitchen-Panel-2", "cmd ts.name=Kitchen-Panel-2 -> ok", "ts.name: ok");
     assert(!strcmp(ts_saved(TS_KEY_NAME), "kitchen-panel-2"));
-    expect("ts.name=" BARE, "cmd ts.name -> ok", "ts.name: ok");   /* taken, but like a secret: not logged */
+    /* Nothing like a secret: the name is logged, shown and sent to the control server. Hyphens join words. */
+    expect("ts.name=" BARE, "cmd ts.name -> error: looks like a secret", "ts.name: error: looks like a secret");
+    assert(!strcmp(ts_saved(TS_KEY_NAME), "kitchen-panel-2"));
+    expect("ts.name=living-room-panel-by-the-front-door-downstairs", "cmd ts.name -> ok", "ts.name: ok");
+    assert(!strcmp(ts_saved(TS_KEY_NAME), "living-room-panel-by-the-front-door-downstairs"));
     expect("ts.name=kitchen panel", "cmd ts.name -> error: letters, digits and '-' only",
            "ts.name: error: letters, digits and '-' only");
     expect("ts.name=", "cmd ts.name= -> ok", "ts.name: ok");
@@ -1014,6 +1024,11 @@ static void ts_commands(void) {
     expect("ts.up", "cmd ts.up -> ok", "ts.up: ok");
     expect("ts.up=" PASS, "cmd ts.up -> ok", "ts.up: ok");
     expect("ts.status", "cmd ts.status -> off", "ts.status: off");
+    /* The panel's own tailnet address, masked as the log masks any. */
+    ts_status_text = "connected " TS_HA " dbi 3 peers";
+    expect("ts.status", "cmd ts.status -> connected 100.x.y.z dbi 3 peers", "ts.status: connected 100.x.y.z dbi 3 peers");
+    no_address("ts.status");
+    ts_status_text = "off";
     expect("ts.forget", "cmd ts.forget -> ok: leaving the tailnet", "ts.forget: ok: leaving the tailnet");
     expect("ts.forget=" PASS, "cmd ts.forget -> ok: leaving the tailnet", "ts.forget: ok: leaving the tailnet");
     /* Any other spelling: the command it starts with, else its namespace, else "?". */
@@ -1500,7 +1515,9 @@ class BuildRules(unittest.TestCase):
         ble = (MUSE / "muse_ble.c").read_text()
         run = function_body(ble, "static void run_command(char *cmd)\n")
         misplaced = re.search(r"#if CONFIG_MUSE_HOME_TAILSCALE\n    const char \*misplaced = muse_ts_misplaced_key\(cmd, v\);"
-                              r"[^\n]*\n    if \(misplaced\) \{\n        res = misplaced;\n    \} else\n#endif\n", run)
+                              r"[^\n]*\n    if \(misplaced\) \{\n        res = misplaced;\n"
+                              r"    \} else if \(!strcmp\(cmd, \"ts\.name\"\) && muse_home_name_looks_secret\(v\)\) \{\n"
+                              r"        res = \"error: looks like a secret\";[^\n]*\n    \} else\n#endif\n", run)
         self.assertIsNotNone(misplaced)
         self.assertTrue(run[misplaced.end():].startswith('    if (!strcmp(cmd, "wifi.ssid")) {'))   # before every command
         self.assertLess(run.index("mbedtls_platform_zeroize(cmd, len);"), run.index("muse_state_poke();"))
@@ -1647,6 +1664,17 @@ class VendoredMicroLink(unittest.TestCase):
                 self.assertEqual(same, path not in PATCHED)
                 if path in PATCHED:
                     self.assertIn(f"`{path}`", readme)
+
+    def test_no_warning_names_a_peer(self):
+        # A peer's MagicDNS name or address (Home Assistant's among them) only at info, which the panel's builds
+        # leave out (LOG_LOCAL_LEVEL=2 without CONFIG_MUSE_HOME_TS_VERBOSE).
+        named = 0
+        for name in ("ml_wg_mgr.c", "ml_coord.c"):
+            source = (ML / "src" / name).read_text()
+            for call in re.findall(r"ESP_LOG[WE]\(TAG,[^;]*;", source):
+                self.assertNotRegex(call, r"hostname|evict_ip", f"{name}: {call}")
+            named += len(re.findall(r"ESP_LOGI\(TAG,[^;]*hostname[^;]*;", source))
+        self.assertGreaterEqual(named, 7)
 
     def test_patches_are_the_ones_described(self):
         wg = (WG / "wireguardif.c").read_text()
