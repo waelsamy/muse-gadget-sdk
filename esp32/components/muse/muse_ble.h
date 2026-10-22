@@ -32,7 +32,9 @@
  *                        hatch.token+ (append chunk), hatch.test,
  *                        test.loopback, volume, speaker, mic_gain, brightness,
  *                        sleep; on the P4 panels also home.tz and the ha.*
- *                        commands (components/muse_home)
+ *                        commands (components/muse_home), and in the 86
+ *                        panel's Tailscale build the ts.* ones
+ *                        (components/muse_ts)
  *   STATUS (read/notify) JSON snapshot; notifies "name: result" after each CMD,
  *                        a serial console line's too, to a phone that
  *                        subscribed to it
@@ -90,7 +92,10 @@ void muse_ble_forget_all(void);
  * it starts with alone (wifi., hatch., ha., home., ts., test.:
  * "wifi.pasiloveyou" shows "wifi."), or a plain command's name if it is one,
  * else "?"; never anything else the line holds. The STATUS result (and its
- * notify) holds only that name and the result. The line is wiped once run. */
+ * notify) holds only that name and the result. The line is wiped once run.
+ * In the 86 panel's Tailscale build ts.name's value is logged too, ts.authkey
+ * and ts.ha (Home Assistant's tailnet address) only by their names, and a
+ * line holding an auth key under any command but ts.authkey is refused. */
 void muse_ble_command(char *cmd);
 /* The STATUS characteristic's JSON; returns its length, as snprintf does. */
 int muse_ble_status_json(char *out, size_t len);

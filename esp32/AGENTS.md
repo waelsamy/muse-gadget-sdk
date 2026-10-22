@@ -463,8 +463,11 @@ the setup, the commands and what hasn't been verified.
   build stops). Home Assistant's tailnet address is private like the Cloud
   URL: `ts.ha` is logged by its name alone and never answers with it, `@ts`
   says only what the panel knows of it, and docs and tests use the
-  placeholders. The setup the README gives is a one-off, pre-approved,
-  tagged key, cleared once the panel has joined.
+  placeholders. The `ts.*` commands are in `muse_ble.c`'s `COMMANDS` inside
+  the switch, and only `ts.name` in `VALUE_LOGGED`: `tests/test_muse_ts.py`'s
+  `SetupCommandLog` checks the lists against `ts_command()` and runs
+  `run_command()` in that build. The setup the README gives is a one-off,
+  pre-approved, tagged key, cleared once the panel has joined.
 - Don't test against the user's tailnet unless asked: joining makes a new
   machine in their admin console.
 - MicroLink is a client built by reverse engineering Tailscale's protocol,

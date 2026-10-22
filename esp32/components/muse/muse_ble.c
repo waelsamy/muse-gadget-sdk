@@ -141,22 +141,25 @@ static char s_pending_pass[MUSE_PASS_MAX + 1];
  * them takes a secret, each takes only values of its own form (hatch.host a host name or address, hatch.vm a VM's
  * UUID, ha.url a URL without user:password@, ha.room an area id), and none takes more than it keeps. Every other line,
  * a secret's, a misspelled, an unknown or a refused one, is logged by its name alone (shown_name()), and s_last (the
- * STATUS result) never holds a value. */
+ * STATUS result) never holds a value. The Tailscale build adds ts.name, the panel's tailnet name: one DNS label. */
 static const char *const VALUE_LOGGED[] = {
     "wifi.ssid", "wifi.forget", "hatch.host", "hatch.vm", "volume", "speaker", "mic_gain", "brightness", "sleep",
     "home.tz", "ha.url", "ha.room", "ha.req", "ha.test",
+#if CONFIG_MUSE_HOME_TAILSCALE
+    "ts.name",
+#endif
 };
 
 /* Every command's name in a namespace, with the console's sdk_token (sdk_token_console.c) and the Tailscale build's
  * ts.authkey: a line starting with one shows that name, whatever follows it ("wifi.passhunter2" shows "wifi.pass").
- * A value holding one isn't logged. The Tailscale build's ts.ha, Home Assistant's tailnet address, is listed in that
- * build alone, and never in VALUE_LOGGED: it's private. */
+ * A value holding one isn't logged. The Tailscale build's other ts.* commands are listed in that build alone; ts.ha,
+ * Home Assistant's tailnet address, is never in VALUE_LOGGED: it's private. */
 static const char *const COMMANDS[] = {
     "wifi.ssid", "wifi.pass", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.token", "hatch.token+",
     "hatch.test", "test.loopback", "home.tz", "ha.url", "ha.token", "ha.token+", "ha.room", "ha.remote", "ha.connect",
     "ha.forget", "ha.status", "ha.req", "ha.test", "ha.drop", "ts.authkey", "sdk_token",
 #if CONFIG_MUSE_HOME_TAILSCALE
-    "ts.ha",
+    "ts.ha", "ts.name", "ts.up", "ts.down", "ts.status", "ts.forget",
 #endif
 };
 

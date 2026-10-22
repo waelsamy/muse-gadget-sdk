@@ -4558,8 +4558,8 @@ class SetupCommandLog(unittest.TestCase):
 
     def test_every_command_the_dispatchers_take_is_in_the_lists(self):
         # A command added without its name in COMMANDS or NAMES would log as "?", and VALUE_LOGGED takes only commands
-        # that exist and hold no secret.
-        ble = (MUSE / "muse_ble.c").read_text()
+        # that exist and hold no secret. The stock build's lists: test_muse_ts.py checks the Tailscale build's.
+        ble = unifdef((MUSE / "muse_ble.c").read_text(), "CONFIG_MUSE_HOME_TAILSCALE", 0)
 
         def array(name):
             found = re.search(rf"^static const char \*const {name}\[\] = \{{(.*?)\}};", ble, re.M | re.S)
