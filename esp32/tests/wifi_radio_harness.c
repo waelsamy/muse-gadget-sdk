@@ -17,6 +17,7 @@
 // main/wifi_radio.c: which access point to join, when to move off one, and
 // the radio's lines for >status and the log.
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,14 +35,29 @@
 
 #define S (1000LL * 1000)
 
-// A mesh's router, a mesh point a little weaker, and a far, weak one.
-static const wifi_radio_ap_t ROUTER = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x01}, -47, 6};
-static const wifi_radio_ap_t POINT = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x02}, -52, 6};
-static const wifi_radio_ap_t FAR = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x03}, -80, 11};
+// wifi_auth_mode_t's values (esp_wifi_types_generic.h).
+enum { OPEN = 0, WEP = 1, WPA_PSK = 2, WPA2_PSK = 3, WPA_WPA2_PSK = 4, WPA2_ENTERPRISE = 5, WPA3_PSK = 6,
+       WPA2_WPA3_PSK = 7, WAPI_PSK = 8, OWE = 9, WPA3_ENT_192 = 10, DPP = 13, WPA3_ENTERPRISE = 14,
+       WPA2_WPA3_ENTERPRISE = 15, WPA_ENTERPRISE = 16 };
+
+// A mesh's router, a mesh point a little weaker, and a far, weak one, all
+// WPA2.
+static const wifi_radio_ap_t ROUTER = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x01}, -47, 6, WPA2_PSK};
+static const wifi_radio_ap_t POINT = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x02}, -52, 6, WPA2_PSK};
+static const wifi_radio_ap_t FAR = {{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x03}, -80, 11, WPA2_PSK};
+// Other networks with the mesh's name, louder: a café's open one, a
+// neighbour's WPA2 one (another password), an office's enterprise one.
+static const wifi_radio_ap_t CAFE = {{0x02, 0x11, 0x22, 0x33, 0x44, 0x55}, -40, 1, OPEN};
+static const wifi_radio_ap_t NEIGHBOUR = {{0x02, 0x66, 0x77, 0x88, 0x99, 0xaa}, -42, 11, WPA2_PSK};
+static const wifi_radio_ap_t OFFICE = {{0x02, 0xbb, 0xcc, 0xdd, 0xee, 0xff}, -44, 6, WPA2_ENTERPRISE};
 
 static wifi_radio_ap_t with_rssi(wifi_radio_ap_t ap, int8_t rssi) {
     ap.rssi = rssi;
     return ap;
+}
+
+static bool same(const wifi_radio_ap_t *a, const wifi_radio_ap_t *b) {
+    return memcmp(a->bssid, b->bssid, sizeof(a->bssid)) == 0;
 }
 
 static void strongest(void) {
@@ -51,6 +67,102 @@ static void strongest(void) {
     CHECK(wifi_radio_strongest(aps, 2) == 0, "of the first two, the point");
     wifi_radio_ap_t equal[] = {POINT, with_rssi(ROUTER, -52)};
     CHECK(wifi_radio_strongest(equal, 2) == 0, "the first of equals");
+}
+
+static void auth_fits(void) {
+    CHECK(wifi_radio_auth_fits(OPEN, false) && !wifi_radio_auth_fits(OPEN, true), "open: without a password");
+    static const uint8_t personal[] = {WEP, WPA_PSK, WPA2_PSK, WPA_WPA2_PSK, WPA3_PSK, WPA2_WPA3_PSK, WAPI_PSK};
+    for (size_t i = 0; i < sizeof(personal); i++) {
+        CHECK(wifi_radio_auth_fits(personal[i], true) && !wifi_radio_auth_fits(personal[i], false),
+              "mode %u: with a password", personal[i]);
+    }
+    static const uint8_t other[] = {WPA2_ENTERPRISE, OWE,      WPA3_ENT_192, 11, 12, DPP, WPA3_ENTERPRISE,
+                                    WPA2_WPA3_ENTERPRISE, WPA_ENTERPRISE, 17, 255};
+    for (size_t i = 0; i < sizeof(other); i++) {
+        CHECK(!wifi_radio_auth_fits(other[i], true) && !wifi_radio_auth_fits(other[i], false),
+              "mode %u: neither", other[i]);
+    }
+}
+
+static void failed(void) {
+    wifi_radio_failed_t failed = {0};
+    int64_t t = 10 * S;
+    CHECK(!wifi_radio_failed_lately(&failed, ROUTER.bssid, t), "none yet");
+    wifi_radio_failed_add(&failed, ROUTER.bssid, t);
+    CHECK(wifi_radio_failed_lately(&failed, ROUTER.bssid, t), "failed now");
+    CHECK(wifi_radio_failed_lately(&failed, ROUTER.bssid, t + WIFI_RADIO_FAILED_US - 1), "for half an hour");
+    CHECK(!wifi_radio_failed_lately(&failed, ROUTER.bssid, t + WIFI_RADIO_FAILED_US), "not after");
+    CHECK(!wifi_radio_failed_lately(&failed, POINT.bssid, t), "only that one");
+
+    // Failing again starts its half hour over, in its own place.
+    wifi_radio_failed_add(&failed, POINT.bssid, t + S);
+    wifi_radio_failed_add(&failed, ROUTER.bssid, t + 20 * 60 * S);
+    CHECK(wifi_radio_failed_lately(&failed, ROUTER.bssid, t + WIFI_RADIO_FAILED_US), "half an hour from the second");
+    CHECK(failed.at[0] == t + 20 * 60 * S && failed.at[1] == t + S && failed.at[2] == 0, "in its own place");
+
+    // Four at most: a fifth takes the oldest's place.
+    wifi_radio_failed_t full = {0};
+    wifi_radio_ap_t five[5];
+    for (int i = 0; i < 5; i++) {
+        five[i] = FAR;
+        five[i].bssid[5] = (uint8_t)(0x10 + i);
+        wifi_radio_failed_add(&full, five[i].bssid, t + i * S);
+    }
+    CHECK(!wifi_radio_failed_lately(&full, five[0].bssid, t + 5 * S), "the oldest gave way");
+    for (int i = 1; i < 5; i++) {
+        CHECK(wifi_radio_failed_lately(&full, five[i].bssid, t + 5 * S), "the other four stay: %d", i);
+    }
+}
+
+static void usable(void) {
+    wifi_radio_failed_t failed = {0};
+    wifi_radio_failed_add(&failed, ROUTER.bssid, 10 * S);
+    const wifi_radio_ap_t heard[] = {CAFE, NEIGHBOUR, OFFICE, ROUTER, POINT};
+    wifi_radio_ap_t aps[5];
+
+    // With a password: the WPA2 ones that haven't failed, in their order,
+    // then the rest, in theirs.
+    memcpy(aps, heard, sizeof(aps));
+    CHECK(wifi_radio_usable(aps, 5, 1, &failed, 20 * S) == 2, "two");
+    CHECK(same(&aps[0], &NEIGHBOUR) && same(&aps[1], &POINT), "the neighbour's and the point");
+    CHECK(same(&aps[2], &CAFE) && same(&aps[3], &OFFICE) && same(&aps[4], &ROUTER), "the rest after them");
+    // Without one: the open one.
+    memcpy(aps, heard, sizeof(aps));
+    CHECK(wifi_radio_usable(aps, 5, 0, &failed, 20 * S) == 1 && same(&aps[0], &CAFE), "the café's");
+    // Not known (a probe before the join): either, never the office's.
+    memcpy(aps, heard, sizeof(aps));
+    CHECK(wifi_radio_usable(aps, 5, -1, &failed, 20 * S) == 3, "three");
+    CHECK(same(&aps[0], &CAFE) && same(&aps[1], &NEIGHBOUR) && same(&aps[2], &POINT), "the café's first");
+    // Half an hour on, the router is back.
+    memcpy(aps, heard, sizeof(aps));
+    CHECK(wifi_radio_usable(aps, 5, 1, &failed, 10 * S + WIFI_RADIO_FAILED_US) == 3 && same(&aps[1], &ROUTER),
+          "the router again");
+    CHECK(wifi_radio_usable(aps, 0, 1, &failed, 20 * S) == 0, "none of none");
+
+    // A join every minute for two hours, the neighbour's louder than the
+    // router, and as secure: tried once each half hour, the router the rest
+    // of the time. Without the memory it would be tried every time.
+    wifi_radio_failed_t lately = {0};
+    int tries = 0;
+    for (int64_t t = S; t < 2 * 3600 * S; t += 60 * S) {
+        const wifi_radio_ap_t mesh[] = {NEIGHBOUR, ROUTER, POINT, FAR};
+        memcpy(aps, mesh, sizeof(mesh));
+        int best = wifi_radio_strongest(aps, wifi_radio_usable(aps, 4, 1, &lately, t));
+        CHECK(best >= 0, "something to join");
+        if (same(&aps[best], &NEIGHBOUR)) {
+            tries++;
+            wifi_radio_failed_add(&lately, NEIGHBOUR.bssid, t);
+        } else {
+            CHECK(same(&aps[best], &ROUTER), "the router");
+        }
+    }
+    CHECK(tries == 4, "the neighbour's tried %d times", tries);
+
+    // A roam from the far one: never to one it can't join.
+    memcpy(aps, heard, sizeof(aps));
+    wifi_radio_failed_add(&failed, NEIGHBOUR.bssid, 20 * S);
+    int n = wifi_radio_usable(aps, 5, 1, &failed, 30 * S);
+    CHECK(n == 1 && wifi_radio_roam_pick(aps, n, FAR.bssid, -80) == 0 && same(&aps[0], &POINT), "to the point");
 }
 
 static void roam_due(void) {
@@ -317,7 +429,7 @@ static void json(void) {
     CHECK(strstr(out, "\"ps\":\"unknown\"") != NULL, "out of range: %s", out);
 
     // At its longest it fits muse_glue.c's 96-byte line.
-    wifi_radio_ap_t longest = {{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, -128, 255};
+    wifi_radio_ap_t longest = {{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, -128, 255, 255};
     w = wifi_radio_json(out, sizeof(out), -1, &longest);
     CHECK(w < (int)sizeof(out), "longest is %d bytes", w);
     CHECK(strstr(out, "\"rssi\":-128,\"channel\":255,\"bssid\":\"ff:ff:ff:ff:ff:ff\"") != NULL, "%s", out);
@@ -400,6 +512,9 @@ static int print_tags(int argc, char **argv) {
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "tags") == 0) return print_tags(argc - 2, argv + 2);
     strongest();
+    auth_fits();
+    failed();
+    usable();
     roam_due();
     roam_day();
     roam_pick();

@@ -90,7 +90,9 @@ menu "ESP32 Device SDK"
             if the move fails; each look that stays on the same one doubles
             the wait for the next, up to an hour, until it's on another one
             or the signal has stayed at -65 dBm or above for ten minutes.
-            Each scan's access points and each move are logged
+            Neither a join nor a move picks an access point whose security
+            the password doesn't fit, nor, for half an hour, one it failed
+            to join. Each scan's access points and each move are logged
             (main/wifi_radio.h). The Waveshare P4 panels' overlays turn it
             on; their C6's ESP-Hosted firmware has no 802.11k/v roaming to
             do it instead (devices/README.md).

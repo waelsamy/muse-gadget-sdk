@@ -30,6 +30,60 @@ int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n) {
     return best;
 }
 
+void wifi_radio_failed_add(wifi_radio_failed_t *failed, const uint8_t bssid[6], int64_t now) {
+    int slot = 0;
+    for (int i = 0; i < WIFI_RADIO_FAILED_MAX; i++) {
+        if (failed->at[i] && memcmp(failed->bssid[i], bssid, sizeof(failed->bssid[i])) == 0) {
+            slot = i;
+            break;
+        }
+        if (failed->at[i] < failed->at[slot]) slot = i;
+    }
+    memcpy(failed->bssid[slot], bssid, sizeof(failed->bssid[slot]));
+    failed->at[slot] = now;
+}
+
+bool wifi_radio_failed_lately(const wifi_radio_failed_t *failed, const uint8_t bssid[6], int64_t now) {
+    for (int i = 0; i < WIFI_RADIO_FAILED_MAX; i++) {
+        if (failed->at[i] && now - failed->at[i] < WIFI_RADIO_FAILED_US
+            && memcmp(failed->bssid[i], bssid, sizeof(failed->bssid[i])) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool wifi_radio_auth_fits(uint8_t authmode, bool password) {
+    switch (authmode) {
+        case 0:     // open
+            return !password;
+        case 1:     // WEP
+        case 2:     // WPA
+        case 3:     // WPA2
+        case 4:     // WPA/WPA2
+        case 6:     // WPA3
+        case 7:     // WPA2/WPA3
+        case 8:     // WAPI
+            return password;
+        default:    // enterprise, OWE, DPP
+            return false;
+    }
+}
+
+int wifi_radio_usable(wifi_radio_ap_t *aps, int n, int password, const wifi_radio_failed_t *failed, int64_t now) {
+    int usable = 0;
+    for (int i = 0; i < n; i++) {
+        bool fits = password < 0 ? wifi_radio_auth_fits(aps[i].authmode, false)
+                                       || wifi_radio_auth_fits(aps[i].authmode, true)
+                                 : wifi_radio_auth_fits(aps[i].authmode, password != 0);
+        if (!fits || wifi_radio_failed_lately(failed, aps[i].bssid, now)) continue;
+        wifi_radio_ap_t ap = aps[i];
+        memmove(&aps[usable + 1], &aps[usable], (size_t)(i - usable) * sizeof(*aps));
+        aps[usable++] = ap;
+    }
+    return usable;
+}
+
 bool wifi_radio_roam_due(wifi_radio_roam_t *roam, const uint8_t bssid[6], int8_t rssi, int64_t now) {
     if (memcmp(roam->bssid, bssid, sizeof(roam->bssid)) != 0) {
         memcpy(roam->bssid, bssid, sizeof(roam->bssid));

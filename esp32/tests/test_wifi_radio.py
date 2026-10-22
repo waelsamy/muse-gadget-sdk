@@ -180,7 +180,7 @@ class WifiRadioP4OnlyTest(unittest.TestCase):
             code = _preprocess((MAIN / name).read_text(), "CONFIG_MUSE_ENABLED")
             with self.subTest(file=name):
                 for word in ("wifi_radio", "roam", "@radio", "choose_ap_locked", "s_bssid_seen_us",
-                             "scan_aps_locked", "ap_event_handler"):
+                             "scan_aps_locked", "ap_event_handler", "s_failed", "s_bssid_auth", "s_tag_key"):
                     self.assertNotIn(word, code)
         glue = _preprocess((MAIN / "muse_glue.c").read_text(), "CONFIG_MUSE_ENABLED")
         self.assertIn("muse_input_set_console_hook(sdk_token_console_command)", glue)
@@ -207,18 +207,52 @@ class WifiRadioWiringTest(unittest.TestCase):
 
     def test_connect_joins_the_strongest_from_a_fresh_scan(self) -> None:
         connect = _function_body(self.wifi_mgr, "bool wifi_mgr_connect(")
-        self.assertIn("have_bssid = choose_ap_locked(ssid, &wc);", connect)
+        self.assertIn("have_bssid = choose_ap_locked(ssid, password && password[0], &wc);", connect)
         self.assertNotIn("using cached BSSID", connect)
         self.assertLess(connect.index("xSemaphoreTake(s_scan_mutex, 0)"), connect.index("choose_ap_locked"))
         choose = _function_body(self.source, "static bool choose_ap_locked(")
         self.assertIn("now - s_bssid_seen_us[i] <= AP_FRESH_US", choose)
-        self.assertIn("scan_aps_locked(ssid, aps)", choose)
+        self.assertIn("scan_aps_locked(ssid, password, aps)", choose)
         self.assertIn("wc->sta.bssid_set = true;", choose)
         note = _function_body(self.wifi_mgr, "static int note_aps(")
-        self.assertIn("wifi_radio_strongest(aps, n)", note)
+        self.assertIn("wifi_radio_strongest(aps, usable)", note)
         scan = _function_body(self.wifi_mgr, "int wifi_mgr_scan(")
         self.assertIn("s_bssid_seen_us[cached] = esp_timer_get_time();", scan)
-        self.assertIn("if (target_ssid) note_aps(target_ssid, recs, want, aps);", scan)
+        self.assertIn("if (target_ssid) note_aps(target_ssid, -1, recs, want, aps);", scan)
+
+    def test_a_join_leaves_out_what_it_cant_join(self) -> None:
+        # A stronger access point with the network's name that can't be
+        # joined (another network's) would be pinned on every join and every
+        # roam: one whose pinned join failed is left out for half an hour,
+        # and one whose security the password doesn't fit always.
+        connect = _function_body(self.wifi_mgr, "bool wifi_mgr_connect(")
+        failed = connect[connect.index("if (!connected && have_bssid) {"):connect.index("done:")]
+        self.assertIn("wifi_radio_failed_add(&s_failed, wc.sta.bssid, esp_timer_get_time());", failed)
+        self.assertIn("s_bssid_cache_count = 0;", failed)
+        choose = _function_body(self.wifi_mgr, "static bool choose_ap_locked(")
+        fresh = choose[choose.index("bool fresh = "):choose.index("if (!fresh) {")]
+        self.assertIn("&& wifi_radio_auth_fits(s_bssid_auth[i], password)", fresh)
+        self.assertIn("&& !wifi_radio_failed_lately(&s_failed, s_bssid_cache[i].bssid, now);", fresh)
+        note = _function_body(self.wifi_mgr, "static int note_aps(")
+        self.assertIn("aps[n].authmode = (uint8_t)recs[i].authmode;", note)
+        usable = note.index("int usable = wifi_radio_usable(aps, n, password, &s_failed, esp_timer_get_time());")
+        self.assertLess(note.index('"%d access point%s: %s"'), usable)   # all of them in the log
+        self.assertLess(usable, note.index("int best = wifi_radio_strongest(aps, usable);"))
+        self.assertIn("return usable;", note)
+        remember = _function_body(self.wifi_mgr, "static void remember_ap(")
+        self.assertIn("s_bssid_auth[i] = ap->authmode;", remember)
+        scan = _function_body(self.wifi_mgr, "int wifi_mgr_scan(")
+        self.assertIn("s_bssid_auth[cached] = (uint8_t)recs[i].authmode;", scan)
+        roam = _function_body(self.wifi_mgr, "bool wifi_mgr_roam(void) {")
+        self.assertIn("n = scan_aps_locked(ssid, joined.authmode != WIFI_AUTH_OPEN, aps);", roam)
+        self.assertIn(".authmode = (uint8_t)joined.authmode};", roam)   # the way back fits too
+        self.assertRegex(self.wifi_mgr, r"_Static_assert\(WIFI_AUTH_OPEN == 0 && WIFI_AUTH_WEP == 1 && "
+                                        r"WIFI_AUTH_WPA_PSK == 2 && WIFI_AUTH_WPA2_PSK == 3\s+&& "
+                                        r"WIFI_AUTH_WPA_WPA2_PSK == 4 && WIFI_AUTH_WPA3_PSK == 6 && "
+                                        r"WIFI_AUTH_WPA2_WPA3_PSK == 7\s+&& WIFI_AUTH_WAPI_PSK == 8,")
+        for name in ("static int note_aps(", "static bool choose_ap_locked(", "static int scan_aps_locked("):
+            self.assertIn("s_scan_mutex held", self.source[self.source.rindex("\n\n", 0, self.source.index(name)):
+                                                             self.source.index(name)])
 
     def test_a_drop_reconnects_to_the_strongest(self) -> None:
         handler = _function_body(self.wifi_mgr, "static void ap_event_handler(")
@@ -275,7 +309,7 @@ class WifiRadioWiringTest(unittest.TestCase):
         roam = _function_body(self.wifi_mgr, "bool wifi_mgr_roam(void) {")
         looked = roam.index("wifi_radio_roam_looked(&s_roam, esp_timer_get_time());")
         self.assertLess(roam.index("if (esp_wifi_sta_get_ap_info(&joined) != ESP_OK) return false;"), looked)
-        self.assertLess(looked, roam.index("scan_aps_locked(ssid, aps)"))
+        self.assertLess(looked, roam.index("scan_aps_locked(ssid, joined.authmode != WIFI_AUTH_OPEN, aps)"))
 
     def test_a_roam_never_leaves_wifi_without_trying_back(self) -> None:
         roam = _function_body(self.source, "bool wifi_mgr_roam(void) {")
@@ -341,8 +375,10 @@ class WifiRadioWiringTest(unittest.TestCase):
                 self.assertNotIn("%02X", body)
                 self.assertNotRegex(body, r"bssid\)?\[\d\]")
         logged = re.findall(r"wifi_radio_tag\(\w+, s_tag_key, ([\w>.-]+)\)", self.wifi_mgr)
-        self.assertEqual(sorted(logged), ["ap->bssid", "ev->bssid", "joined.bssid", "left.bssid", "left.bssid", "to"])
-        self.assertEqual(self.wifi_mgr.count("wifi_radio_aps_text(text, sizeof(text), aps, n, s_tag_key)"), 1)
+        self.assertEqual(sorted(logged), ["ap->bssid", "ev->bssid", "joined.bssid", "left.bssid", "left.bssid", "to",
+                                          "wc.sta.bssid"])
+        texts = re.findall(r"wifi_radio_aps_text\(text, sizeof\(text\), ([^;]*)\)", self.wifi_mgr)
+        self.assertEqual(texts, ["aps, n, s_tag_key)", "aps + usable, n - usable, s_tag_key)"])
         # The key: random, drawn before anything is logged.
         start = _function_body(self.wifi_mgr, "void wifi_mgr_radio_start(void) {")
         self.assertLess(start.index("esp_fill_random(s_tag_key, sizeof(s_tag_key));"),

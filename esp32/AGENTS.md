@@ -227,23 +227,27 @@ panel, but without touch input, a voice turn or the relays switching.
   five minutes, each look from the same one doubling the wait for the next
   (up to an hour). Only another access point or ten minutes at -65 dBm or
   above start the waits over, never one reading back at -70 dBm: keep the
-  day of readings in `tests/wifi_radio_harness.c` at 27 looks or fewer for
-  a signal that hovers about the floor. A boot back on its saved channel
-  probes that channel alone and every channel only when the strongest one
-  there is weaker than -65 dBm: every channel's probe adds about 1.4 s, so
-  don't make it run on every boot. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs
-  each association (`link.wifi: associated with #3f9c ch6 (rssi -50)`) and
-  has `>status` print an `@radio` line with the whole BSSID. An access point
-  in a `link.*` line is a tag, a keyed hash of its BSSID under a key drawn
-  each boot (`wifi_radio_tag()`), never any part of the BSSID: bug reports
-  upload those lines, and three octets with the maker's prefix guessed make
-  the whole. Both need the P4 target, and
-  their code in `main/wifi_mgr.c` sits below `wifi_mgr_init()`'s
-  `ESP_ERROR_CHECK`s: the other boards compile that file, and a line added
-  above a check changes the line number it compiles into their images
-  (`tests/test_wifi_radio.py`). Don't set `rm_enabled`, `btm_enabled` or
-  `mbo_enabled`: the C6's 2.13.0 image has no 802.11k/v code to act on them.
-  What was measured is in `devices/README.md` ("Wi-Fi on a mesh").
+  day of readings in `tests/wifi_radio_harness.c` at 27 looks or fewer for a
+  signal that hovers about the floor. Neither a join nor a move picks an
+  access point whose security the password doesn't fit, nor, for 30 minutes,
+  one whose pinned join failed (`wifi_radio_usable()`): another network of
+  the same name would be pinned again and again. A boot back on its saved
+  channel probes that channel alone and every channel only when the
+  strongest one there is weaker than -65 dBm: every channel's probe adds
+  about 1.4 s, so don't make it run on every boot.
+  `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs each association
+  (`link.wifi: associated with #3f9c ch6 (rssi -50)`) and has `>status`
+  print an `@radio` line with the whole BSSID. An access point in a `link.*`
+  line is a tag, a keyed hash of its BSSID under a key drawn each boot
+  (`wifi_radio_tag()`), never any part of the BSSID: bug reports upload
+  those lines, and three octets with the maker's prefix guessed make the
+  whole. Both need the P4 target, and their code in `main/wifi_mgr.c` sits
+  below `wifi_mgr_init()`'s `ESP_ERROR_CHECK`s: the other boards compile
+  that file, and a line added above a check changes the line number it
+  compiles into their images (`tests/test_wifi_radio.py`). Don't set
+  `rm_enabled`, `btm_enabled` or `mbo_enabled`: the C6's 2.13.0 image has no
+  802.11k/v code to act on them. What was measured is in `devices/README.md`
+  ("Wi-Fi on a mesh").
 - Neither has `power_off`, so Settings has no Power off: only GPIO0-15 wake
   a P4 from deep sleep, and BOOT is GPIO35, so a panel that deep-slept would
   stay off until RESET. Don't add one that deep-sleeps.

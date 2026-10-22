@@ -744,6 +744,11 @@ mesh), the panels choose between them with
   as without the option, and every channel only when the strongest access
   point there is weaker than -65 dBm. After a drop, the reconnect takes
   whichever access point is strongest then, not the one it lost.
+- **Leaving out**: neither a join nor a move picks an access point whose
+  security the network's password doesn't fit (an open one for a network
+  with a password, an enterprise one), nor, for 30 minutes, one it named
+  and failed to join. Another network with the same name, louder here,
+  would be picked on every join and every look otherwise.
 - **Joined**, the heartbeat reads the signal every few seconds. Once it has
   stayed below -70 dBm for a minute, the panel scans every channel (about
   2 s off its own) and moves to an access point at least 10 dB stronger,
@@ -772,6 +777,9 @@ mesh), the panels choose between them with
   link.wifi: associated with #3f9c ch6 (rssi -50)
   link.wifi: rssi -74 for a minute: looking for a stronger access point
   link.wifi: staying on #3f9c: none 10 dB stronger
+  link.wifi: couldn't join #77e1: leaving it out for 30 minutes
+  link.wifi: 3 access points: #77e1 ch11 -42, #3f9c ch6 -50, #a10e ch6 -71
+  link.wifi: leaving out #77e1 ch11 -42: another security, or a join failed lately
   ```
 
   `>status` prints an `@radio` line before Muse's `@status`, on the console

@@ -258,12 +258,22 @@ static uint8_t s_tag_key[WIFI_RADIO_TAG_KEY_LEN];
 #define APS_MAX 8               // one network's access points from a scan
 #define ROAM_JOIN_MS 15000
 
-// When a scan last saw each s_bssid_cache entry's access point.
+// When a scan last saw each s_bssid_cache entry's access point, and its
+// authmode.
 static int64_t s_bssid_seen_us[MAX_CACHED_SCANS];
+static uint8_t s_bssid_auth[MAX_CACHED_SCANS];
+// Access points a join that named one failed to join lately
+// (wifi_mgr_connect()), left out of the choice. Under s_scan_mutex.
+static wifi_radio_failed_t s_failed;
 static wifi_radio_roam_t s_roam;    // the heartbeat's alone
 // The station's config names one access point (choose_ap_locked()), for a
 // drop to unpin (ap_event_handler()).
 static atomic_bool s_bssid_pinned = ATOMIC_VAR_INIT(false);
+
+_Static_assert(WIFI_AUTH_OPEN == 0 && WIFI_AUTH_WEP == 1 && WIFI_AUTH_WPA_PSK == 2 && WIFI_AUTH_WPA2_PSK == 3
+                   && WIFI_AUTH_WPA_WPA2_PSK == 4 && WIFI_AUTH_WPA3_PSK == 6 && WIFI_AUTH_WPA2_WPA3_PSK == 7
+                   && WIFI_AUTH_WAPI_PSK == 8,
+               "wifi_radio_auth_fits() knows the modes by these values");
 
 static int cached_ap(const char *ssid) {
     for (int i = 0; i < s_bssid_cache_count; i++) {
@@ -286,11 +296,15 @@ static void remember_ap(const char *ssid, const wifi_radio_ap_t *ap) {
     entry->rssi = ap->rssi;
     entry->channel = ap->channel;
     s_bssid_seen_us[i] = esp_timer_get_time();
+    s_bssid_auth[i] = ap->authmode;
 }
 
-// ssid's access points among a scan's records, into aps (APS_MAX at most):
-// logs them all and remembers the strongest. Returns how many.
-static int note_aps(const char *ssid, const wifi_ap_record_t *recs, int count,
+// ssid's access points among a scan's records (APS_MAX at most): logs them
+// all, puts those a join may choose (wifi_radio_usable(); password: 1 if the
+// network has one, 0 if not, -1 if that isn't known) first in aps, and
+// remembers the strongest of those. Call with s_scan_mutex held. Returns how
+// many it may choose.
+static int note_aps(const char *ssid, int password, const wifi_ap_record_t *recs, int count,
                     wifi_radio_ap_t *aps) {
     int n = 0;
     for (int i = 0; i < count && n < APS_MAX; i++) {
@@ -298,19 +312,26 @@ static int note_aps(const char *ssid, const wifi_ap_record_t *recs, int count,
         memcpy(aps[n].bssid, recs[i].bssid, sizeof(aps[n].bssid));
         aps[n].rssi = recs[i].rssi;
         aps[n].channel = recs[i].primary;
+        aps[n].authmode = (uint8_t)recs[i].authmode;
         n++;
     }
-    int best = wifi_radio_strongest(aps, n);
-    if (best >= 0) remember_ap(ssid, &aps[best]);
     char text[200];
     ESP_LOGI(TAG, "%d access point%s: %s", n, n == 1 ? "" : "s",
              wifi_radio_aps_text(text, sizeof(text), aps, n, s_tag_key));
-    return n;
+    int usable = wifi_radio_usable(aps, n, password, &s_failed, esp_timer_get_time());
+    if (usable < n) {
+        ESP_LOGI(TAG, "leaving out %s: another security, or a join failed lately",
+                 wifi_radio_aps_text(text, sizeof(text), aps + usable, n - usable, s_tag_key));
+    }
+    int best = wifi_radio_strongest(aps, usable);
+    if (best >= 0) remember_ap(ssid, &aps[best]);
+    return usable;
 }
 
 // Scans every channel for ssid's access points (note_aps()). Call with
-// s_scan_mutex held. Returns how many, or -1 if no scan ran.
-static int scan_aps_locked(const char *ssid, wifi_radio_ap_t *aps) {
+// s_scan_mutex held. Returns how many a join may choose, or -1 if no scan
+// ran.
+static int scan_aps_locked(const char *ssid, int password, wifi_radio_ap_t *aps) {
     wifi_scan_config_t sc = {
         .ssid = (uint8_t *)ssid,
         .scan_type = WIFI_SCAN_TYPE_ACTIVE,
@@ -327,22 +348,25 @@ static int scan_aps_locked(const char *ssid, wifi_radio_ap_t *aps) {
         return -1;
     }
     esp_wifi_scan_get_ap_records(&count, recs);
-    int n = note_aps(ssid, recs, count, aps);
+    int n = note_aps(ssid, password, recs, count, aps);
     free(recs);
     return n;
 }
 
 // The access point wifi_mgr_connect() joins: ssid's strongest from a scan in
 // the last AP_FRESH_US (the join's own, or a roam's choice), else from one
-// now. Call with s_scan_mutex held. False if no scan found one: the channel
-// hint or the driver's own scan looks for it then.
-static bool choose_ap_locked(const char *ssid, wifi_config_t *wc) {
+// now, of those a join may choose (password: whether the network has one).
+// Call with s_scan_mutex held. False if no scan found one: the channel hint
+// or the driver's own scan looks for it then.
+static bool choose_ap_locked(const char *ssid, bool password, wifi_config_t *wc) {
     int i = cached_ap(ssid);
     int64_t now = esp_timer_get_time();
-    bool fresh = i >= 0 && s_bssid_seen_us[i] && now - s_bssid_seen_us[i] <= AP_FRESH_US;
+    bool fresh = i >= 0 && s_bssid_seen_us[i] && now - s_bssid_seen_us[i] <= AP_FRESH_US
+                 && wifi_radio_auth_fits(s_bssid_auth[i], password)
+                 && !wifi_radio_failed_lately(&s_failed, s_bssid_cache[i].bssid, now);
     if (!fresh) {
         wifi_radio_ap_t aps[APS_MAX];
-        if (scan_aps_locked(ssid, aps) <= 0) return false;
+        if (scan_aps_locked(ssid, password, aps) <= 0) return false;
         i = cached_ap(ssid);
         if (i < 0) return false;
         now = esp_timer_get_time();
@@ -414,7 +438,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     // after the AP changed channels).
     bool have_bssid = false;
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
-    have_bssid = choose_ap_locked(ssid, &wc);
+    have_bssid = choose_ap_locked(ssid, password && password[0], &wc);
 #else
     for (int i = 0; i < s_bssid_cache_count; i++) {
         if (strcmp(s_bssid_cache[i].ssid, ssid) == 0) {
@@ -499,6 +523,12 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
         // Cached BSSID didn't work — invalidate so next attempt does a full
         // scan (AP may have changed channel or gone away).
         s_bssid_cache_count = 0;
+#if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
+        wifi_radio_failed_add(&s_failed, wc.sta.bssid, esp_timer_get_time());
+        char tag[WIFI_RADIO_TAG_LEN];
+        ESP_LOGW(TAG, "couldn't join %s: leaving it out for %d minutes",
+                 wifi_radio_tag(tag, s_tag_key, wc.sta.bssid), (int)(WIFI_RADIO_FAILED_US / (60LL * 1000 * 1000)));
+#endif
     }
 
 done:
@@ -675,15 +705,17 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
             entry->channel = recs[i].primary;
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
             s_bssid_seen_us[cached] = esp_timer_get_time();
+            s_bssid_auth[cached] = (uint8_t)recs[i].authmode;
 #endif
         }
         n++;
     }
 #if CONFIG_HOMEHUB_WIFI_STRONGEST_AP
     // A probe for one network: all its access points, for the log, and the
-    // strongest of them for wifi_mgr_connect().
+    // strongest a join may choose for wifi_mgr_connect(), which checks its
+    // security against the network's password.
     wifi_radio_ap_t aps[APS_MAX];
-    if (target_ssid) note_aps(target_ssid, recs, want, aps);
+    if (target_ssid) note_aps(target_ssid, -1, recs, want, aps);
 #endif
     free(recs);
     xSemaphoreGive(s_scan_mutex);
@@ -874,7 +906,7 @@ bool wifi_mgr_roam(void) {
     char tag[WIFI_RADIO_TAG_LEN];
     int n = -1;
     if (xSemaphoreTake(s_scan_mutex, 0) == pdTRUE) {
-        if (!atomic_load(&s_connect_pending)) n = scan_aps_locked(ssid, aps);
+        if (!atomic_load(&s_connect_pending)) n = scan_aps_locked(ssid, joined.authmode != WIFI_AUTH_OPEN, aps);
         xSemaphoreGive(s_scan_mutex);
     }
     int pick = n > 0 ? wifi_radio_roam_pick(aps, n, joined.bssid, joined.rssi) : -1;
@@ -896,7 +928,7 @@ bool wifi_mgr_roam(void) {
         ESP_LOGW(TAG, "no config for the joined network; staying");
         return false;
     }
-    wifi_radio_ap_t left = {.rssi = joined.rssi, .channel = joined.primary};
+    wifi_radio_ap_t left = {.rssi = joined.rssi, .channel = joined.primary, .authmode = (uint8_t)joined.authmode};
     memcpy(left.bssid, joined.bssid, sizeof(left.bssid));
     const uint8_t *to = aps[pick].bssid;
     char to_tag[WIFI_RADIO_TAG_LEN];

@@ -30,11 +30,40 @@ typedef struct {
     uint8_t bssid[6];
     int8_t rssi;
     uint8_t channel;
+    uint8_t authmode;   // a wifi_auth_mode_t
 } wifi_radio_ap_t;
 
 // The strongest of n access points (its index; the first of equals), or -1
 // for none.
 int wifi_radio_strongest(const wifi_radio_ap_t *aps, int n);
+
+// Access points that a join naming one (its BSSID) failed to join: left out
+// of the choice for WIFI_RADIO_FAILED_US, WIFI_RADIO_FAILED_MAX of them at
+// most, the oldest giving way. A stronger access point that can't be joined
+// (another network's, of the same name) would be chosen again and again.
+#define WIFI_RADIO_FAILED_MAX 4
+#define WIFI_RADIO_FAILED_US  (30LL * 60 * 1000 * 1000)
+
+typedef struct {
+    uint8_t bssid[WIFI_RADIO_FAILED_MAX][6];
+    int64_t at[WIFI_RADIO_FAILED_MAX];   // when the join failed (uptime, above 0); 0: none
+} wifi_radio_failed_t;
+
+void wifi_radio_failed_add(wifi_radio_failed_t *failed, const uint8_t bssid[6], int64_t now);
+
+// Whether a join failed to join bssid in the WIFI_RADIO_FAILED_US up to now.
+bool wifi_radio_failed_lately(const wifi_radio_failed_t *failed, const uint8_t bssid[6], int64_t now);
+
+// Whether a network's password, or its having none, fits an access point's
+// authmode (a wifi_auth_mode_t): WEP, or WPA, WPA2, WPA3 or WAPI personal,
+// with a password; open without. Enterprise ones need more than a password.
+bool wifi_radio_auth_fits(uint8_t authmode, bool password);
+
+// Moves the access points a join may choose to the front of aps, in their
+// order: those whose authmode fits the saved network's password (1 if it
+// has one, 0 if not, -1 if that isn't known: either) and that no join has
+// failed to join lately. Returns how many.
+int wifi_radio_usable(wifi_radio_ap_t *aps, int n, int password, const wifi_radio_failed_t *failed, int64_t now);
 
 // Joining: the probe of the saved channel alone takes a moment, every
 // channel's takes over a second. Only when the strongest access point the
