@@ -283,8 +283,10 @@ Cloud: use ha.remote`). Muse's `hatch.host` takes a host name or an address
 only, never a tailnet address, a MagicDNS name or a Home Assistant Cloud
 host (`error: private address, not a Muse server`), and the panel's own
 Settings take the server and VM ID only as the setup commands do; one kept
-from before that they'd refuse is dropped at boot. `ha.room` takes an
-area id, as Home Assistant makes them: small letters, digits and `_`.
+from before that they'd refuse is dropped at boot. A local URL the log
+masks (a tailnet address, say) also quiets esp-tls's and the WebSocket
+client's lines that would name it. `ha.room` takes an area id, as Home
+Assistant makes them: small letters, digits and `_`.
 `>ha.connect` applies a new URL, token or remote URL,
 `>ha.forget` erases the four settings, `>ha.status` prints `@ha {...}` with
 the URL redacted as the command log shows it (never the token or the remote

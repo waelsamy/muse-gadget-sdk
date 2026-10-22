@@ -1586,6 +1586,22 @@ static void local_url_command(void) {
     ha_stop();
     apply_settings();
     assert(!hosts_quiet());
+    /* As quiet for any local URL the log masks: a tailnet address or MagicDNS name, or a numeric host lwIP may read as
+     * one. */
+    static const char *const masked[] = {
+        "http://100.64.0.1:8123", "http://panel.tailnet-abc.ts.net:8123", "http://1681915905:8123",
+        "ws://[fd7a:115c:a1e0::1]:8123",
+    };
+    for (size_t i = 0; i < sizeof(masked) / sizeof(masked[0]); i++) {
+        nvs_put("ha_url", masked[i]);
+        ha_stop();
+        apply_settings();
+        assert(hosts_quiet());
+    }
+    nvs_put("ha_url", LOCAL);
+    ha_stop();
+    apply_settings();
+    assert(!hosts_quiet());
 }
 
 /* The console's @ha line at its longest. */

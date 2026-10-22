@@ -869,9 +869,19 @@ static bool cloud_host(const char *url)
     return n > k && !strncasecmp(host + n - k, suffix, k);
 }
 
+/* Whether the log would show less of the URL than it holds (muse_home_redact()): a Home Assistant Cloud host, a
+ * tailnet address or MagicDNS name, or a numeric host lwIP may read as one. */
+static bool private_url(const char *url)
+{
+    char shown[URL_MAX];
+    strlcpy(shown, url, sizeof(shown));
+    muse_home_redact(shown, true);
+    return strcmp(shown, url) != 0;
+}
+
 /* esp-tls, the WebSocket transport and its client name the host they connect to in some error lines (esp-tls on a
- * DNS failure). The remote's host is private (HA_SPEC 4.2), and so is a local URL's on Home Assistant Cloud (a seed:
- * ha.url refuses one): while either is set, those three log nothing. */
+ * DNS failure). The remote's host is private (HA_SPEC 4.2), and so is a local URL's the log masks (private_url(); a
+ * Cloud one only as a seed: ha.url refuses one): while either is set, those three log nothing. */
 static void quiet_host_logs(bool quiet)
 {
     static const char *const tags[] = { "esp-tls", "transport_ws", "websocket_client" };
@@ -917,7 +927,7 @@ static void apply_settings(void)
     memset(token, 0, TOKEN_MAX);
     free(token);
     bool has_remote = ha_has_remote();
-    quiet_host_logs(has_remote || cloud_host(url));
+    quiet_host_logs(has_remote || private_url(url));
     portENTER_CRITICAL(&s_lock);
     s_info.remote = has_remote;
     portEXIT_CRITICAL(&s_lock);
