@@ -730,6 +730,75 @@ ESP-Hosted major.minor (a 3.x host gets no replies from a 2.x C6), so
 `espressif/esp_hosted` stays at `~2.13.0` in `components/muse`, `main` and
 the updater until the C6 is updated to match.
 
+### Wi-Fi on a mesh
+
+The C6's Wi-Fi is 2.4 GHz only. On a network with several access points (a
+mesh), the panels choose between them with
+`CONFIG_HOMEHUB_WIFI_STRONGEST_AP`, which both overlays turn on
+(`main/wifi_mgr.c`, its rules in `main/wifi_radio.h`):
+
+- **Joining**, the probe for the first saved network covers every channel,
+  and the panel joins the strongest of its access points that a scan saw in
+  the last 10 s; a join with no such scan (a network chosen in Settings,
+  phone setup) makes one first. After a drop, the reconnect takes whichever
+  access point is strongest then, not the one it lost.
+- **Joined**, the heartbeat reads the signal every few seconds. Once it has
+  stayed below -70 dBm for a minute, the panel scans every channel and
+  moves to an access point at least 10 dB stronger, at most once every five
+  minutes. If the move fails it goes back to the one it left, then to the
+  strongest there is, and keeps retrying as after any drop.
+- **The log** has each scan's access points, the one each join chose, each
+  association and each look for a stronger one:
+
+  ```
+  link.wifi: 2 access points: aa:bb:cc:00:00:01 ch6 -50, aa:bb:cc:00:00:02 ch6 -71
+  link.wifi: joining access point aa:bb:cc:00:00:01 ch6 (rssi -50, seen 7 ms ago)
+  link.wifi: associated with aa:bb:cc:00:00:01 ch6 (rssi -50)
+  link.wifi: rssi -74 for a minute: looking for a stronger access point
+  link.wifi: staying on aa:bb:cc:00:00:01: none 10 dB stronger
+  ```
+
+  and `>status` prints an `@radio` line before Muse's `@status`, with the
+  power save mode as the C6 reads it back, and 0, 0 and "" off Wi-Fi
+  (`CONFIG_HOMEHUB_WIFI_RADIO_STATUS`, on with the target):
+  `@radio {"ps":"none","rssi":-50,"channel":6,"bssid":"aa:bb:cc:00:00:01"}`.
+
+Without the option the panels do what the other boards do: back on their
+saved channel they probe that channel alone and join whichever access point
+answers loudest, and a join with no probe first pins whatever BSSID an
+earlier scan cached.
+
+What led to it, on the one 86 panel, in a home whose mesh has all its
+access points on channel 6 (2026-10-19 to 22):
+
+- The one-channel probe took about 250 ms and heard two or three of them,
+  at -46 to -63 dBm in the boots logged, and from boot to boot the panel
+  joined one or the other of the two strongest, then stayed there.
+- The evening of 2026-10-21 its ping times from a Mac on the same network
+  were bad while it sat on one of them. On the other, which the probe
+  usually heard a few dB louder, at -47 to -50 dBm, the median was about 19
+  to 26 ms. Turning Bluetooth off made no difference.
+- With the option (2026-10-22, the panel's own firmware with and without
+  it), the every-channel probe took 1.64 s instead of 0.25 s, and the panel
+  had its address a median 8.8 s after a reset instead of 7.5 s (four boots
+  against seven). Each scan found the second access point at -50 dBm and
+  the first at -63 to -72, with one or two others at -79 to -84 now and
+  then, and every join chose the second. A scan while joined took 2.1 to
+  2.3 s.
+- Its ping times that evening, on the access point it had chosen, were
+  still higher than that: a median of about 40 ms, a tenth of them over
+  140 ms, between 17:45 and 19:00. Signal is all the panel sees: an access
+  point's backhaul and load aren't in a scan, and neither rule moves it off
+  one it hears at -50 dBm.
+
+The C6 doesn't steer itself either. ESP-Hosted's RPC carries `rm_enabled`,
+`btm_enabled` and `mbo_enabled` to it, but its 2.13.0 image is built with
+ESP-IDF's defaults, `CONFIG_ESP_WIFI_11KV_SUPPORT` and
+`CONFIG_ESP_WIFI_MBO_SUPPORT` off: its supplicant has no 802.11k/v code
+(no RRM, WNM or MBO symbols in the ELF of the image the 86 panel runs), so
+it would ignore them, and the firmware doesn't set them. Using them would
+take a C6 image built with them first.
+
 ## Build
 
 From the `esp32` directory, load `sdkconfig.defaults` first and then the

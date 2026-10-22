@@ -220,6 +220,20 @@ panel, but without touch input, a voice turn or the relays switching.
   `tools/muse/c6_update`) has to match the C6's major.minor: a 3.x host gets
   no replies from a 2.x C6. Don't bump one without the others and the C6
   (`tools/muse/c6_update` updates it).
+- On a mesh they pick the access point themselves
+  (`CONFIG_HOMEHUB_WIFI_STRONGEST_AP`, both overlays): each join takes the
+  strongest one a scan of every channel saw in the last 10 s, and a signal
+  below -70 dBm for a minute moves them to one at least 10 dB stronger, at
+  most once every five minutes. `CONFIG_HOMEHUB_WIFI_RADIO_STATUS` logs
+  each association (`link.wifi: associated with <bssid> ch6 (rssi -50)`)
+  and has `>status` print an `@radio` line. Both need the P4 target, and
+  their code in `main/wifi_mgr.c` sits below `wifi_mgr_init()`'s
+  `ESP_ERROR_CHECK`s: the other boards compile that file, and a line added
+  above a check changes the line number it compiles into their images
+  (`tests/test_wifi_radio.py`). Don't set `rm_enabled`, `btm_enabled` or
+  `mbo_enabled`: the C6's 2.13.0 image has no 802.11k/v code to act on them.
+  What was measured, and what the every-channel probe costs a boot (about
+  1.4 s), is in `devices/README.md` ("Wi-Fi on a mesh").
 - Neither has `power_off`, so Settings has no Power off: only GPIO0-15 wake
   a P4 from deep sleep, and BOOT is GPIO35, so a panel that deep-slept would
   stay off until RESET. Don't add one that deep-sleeps.
