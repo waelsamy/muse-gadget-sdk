@@ -1213,6 +1213,18 @@ static void ts_ssid_lines(void) {
     no_address("a network name holding ts.ha");
     ssid_case("ts.net", NULL);
     ssid_case("Home ts", NULL);
+    /* A ts.* command's name inside a word is a name's own ("Pets.Hall": ts.ha); followed by '=' it's a command and
+     * its value, which a saved network's name holding is forgotten at boot (muse_ble_ssid_holds_setting()). */
+    static const char *const names[] = {
+        "Pets.Hall", "Guests.Hallway", "Roberts.Upstairs", "Watts.Downstairs", "Parents.Up",
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        ssid_case(names[i], NULL);
+        assert(!muse_ble_ssid_holds_setting(names[i]));
+    }
+    ssid_case("Pets.ha=1", SSID_COMMAND);
+    assert(muse_ble_ssid_holds_setting("Pets.ha=1") && muse_ble_ssid_holds_setting("Home ts.ha=" TS_HA));
+    assert(muse_ble_ssid_holds_setting("Home;ts.name=kitchen") && !muse_ble_ssid_holds_setting("Home ts.up"));
 }
 
 int main(int argc, char **argv) {
