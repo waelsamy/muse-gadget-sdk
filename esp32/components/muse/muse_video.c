@@ -1148,7 +1148,8 @@ static void build(void)
     lv_obj_set_size(s_root, muse_board->width, muse_board->height);
     lv_obj_set_style_bg_color(s_root, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scrollable(s_root, false);
+    lv_obj_set_clickable(s_root, false);
     s_title = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_title, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(s_title, lv_color_hex(0xa77dff), 0);
@@ -1161,7 +1162,7 @@ static void build(void)
     lv_obj_set_width(s_caption, muse_board->width * 3 / 4);
     lv_label_set_long_mode(s_caption, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_align(s_caption, LV_ALIGN_CENTER, 0, 24);
-    lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_root, true);
 }
 
 bool muse_video_tick(void)
@@ -1174,8 +1175,8 @@ bool muse_video_tick(void)
         build();
     }
     bool open = s_open;
-    if (lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN) == open) {
-        lv_obj_set_flag(s_root, LV_OBJ_FLAG_HIDDEN, !open);
+    if (lv_obj_is_hidden(s_root) == open) {
+        lv_obj_set_hidden(s_root, !open);
         if (open) {
             lv_obj_move_foreground(s_root);
         }
