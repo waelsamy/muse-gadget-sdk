@@ -176,7 +176,7 @@ static struct {
 #if CONFIG_MUSE_HOME_TAILSCALE
 /* Home Assistant's tailnet endpoint (HA_SPEC 3.7, 4.2): the URL ha.c has as cfg.url_tailnet ("": none), the
  * ws:// form its opens and probes go to, and the tunnel's state as ha.c was last told it; and whether muse_ts has
- * another one, waiting for the connection in use to end (tailnet_check()). */
+ * another one, waiting for the local connection to end (tailnet_check()). */
 static char s_tailnet[HA_URL_MAX];
 static char s_tailnet_ws[HA_URL_MAX + 32];
 static bool s_tailnet_up;
@@ -1102,23 +1102,25 @@ static void net_up(void)
 }
 
 #if CONFIG_MUSE_HOME_TAILSCALE
-/* A connection, or an attempt under way, on local or the remote. */
-static bool in_use_elsewhere(void)
+/* A connection, or an attempt under way, on local. */
+static bool local_in_use(void)
 {
     ha_status_t st = ha_status();
     return (st == HA_CONNECTING || st == HA_AUTH || st == HA_SYNCING || st == HA_ONLINE || st == HA_STARTING)
-           && ha_endpoint() != HA_EP_TAILNET;
+           && ha_endpoint() == HA_EP_LOCAL;
 }
 
 /*
  * EV_TAILNET, and every pass of the HA task: the tunnel's state, and a new tailnet endpoint (another ts.ha,
  * or another address its name resolves to, the first one included). ha.h has no setter for that, so ha.c
  * takes it by starting over, as after any settings change: local first, one catalogue hand-off (HA_SPEC 4.2).
- * That drops the connection in use, so a connection or an attempt on local or the remote keeps it waiting
- * until that ends (a name resolves on every boot, a few seconds after the local connection is up): until then
- * ha.c keeps the old endpoint, up only while muse_ts_ha_url() still answers it. One on the tailnet, the old
- * address's, starts over at once. What a tunnel coming up calls for, a try now or a probe round soon, ha.c
- * does itself (ha_set_tailnet_up()).
+ * That drops the connection in use, so a connection or an attempt on local keeps it waiting until that ends
+ * (a name resolves on every boot, a few seconds after the local connection is up, and no endpoint beats
+ * local): until then ha.c keeps the old endpoint, up only while muse_ts_ha_url() still answers it. Anywhere
+ * else it starts over at once: a connection on the tailnet is the old address's, and the tailnet comes before
+ * the remote (HA_SPEC 3.7), so from the remote, or offline, the panel gets there after local's tries, or, while
+ * its tunnel isn't up yet, through the fail-back's probes once it is. What a tunnel coming up calls for, a try
+ * now or a probe round soon, ha.c does itself (ha_set_tailnet_up()).
  */
 static void tailnet_check(void)
 {
@@ -1131,11 +1133,10 @@ static void tailnet_check(void)
         s_tailnet_waits = false;
         return;
     }
-    if (s_started && in_use_elsewhere()) {
+    if (s_started && local_in_use()) {
         if (!s_tailnet_waits) {
             s_tailnet_waits = true;
-            ESP_LOGI(TAG, "Home Assistant's tailnet address changed: taken when the %s connection ends",
-                     ha_endpoint_name(ha_endpoint()));
+            ESP_LOGI(TAG, "Home Assistant's tailnet address changed: taken when the local connection ends");
         }
         return;
     }

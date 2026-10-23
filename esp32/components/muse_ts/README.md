@@ -396,14 +396,17 @@ does) are its own.
   name that resolves elsewhere, or for the first time (a few seconds into
   every boot), starts ha.c over as any settings change does (ha.h has no
   setter): one reconnect, local first, and one catalogue hand-off. Not
-  while that would drop a connection that works: while ha.c is connected or
-  connecting on local or the remote, the new one waits until that
-  connection ends (`Home Assistant's tailnet address changed: taken when the
-  local connection ends`), and ha.c keeps the old one, up only while the
-  tunnel still reaches it. A connection on the tailnet, the old address's,
-  starts over at once (`... changed: starting over`). So a panel online on
-  the remote stays there until that connection ends, where it used to start
-  over and try local and the tailnet first.
+  while ha.c is connected or connecting on local, which no endpoint beats:
+  the new one waits until that connection ends (`Home Assistant's tailnet
+  address changed: taken when the local connection ends`), and ha.c keeps
+  the old one, up only while the tunnel still reaches it. Anywhere else it
+  starts over at once (`... changed: starting over`): a connection on the
+  tailnet is the old address's, and the tailnet comes before the remote. So
+  a panel online on the remote, away from home, moves to the tailnet after
+  local's two tries (about 3 s where local is refused, 23 s where it times
+  out), or, while the tunnel to the new address isn't up yet, is back on
+  the remote after them and moves with the fail-back's next probe round,
+  which the tunnel coming up brings within a minute (±20 %).
 - **The tunnel.** `muse_ts_ha_url()` answers that URL while MicroLink's
   WireGuard netif is up (as lwIP has it at that moment, not as of the
   `muse_ts` task's last pass) and Home Assistant's node is one of that
