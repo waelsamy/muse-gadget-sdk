@@ -577,8 +577,10 @@ def preprocess(path, *defines):
 
 
 def code(path):
-    """A C file without its comments and string literals."""
-    text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
+    """A C file without its comments and string literals. Vendored sources
+    needn't be UTF-8 (tinyh264's has a Latin-1 byte in a comment), so bytes
+    that aren't decode as U+FFFD."""
+    text = re.sub(r"/\*.*?\*/", "", path.read_text(errors="replace"), flags=re.S)
     text = re.sub(r"//[^\n]*", "", text)
     return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
 
