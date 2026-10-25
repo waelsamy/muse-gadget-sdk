@@ -120,6 +120,24 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
+/* Commands whose value is logged. */
+static const char *const PUBLIC_CMDS[] = {
+    "wifi.ssid", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.test",
+    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep",
+};
+/* Commands whose value is a secret: logged by name and length only. */
+static const char *const QUIET_CMDS[] = { "wifi.pass", "hatch.token", "hatch.token+" };
+
+static bool listed(const char *cmd, const char *const *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (!strcmp(cmd, list[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void run_command(char *cmd)
 {
     char *v = strchr(cmd, '=');
@@ -175,10 +193,19 @@ static void run_command(char *cmd)
         res = "error: unknown command or bad value";
     }
 
-    /* Never echo secrets back. */
-    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11);
-    snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
-    ESP_LOGI(TAG, "cmd %s%s%s -> %s", cmd, secret ? "" : "=", secret ? "" : v, res);
+    /* Never echo secrets back. A line that isn't a command may be a mistyped
+     * secret ("hatch.token xyz"), so neither its name nor its value is shown. */
+    size_t vlen = strlen(v);
+    if (listed(cmd, PUBLIC_CMDS, sizeof(PUBLIC_CMDS) / sizeof(PUBLIC_CMDS[0]))) {
+        snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
+        ESP_LOGI(TAG, "cmd %s=%s -> %s", cmd, v, res);
+    } else if (listed(cmd, QUIET_CMDS, sizeof(QUIET_CMDS) / sizeof(QUIET_CMDS[0]))) {
+        snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
+        ESP_LOGI(TAG, "cmd %s (%u bytes) -> %s", cmd, (unsigned)vlen, res);
+    } else {
+        snprintf(s_last, sizeof(s_last), "unknown: %s", res);
+        ESP_LOGI(TAG, "cmd not recognised (%u bytes) -> %s", (unsigned)(strlen(cmd) + vlen), res);
+    }
     muse_state_poke();
 
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
