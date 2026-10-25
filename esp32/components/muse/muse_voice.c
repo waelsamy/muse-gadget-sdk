@@ -340,6 +340,8 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
 
 static void go_idle(const char *caption);
 
+static bool s_press_stopped_speech;   /* hatch_reply's interrupting press came during its speech */
+
 /*
  * Plays Hatch's reply as it arrives, with its text as the caption, `waiting`
  * until there is any. Returns true if interrupted by a new press.
@@ -396,6 +398,7 @@ static bool hatch_reply(bool *delivered, const char *waiting)
             ESP_LOGI(TAG, "reply interrupted");
             muse_hatch_turn_cancel();
             muse_state_set_level(0);
+            s_press_stopped_speech = speaking;
             return true;
         }
         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
@@ -820,6 +823,7 @@ static void voice_task(void *arg)
                 set_resting(false);   /* full power while it goes, even asleep */
                 muse_wifi_power(MUSE_WIFI_FULL);
                 pending_down = send_held(asleep);
+                stopped_speech = pending_down && s_press_stopped_speech;
                 pre_reset();
                 if (!pending_down && !asleep && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     muse_state_make_happy();
@@ -908,6 +912,7 @@ static void voice_task(void *arg)
             continue;
         }
         pending_down = finish_note();
+        stopped_speech = pending_down && s_press_stopped_speech;
         pre_reset();
         if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
             muse_state_make_happy();
