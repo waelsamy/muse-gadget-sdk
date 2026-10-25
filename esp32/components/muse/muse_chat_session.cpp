@@ -138,6 +138,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
+#define SILENT_US (PING_US + 10 * 1000000LL)   /* no pong to the last ping: a turn reconnects first */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
@@ -960,8 +961,9 @@ static bool ensure_connected(void)
         strlcpy(s_host, "hatch.metaaivm.com", sizeof(s_host));
     }
     char err[48] = "";
-    bool refreshed = false, retried = false;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    bool refreshed = false;
+    int edge_retries = 0;
+    for (int attempt = 0; attempt < 5; attempt++) {
         if (!resolve_vm(err, sizeof(err))) {
             break;
         }
@@ -979,11 +981,11 @@ static bool ensure_connected(void)
             forget_vm();
             continue;
         }
-        /* The edge answers 502-504 while the VM restarts: once more, shortly. */
-        if ((status == 502 || status == 503 || status == 504) && !retried) {
-            retried = true;
-            ESP_LOGW(TAG, "trying again in 1 s");
-            vTaskDelay(pdMS_TO_TICKS(1000));
+        /* The edge answers 502-504 while the VM restarts, for about 15 s: again after 1, 2 and 4 s. */
+        if ((status == 502 || status == 503 || status == 504) && edge_retries < 3) {
+            int wait_s = 1 << edge_retries++;
+            ESP_LOGW(TAG, "trying again in %d s", wait_s);
+            vTaskDelay(pdMS_TO_TICKS(wait_s * 1000));
             continue;
         }
         break;
@@ -1107,6 +1109,11 @@ static bool turn_start(uint32_t gen, bool text)
 {
     turn_reset(gen, text);
     resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
+    /* Long up, a connection may have gone half-open (an AP restart, a roam): the
+     * note would sit in its send buffer until DEAD_US. */
+    if (s_connected && now_us() - s_conn.last_rx_us > SILENT_US) {
+        disconnect("silent, reconnecting for the turn");
+    }
     if (!ensure_connected()) {
         turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return false;

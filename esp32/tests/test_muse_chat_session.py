@@ -55,7 +55,11 @@ bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
 static void turn_fail(const char *) { turn_finish(); }
-static bool ensure_connected() { return true; }
+static bool s_connected;
+static struct { int64_t last_rx_us; } s_conn;
+static int disconnects;
+static void disconnect(const char *) { disconnects++; s_connected = false; }
+static bool ensure_connected() { s_connected = true; return true; }
 bool muse_hatch_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 ''' + reset + handlers + r'''
@@ -128,12 +132,20 @@ static void bounded_rejections() {
     event("message.assistant", "second", "note", "Second");
     assert(s_turn.nmsgs == 2 && s_turn.msgs[0].done && s_turn.msgs[1].done);
 }
+static void silent_connection() {
+    s_connected = true;
+    s_conn.last_rx_us = now_us() - SILENT_US;
+    assert(turn_start(1, false) && !disconnects);
+    s_conn.last_rx_us = now_us() - SILENT_US - 1;
+    assert(turn_start(2, false) && disconnects == 1 && s_connected);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
     case 0: rejected_deltas(); break;
     case 1: valid_parents(); break;
     case 2: bounded_rejections(); break;
+    case 3: silent_connection(); break;
     default: return 2;
     }
 }
@@ -167,10 +179,14 @@ int main(int argc, char **argv) {
     def test_rejection_capacity_preserves_correlation(self):
         self.run_case(2)
 
+    def test_a_turn_reconnects_a_connection_silent_since_its_last_ping(self):
+        self.run_case(3)
+
 
 class ChatConnectRetry(unittest.TestCase):
     """ensure_connected(): a stale VM token is fetched again once, and a
-    502-504 from the edge (the VM restarting) is tried again once."""
+    502-504 from the edge (the VM restarting) is tried again after 1, 2 and
+    4 s."""
 
     @classmethod
     def setUpClass(cls):
@@ -232,13 +248,16 @@ int main(int argc, char **argv) {
         ok, calls, forgets, delays = map(int, result.stdout.split())
         return bool(ok), calls, forgets, delays
 
-    def test_edge_errors_are_tried_again_once(self):
+    def test_edge_errors_are_tried_again_through_a_restart(self):
         for status in (502, 503, 504):
             self.assertEqual(self.connect(status, 101), (True, 2, 0, 1000))
-            self.assertEqual(self.connect(status, status, 101), (False, 2, 0, 1000))
+            self.assertEqual(self.connect(status, status, 101), (True, 3, 0, 3000))
+            self.assertEqual(self.connect(status, status, status, 101), (True, 4, 0, 7000))
+            self.assertEqual(self.connect(status, status, status, status, 101), (False, 4, 0, 7000))
 
-    def test_stale_token_and_edge_error_each_get_one_more_try(self):
+    def test_stale_token_and_edge_errors_each_get_their_tries(self):
         self.assertEqual(self.connect(401, 502, 101), (True, 3, 1, 1000))
+        self.assertEqual(self.connect(401, 502, 503, 504, 101), (True, 5, 1, 7000))
         self.assertEqual(self.connect(403, 403), (False, 2, 1, 0))
 
     def test_other_failures_are_not_retried(self):
