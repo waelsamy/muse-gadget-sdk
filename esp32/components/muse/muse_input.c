@@ -868,3 +868,8 @@ void muse_input_request_power_off(void)
 {
     s_power_off_requested = true;
 }
+
+void muse_input_wake(const char *why)
+{
+    set_asleep(false, why);
+}

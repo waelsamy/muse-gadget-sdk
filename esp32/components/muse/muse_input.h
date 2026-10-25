@@ -71,3 +71,6 @@ void muse_input_touch_talk(bool pressed);
 
 /* Plays the goodbye animation and powers off (from the input task). */
 void muse_input_request_power_off(void);
+
+/* Wakes the screen, as a press would, for something to show; `why` is logged. */
+void muse_input_wake(const char *why);

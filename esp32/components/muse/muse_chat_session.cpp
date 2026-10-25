@@ -26,8 +26,9 @@
  *   2. POST /chat/stream with the transcript. The reply arrives as events on
  *      the connection's long-lived POST /chat/subscribe stream: one or more
  *      assistant messages, each delta.message_start / text_append / message_done.
- *   3. Each finished message is shown at reading pace (see start_tts to
- *      speak it with a TTS API of your own; Muse doesn't speak gadget replies).
+ *   3. Each finished message is spoken by ElevenLabs (CONFIG_MUSE_TTS,
+ *      muse_tts.c) with the captions following, or else shown at reading
+ *      pace; Muse doesn't speak gadget replies itself.
  * A turn has no explicit end event; like Sidekick, it settles once every
  * message is done and nothing has arrived for a few seconds.
  *
@@ -39,6 +40,11 @@
  * A typed turn (muse_hatch_text_turn, from the serial console) skips steps 1
  * and 3: the text goes to /chat/stream and the reply streams back to the
  * console as "@chat" lines instead of to the voice task.
+ *
+ * With CONFIG_MUSE_TTS, text spoken outside a turn (a typed turn's reply,
+ * voice.say) waits in a queue until the voice task, idle, asks for it
+ * (muse_hatch_speak_begin): a turn of its own, P_SPEAK, that only speaks and
+ * needs no connection to the VM.
  */
 
 #include <atomic>
@@ -70,6 +76,11 @@ extern "C" {
 #include "muse_link.h"
 #include "muse_settings.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_TTS
+#include "muse_state.h"
+#include "muse_tts.h"
+#include "muse_tts_proto.h"
+#endif
 }
 #include "muse_chat_priv.h"
 
@@ -109,6 +120,13 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define SPEECH_CHARS_PER_S 14              /* until the speech's length is known */
 #define TEXT_CHARS_PER_S 16                /* speaker off: reading pace, a little over speech */
 #define TEXT_HOLD_S 2                      /* speaker off: how long a message's last lines stay up */
+#define SPEECH_MAX 4                       /* messages waiting to be spoken outside a turn */
+#define SAY_MAX 4096                       /* what's kept of a text to say */
+#define SPOKEN_CAP (3 * 1024)              /* a message as sent to ElevenLabs */
+#define TTS_FIRST_US (10 * 1000000LL)      /* no speech by then: the message is shown without it */
+#define TTS_BUSY_US (1000000LL)            /* how long to wait for the last message's speech to stop */
+#define SPEAK_SETTLE_US (300 * 1000LL)     /* after the last message is spoken */
+#define SPEAK_CAP_US (5 * 60 * 1000000LL)
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
@@ -136,12 +154,14 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 /* ---- Voice task <-> session task ---- */
 
-enum cmd_type_t : uint8_t { CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE };
+enum cmd_type_t : uint8_t {
+    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_SPEAK, CMD_SAY
+};
 
 struct cmd_t {
     cmd_type_t type;
     uint32_t gen;
-    char *text;              /* CMD_TEXT: malloc'd, freed by the session task */
+    char *text;              /* CMD_TEXT, CMD_SAY: malloc'd, freed by the session task */
 };
 
 struct ev_t {
@@ -197,7 +217,7 @@ static stream_t s_streams[MAX_STREAMS];
 
 /* ---- The current turn ---- */
 
-enum phase_t : uint8_t { P_IDLE, P_LISTEN, P_WAIT_FINAL, P_WAIT_REPLY };
+enum phase_t : uint8_t { P_IDLE, P_LISTEN, P_WAIT_FINAL, P_WAIT_REPLY, P_SPEAK };
 
 enum tts_t : uint8_t { TTS_NONE, TTS_QUEUED, TTS_ACTIVE, TTS_FINISHED };
 
@@ -244,6 +264,9 @@ struct turn_t {
     /* TTS */
     int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
     bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
+    uint32_t tts_job;        /* its ElevenLabs job (muse_tts.h), 0 if none */
+    int64_t tts_start_us, tts_wait_us;
+    bool tts_got;            /* some of its MP3 has arrived */
     uint8_t *mp3;            /* MP3_BUF */
     size_t mp3_len;
     bool mp3_ended;
@@ -269,6 +292,23 @@ static void log_marks(void);
 static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
 static int64_t s_last_seq;
+
+#if CONFIG_MUSE_TTS
+/* Text to speak outside a turn, oldest first. */
+struct speech_t {
+    char tag[8];             /* where it came from, for the log */
+    size_t len;              /* its whole length; text keeps up to TEXT_MAX - 1 bytes */
+    char *text;              /* TEXT_MAX */
+};
+static speech_t s_speech[SPEECH_MAX];
+static int s_speech_head, s_speech_count;
+static unsigned s_speech_seq;
+static std::atomic<bool> s_speech_ready{false};   /* something waits and no turn runs */
+static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
+static uint32_t s_tts_seq;
+
+static bool speech_push(const char *tag, const char *text);
+#endif
 
 static int64_t now_us(void)
 {
@@ -970,10 +1010,17 @@ static void turn_reset_streams(void)
 static void turn_finish(void)
 {
     turn_reset_streams();
+#if CONFIG_MUSE_TTS
+    if (s_turn.tts_job) {
+        muse_tts_cancel(s_turn.tts_job);
+    }
+#endif
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
     s_turn.silent = false;
+    s_turn.tts_job = 0;
+    s_turn.tts_wait_us = 0;
     s_turn.mp3_len = 0;
 }
 
@@ -998,8 +1045,8 @@ static void turn_done(bool complete)
     turn_finish();
 }
 
-/* Ends any turn in progress and starts a fresh one. False if Hatch can't be reached. */
-static bool turn_start(uint32_t gen, bool text)
+/* Ends any turn in progress and clears the turn for a fresh one, keeping its buffers. */
+static void turn_reset(uint32_t gen, bool text)
 {
     if (s_turn.phase != P_IDLE) {
         if (s_turn.text) {
@@ -1021,6 +1068,12 @@ static bool turn_start(uint32_t gen, bool text)
     memset(s_marks, 0, sizeof(s_marks));
     s_reply_shown[0] = '\0';
     s_turn.start_us = now_us();
+}
+
+/* Ends any turn in progress and starts a fresh one. False if Hatch can't be reached. */
+static bool turn_start(uint32_t gen, bool text)
+{
+    turn_reset(gen, text);
     resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
     if (!ensure_connected()) {
         turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
@@ -1175,6 +1228,11 @@ static bool record_note(void)
     }
     ESP_LOGI(TAG, "voice note: %.2fs, %u byte request", secs, (unsigned)s_turn.body_sent);
     mark(M_SENT);
+#if CONFIG_MUSE_TTS
+    if (muse_settings_tts_on() && muse_settings_speaker_on() && muse_settings_volume()) {
+        muse_tts_warm();   /* the TLS handshake while Muse thinks */
+    }
+#endif
     s_turn.chat_posted = true;
     s_turn.chat_us = s_turn.last_event_us = now_us();
     s_turn.phase = P_WAIT_REPLY;
@@ -1401,6 +1459,12 @@ static void message_done(int i, const char *final_text)
         }
         muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
+#if CONFIG_MUSE_TTS
+        /* Spoken once the typed turn is over, if speech is on. */
+        if (s_turn.texts && muse_settings_tts_on() && muse_settings_speaker_on() && muse_settings_volume()) {
+            speech_push("typed", final_text && final_text[0] ? final_text : s_turn.texts + i * TEXT_MAX);
+        }
+#endif
         return;
     }
     if (!m.len && final_text && final_text[0]) {
@@ -1476,7 +1540,7 @@ static void on_event(cJSON *line)
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
         if (text && text[0] && s_turn.text) {
             mark(M_TEXT);
-            m.len += strlen(text);
+            append_text(m, text);
             muse_hatch_console("text", text, "\"msg\":%d", i);
         } else if (text && text[0]) {
             mark(M_TEXT);
@@ -1517,6 +1581,112 @@ static void on_chat_ack(stream_t *s)
 
 /* ---- Turn: speech ---- */
 
+#if CONFIG_MUSE_TTS
+/*
+ * Starts ElevenLabs speaking message i: the MP3 arrives in tts_pump(), and
+ * decode() plays it at the speaker's volume, captions following. A message
+ * longer than CONFIG_MUSE_TTS_MAX_CHARS is cut at a sentence, and so are its
+ * captions. True once started, or while the last message's speech is still
+ * stopping (briefly); false to show it at reading pace instead.
+ */
+static bool speak_msg(int i)
+{
+    msg_t &m = s_turn.msgs[i];
+    if (!s_turn.texts || !s_spoken || !muse_settings_tts_on() || !muse_settings_speaker_on() ||
+        !muse_settings_volume() || !muse_tts_ready()) {
+        return false;
+    }
+    char *text = s_turn.texts + i * TEXT_MAX;
+    size_t used;
+    bool cut;
+    if (!muse_tts_speakable(text, m.len > strlen(text), CONFIG_MUSE_TTS_MAX_CHARS, s_spoken, SPOKEN_CAP, &used, &cut)) {
+        return false;
+    }
+    uint32_t job = ++s_tts_seq ? s_tts_seq : ++s_tts_seq;
+    if (!muse_tts_begin(job, s_spoken)) {
+        int64_t t = now_us();
+        if (!s_turn.tts_wait_us) {
+            s_turn.tts_wait_us = t;
+        }
+        if (t - s_turn.tts_wait_us < TTS_BUSY_US) {
+            return true;
+        }
+        s_turn.tts_wait_us = 0;
+        ESP_LOGW(TAG, "speech still stopping: showing message %s", m.id);
+        return false;
+    }
+    s_turn.tts_wait_us = 0;
+    if (cut) {
+        while (used && text[used - 1] == ' ') {
+            used--;
+        }
+        text[used] = '\0';
+        strlcat(text, used ? " " MUSE_TTS_REST : MUSE_TTS_REST, TEXT_MAX);
+        m.len = strlen(text);
+    }
+    m.pcm_start = s_turn.pcm_out;
+    m.pcm_frames = 0;
+    m.tts = TTS_ACTIVE;
+    s_turn.tts_msg = i;
+    s_turn.silent = false;
+    s_turn.tts_job = job;
+    s_turn.tts_start_us = now_us();
+    s_turn.tts_got = false;
+    s_turn.mp3_len = 0;
+    s_turn.mp3_ended = false;
+    s_turn.kbps = 0;
+    s_turn.down_rate = 0;
+    mp3dec_init(&s_turn.dec);
+    mark(M_TTS);
+    ESP_LOGI(TAG, "speaking message %s (%u bytes%s)", m.id, (unsigned)strlen(s_spoken), cut ? ", cut short" : "");
+    show_reply_start(m);
+    return true;
+}
+
+/* The message's speech didn't come: shown at reading pace from here. */
+static void speech_fallback(void)
+{
+    msg_t &m = s_turn.msgs[s_turn.tts_msg];
+    s_turn.tts_job = 0;
+    s_turn.silent = true;
+    s_turn.mp3_len = 0;
+    m.pcm_start = s_turn.pcm_out;
+    m.pcm_frames = (uint32_t)(m.len * MIC_RATE / TEXT_CHARS_PER_S);
+}
+#endif
+
+/* Moves the message's MP3 from ElevenLabs into the reply buffer, while it has room. */
+static void tts_pump(void)
+{
+#if CONFIG_MUSE_TTS
+    if (s_turn.tts_msg < 0 || s_turn.silent || !s_turn.tts_job || s_turn.mp3_ended) {
+        return;
+    }
+    if (s_turn.mp3_len < MP3_BUF) {
+        size_t n = muse_tts_read(s_turn.tts_job, s_turn.mp3 + s_turn.mp3_len, MP3_BUF - s_turn.mp3_len);
+        if (n) {
+            mark(M_MP3);
+            s_turn.mp3_len += n;
+            s_turn.tts_got = true;
+        }
+    }
+    muse_tts_state_t st = muse_tts_poll(s_turn.tts_job);
+    if (st == MUSE_TTS_RUNNING) {
+        if (!s_turn.tts_got && now_us() - s_turn.tts_start_us > TTS_FIRST_US) {
+            ESP_LOGW(TAG, "no speech after %d s: showing the text", (int)(TTS_FIRST_US / 1000000));
+            muse_tts_cancel(s_turn.tts_job);
+            speech_fallback();
+        }
+        return;
+    }
+    if (!s_turn.tts_got) {
+        speech_fallback();   /* failed before any audio: the reason is in muse_tts's log */
+        return;
+    }
+    s_turn.mp3_ended = true;   /* all of it, or what came before it failed */
+#endif
+}
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -1527,21 +1697,12 @@ static void start_tts(void)
         if (m.tts != TTS_QUEUED) {
             continue;
         }
-        /*
-         * Replies are text, shown at reading pace: silence in place of speech
-         * paces the captions and ends the turn. To speak them instead, send
-         * the message's text (s_turn.texts + i * TEXT_MAX, if texts was
-         * allocated; up to TEXT_MAX - 1 bytes) to a TTS API of your choice and
-         * play the MP3 it returns. In place of the silence below: keep
-         * m.tts = TTS_ACTIVE and s_turn.tts_msg = i, set s_turn.silent = false,
-         * m.pcm_start = s_turn.pcm_out, m.pcm_frames = 0, s_turn.mp3_len = 0,
-         * s_turn.mp3_ended = false, s_turn.kbps = 0, s_turn.down_rate = 0 and
-         * mp3dec_init(&s_turn.dec). Then, on this task, pass the MP3 to
-         * tts_data() as it arrives (it buffers up to MP3_BUF and drops the
-         * rest, so hold off while it's full) and set s_turn.mp3_ended at the
-         * end. decode() plays it at the speaker's volume, captions following,
-         * and finishes the message once it's drained.
-         */
+#if CONFIG_MUSE_TTS
+        if (speak_msg(i)) {
+            return;
+        }
+#endif
+        /* Without speech, silence in place of it paces the captions and ends the turn. */
         m.pcm_start = s_turn.pcm_out;
         m.pcm_frames = (uint32_t)(m.len * MIC_RATE / TEXT_CHARS_PER_S);
         m.tts = TTS_ACTIVE;
@@ -1663,9 +1824,19 @@ static void decode(void)
     }
 }
 
+#if CONFIG_MUSE_TTS
+static void check_speak(void);
+#endif
+
 /* Ends the turn once the reply is complete and spoken, or on timeouts. */
 static void check_turn(void)
 {
+#if CONFIG_MUSE_TTS
+    if (s_turn.phase == P_SPEAK) {
+        check_speak();
+        return;
+    }
+#endif
     int64_t t = now_us();
     if (s_turn.phase == P_WAIT_FINAL && t - s_turn.end_sent_us > FINAL_TIMEOUT_US) {
         on_dictation_end(true);
@@ -1707,6 +1878,113 @@ static void check_turn(void)
     log_marks();
     turn_done(true);
 }
+
+/* ---- Speech outside a turn ---- */
+
+#if CONFIG_MUSE_TTS
+/* Queues text to speak once no turn runs; copies up to TEXT_MAX - 1 bytes of it. */
+static bool speech_push(const char *tag, const char *text)
+{
+    size_t len = strlen(text);
+    if (!len || !s_speech[0].text) {
+        return false;
+    }
+    if (s_speech_count == SPEECH_MAX) {
+        ESP_LOGW(TAG, "speech: %d waiting, dropped a %s message (%u chars)", s_speech_count, tag, (unsigned)len);
+        return false;
+    }
+    speech_t &sp = s_speech[(s_speech_head + s_speech_count++) % SPEECH_MAX];
+    strlcpy(sp.tag, tag, sizeof(sp.tag));
+    strlcpy(sp.text, text, TEXT_MAX);
+    sp.len = len;
+    ESP_LOGI(TAG, "speech: %s message queued (%u chars, %d waiting)", tag, (unsigned)len, s_speech_count);
+    return true;
+}
+
+static void speech_drop(const char *why)
+{
+    if (s_speech_count) {
+        ESP_LOGI(TAG, "speech: %s, dropped %d waiting", why, s_speech_count);
+    }
+    s_speech_head = s_speech_count = 0;
+}
+
+/* Moves waiting text into the speaking turn's messages, which start_tts() speaks in order. */
+static void speech_pull(void)
+{
+    while (s_speech_count && s_turn.nmsgs < MAX_MSGS) {
+        speech_t &sp = s_speech[s_speech_head];
+        s_speech_head = (s_speech_head + 1) % SPEECH_MAX;
+        s_speech_count--;
+        int i = s_turn.nmsgs++;
+        msg_t &m = s_turn.msgs[i];
+        m = msg_t{};
+        snprintf(m.id, sizeof(m.id), "%s-%u", sp.tag, ++s_speech_seq);
+        strlcpy(s_turn.texts + i * TEXT_MAX, sp.text, TEXT_MAX);
+        muse_hatch_tail_words(sp.text, m.tail, sizeof(m.tail));
+        m.len = sp.len;
+        m.done = true;
+        m.tts = TTS_QUEUED;
+    }
+}
+
+/* CMD_SPEAK: the voice task is ready to speak what's waiting. */
+static void speak_begin(uint32_t gen)
+{
+    if (s_turn.phase != P_IDLE || !s_speech_count || !s_turn.texts) {
+        ev_t ev = {};
+        ev.type = MUSE_HATCH_EV_DONE;   /* a turn got there first: the voice task tries again later */
+        ev.gen = gen;
+        xQueueSend(s_events, &ev, pdMS_TO_TICKS(200));
+        return;
+    }
+    turn_reset(gen, false);
+    s_turn.phase = P_SPEAK;
+    s_turn.last_event_us = s_turn.start_us;
+    speech_pull();
+}
+
+static void speak_step(void)
+{
+    speech_pull();
+    start_tts();
+    tts_pump();
+    decode();
+}
+
+/* Ends the speaking turn once everything is said. */
+static void check_speak(void)
+{
+    int64_t t = now_us();
+    if (t - s_turn.start_us > SPEAK_CAP_US) {
+        ESP_LOGW(TAG, "speech hit the time cap");
+        speech_drop("time cap");
+        turn_done(false);
+        return;
+    }
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].tts != TTS_FINISHED) {
+            s_turn.last_event_us = t;
+            return;
+        }
+    }
+    if ((s_speech_count && s_turn.nmsgs < MAX_MSGS) || t - s_turn.last_event_us < SPEAK_SETTLE_US) {
+        return;
+    }
+    turn_done(true);
+}
+
+/* Lets the voice task know when there's something to say and nothing in the way. */
+static void speech_flag(void)
+{
+    bool ready = s_speech_count && s_turn.phase == P_IDLE;
+    if (ready && !s_speech_ready.exchange(ready)) {
+        muse_state_nudge();   /* out of the voice task's resting wait */
+    } else if (!ready) {
+        s_speech_ready = false;
+    }
+}
+#endif
 
 /* ---- Inbound dispatch ---- */
 
@@ -1855,8 +2133,9 @@ static bool poll_socket(void)
 {
     static HeaderView hdrs[16];
     for (int budget = 0; budget < 8; budget++) {
-        /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM. */
-        if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM.
+         * ElevenLabs' MP3 (tts_job) has a connection of its own. */
+        if (s_turn.tts_msg >= 0 && !s_turn.tts_job && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
             return true;
         }
         ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
@@ -1893,7 +2172,7 @@ static bool poll_socket(void)
 
 static void drop_connection(const char *why)
 {
-    bool in_turn = s_turn.phase != P_IDLE;
+    bool in_turn = s_turn.phase != P_IDLE && s_turn.phase != P_SPEAK;   /* speaking needs no connection */
     disconnect(why);
     s_auto_next_us = now_us() + s_auto_backoff_us;
     if (in_turn) {
@@ -1933,6 +2212,11 @@ static void handle(const cmd_t &cmd)
     case CMD_CANCEL:
         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase != P_IDLE) {
             ESP_LOGI(TAG, "turn cancelled");
+#if CONFIG_MUSE_TTS
+            if (s_turn.phase == P_SPEAK) {
+                speech_drop("stopped by a press");
+            }
+#endif
             turn_finish();
         }
         break;
@@ -1951,6 +2235,19 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_WAKE:   /* only ends hatch_task's resting wait */
         break;
+    case CMD_SPEAK:
+#if CONFIG_MUSE_TTS
+        if (cmd.gen == s_gen.load()) {
+            speak_begin(cmd.gen);
+        }
+#endif
+        break;
+    case CMD_SAY:
+#if CONFIG_MUSE_TTS
+        speech_push("say", cmd.text);
+#endif
+        free(cmd.text);
+        break;
     }
 }
 
@@ -1958,11 +2255,19 @@ static void hatch_task(void *arg)
 {
     (void)arg;
     for (;;) {
+#if CONFIG_MUSE_TTS
+        speech_flag();
+#endif
         cmd_t cmd;
         /* Resting, the socket's keepalive (PING_US) needs no quicker polls.
          * Resting unconnected, Wi-Fi may nap (muse_wifi_nap): wait for a
-         * turn or for waking (CMD_WAKE) instead of watching it. */
-        int wait_ms = !s_connected ? (s_resting ? -1 : 200) : s_turn.phase != P_IDLE ? 2 : s_resting ? 500 : 20;
+         * turn or for waking (CMD_WAKE) instead of watching it. Speaking
+         * needs no connection. */
+        int wait_ms = s_turn.phase == P_SPEAK  ? 2
+                      : !s_connected           ? (s_resting ? -1 : 200)
+                      : s_turn.phase != P_IDLE ? 2
+                      : s_resting              ? 500
+                                               : 20;
         TickType_t wait = wait_ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(wait_ms);
         if (xQueueReceive(s_cmds, &cmd, wait) == pdTRUE) {
             handle(cmd);
@@ -1971,6 +2276,13 @@ static void hatch_task(void *arg)
             }
         }
         if (!s_connected) {
+#if CONFIG_MUSE_TTS
+            if (s_turn.phase == P_SPEAK) {
+                speak_step();   /* not connecting meanwhile: that would hold up the audio */
+                check_turn();
+                continue;
+            }
+#endif
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
                 s_auto_backoff_us = AUTO_RETRY_MIN_US;
@@ -2006,8 +2318,14 @@ static void hatch_task(void *arg)
         }
         if (s_turn.phase == P_WAIT_REPLY) {
             start_tts();
+            tts_pump();
             decode();
         }
+#if CONFIG_MUSE_TTS
+        if (s_turn.phase == P_SPEAK) {
+            speak_step();
+        }
+#endif
         if (!s_connected) {
             continue;
         }
@@ -2071,6 +2389,14 @@ extern "C" void muse_hatch_start(void)
     s_turn.mp3 = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
     s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_PART_BYTES)) : nullptr;
     s_turn.texts = static_cast<char *>(psram_alloc(MAX_MSGS * TEXT_MAX));   /* captions just stay untimed without it */
+#if CONFIG_MUSE_TTS
+    s_spoken = static_cast<char *>(psram_alloc(SPOKEN_CAP));
+    char *speech = static_cast<char *>(psram_alloc(SPEECH_MAX * TEXT_MAX));
+    for (int i = 0; speech && i < SPEECH_MAX; i++) {
+        s_speech[i].text = speech + i * TEXT_MAX;
+    }
+    muse_tts_init();
+#endif
     s_pcm = static_cast<int16_t *>(psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)));
     s_pcm16 = static_cast<int16_t *>(psram_alloc((MINIMP3_MAX_SAMPLES_PER_FRAME + 8) * sizeof(int16_t)));
     for (auto &s : s_streams) {
@@ -2158,6 +2484,53 @@ extern "C" void muse_hatch_text_turn(char *text)
 extern "C" void muse_hatch_text_cancel(void)
 {
     post(CMD_TEXT_CANCEL, 0);
+}
+
+extern "C" bool muse_hatch_speech_waiting(void)
+{
+#if CONFIG_MUSE_TTS
+    return s_speech_ready.load();
+#else
+    return false;
+#endif
+}
+
+extern "C" void muse_hatch_speak_begin(void)
+{
+    uint32_t gen = ++s_gen;
+    drain_out();
+    post(CMD_SPEAK, gen);
+}
+
+extern "C" const char *muse_hatch_say(const char *text)
+{
+#if CONFIG_MUSE_TTS
+    if (!s_cmds) {
+        return "Muse isn't running";
+    }
+    if (!muse_settings_tts_on()) {
+        return "speech is off";
+    }
+    size_t len = text ? strnlen(text, SAY_MAX) : 0;
+    if (!len) {
+        return "nothing to say";
+    }
+    char *copy = static_cast<char *>(psram_alloc(len + 1));
+    if (!copy) {
+        return "out of memory";
+    }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    cmd_t cmd{ CMD_SAY, 0, copy };
+    if (xQueueSend(s_cmds, &cmd, 0) != pdTRUE) {
+        free(copy);
+        return "busy";
+    }
+    return nullptr;
+#else
+    (void)text;
+    return "no speech in this build";
+#endif
 }
 
 extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)

@@ -138,7 +138,9 @@ static const char *const PUBLIC_CMDS[] = {
     "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep", "tts",
 };
 /* Commands whose value is a secret or private: logged by name and length only. */
-static const char *const QUIET_CMDS[] = { "wifi.pass", "hatch.token", "hatch.token+", "tts.key", "tts.voice" };
+static const char *const QUIET_CMDS[] = {
+    "wifi.pass", "hatch.token", "hatch.token+", "tts.key", "tts.voice", "tts.say",
+};
 
 static bool listed(const char *cmd, const char *const *list, size_t n)
 {
@@ -160,6 +162,9 @@ static void run_command(char *cmd)
     }
     int n;
     const char *res = "ok";
+#if CONFIG_MUSE_TTS
+    char say_err[40];
+#endif
 
     if (!strcmp(cmd, "wifi.ssid")) {
         strlcpy(s_pending_ssid, v, sizeof(s_pending_ssid));
@@ -211,6 +216,12 @@ static void run_command(char *cmd)
     } else if (!strcmp(cmd, "tts.voice")) {
         if (muse_settings_set_tts_voice(v) != ESP_OK) {
             res = "error: not a voice ID";
+        }
+    } else if (!strcmp(cmd, "tts.say")) {
+        const char *why = muse_hatch_say(v);
+        if (why) {
+            snprintf(say_err, sizeof(say_err), "error: %s", why);
+            res = say_err;
         }
 #endif
     } else {

@@ -341,13 +341,14 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
 static void go_idle(const char *caption);
 
 /*
- * Plays Hatch's reply as it arrives, with its text as the caption. Returns
- * true if interrupted by a new press. *delivered: the VM has the note.
+ * Plays Hatch's reply as it arrives, with its text as the caption, `waiting`
+ * until there is any. Returns true if interrupted by a new press.
+ * *delivered: the VM has the note.
  */
-static bool hatch_reply(bool *delivered)
+static bool hatch_reply(bool *delivered, const char *waiting)
 {
     muse_state_set_mode(MUSE_MODE_THINKING);
-    muse_state_set_caption("SENDING VOICE NOTE");   /* until there's a transcript or reply */
+    muse_state_set_caption("%s", waiting);   /* until there's a transcript or reply */
     static int16_t buf[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
     char text[96];
@@ -422,12 +423,26 @@ static bool hatch_reply(bool *delivered)
     muse_state_set_level(0);
     ESP_LOGI(TAG, "muse reply: %.2fs of audio, %.2fs total", (double)played / MUSE_AUDIO_RATE,
              (esp_timer_get_time() - t0) / 1e6);
-    if (!played) {
+    if (!played && (replied || waiting[0])) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
         vTaskDelay(pdMS_TO_TICKS(2500));
     }
     return false;
 }
+
+#if CONFIG_MUSE_TTS
+/* Speaks what waits (muse_hatch_speech_waiting) as a reply, waking the
+ * screen for its captions. Returns true if a press stopped it. */
+static bool speak_waiting(void)
+{
+    if (muse_state_asleep()) {
+        muse_input_wake("speech");
+    }
+    muse_hatch_speak_begin();
+    bool delivered;
+    return hatch_reply(&delivered, "");
+}
+#endif
 
 static void go_idle(const char *caption)
 {
@@ -648,7 +663,7 @@ static bool send_held(bool quiet)
     if (fed == FED && quiet) {
         delivered = wait_delivered();
     } else if (fed == FED) {
-        interrupted = hatch_reply(&delivered);
+        interrupted = hatch_reply(&delivered, "SENDING VOICE NOTE");
     }
     if (fed != FED || quiet) {
         muse_hatch_turn_cancel();   /* asleep, the reply is left for the app */
@@ -735,7 +750,7 @@ static bool finish_note(void)
             }
         }
         if (fed) {
-            interrupted = hatch_reply(&delivered);
+            interrupted = hatch_reply(&delivered, "SENDING VOICE NOTE");
         }
         if (delivered || interrupted) {
             drop_rec();
@@ -747,7 +762,7 @@ static bool finish_note(void)
 #endif
     muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
     muse_audio_chirp(0);
-    return hatch_reply(&delivered);
+    return hatch_reply(&delivered, "SENDING VOICE NOTE");
 }
 
 /*
@@ -789,6 +804,7 @@ static bool can_record(void)
 static void voice_task(void *arg)
 {
     bool pending_down = false;
+    bool stopped_speech = false;   /* pending_down is a press that stopped speech */
     muse_audio_selftest();
     for (;;) {
         bool wake = false;
@@ -807,6 +823,18 @@ static void voice_task(void *arg)
                 pre_reset();
                 if (!pending_down && !asleep && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     muse_state_make_happy();
+                    go_idle("");
+                }
+                continue;
+            }
+#endif
+#if CONFIG_MUSE_TTS
+            if (muse_hatch_speech_waiting() && !press_waiting()) {
+                set_resting(false);
+                muse_wifi_power(MUSE_WIFI_FULL);
+                pending_down = stopped_speech = speak_waiting();
+                pre_reset();
+                if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     go_idle("");
                 }
                 continue;
@@ -859,18 +887,19 @@ static void voice_task(void *arg)
         }
         muse_wifi_power(MUSE_WIFI_FULL);
         if (!can_record()) {
-            pending_down = false;
+            pending_down = stopped_speech = false;
             continue;
         }
         size_t held;
         char why[96];
         bool ok = record(pending_down, &held, why, sizeof(why));
-        pending_down = false;
+        bool tap_stopped_speech = stopped_speech;
+        pending_down = stopped_speech = false;
         if (held < MIN_HELD_FRAMES && !wake) {
             muse_hatch_turn_cancel();
             drop_rec();
             pre_reset();
-            go_idle("HOLD LONGER TO TALK");
+            go_idle(tap_stopped_speech ? "" : "HOLD LONGER TO TALK");   /* a tap that stopped speech only stops it */
             continue;
         }
         if (!ok) {

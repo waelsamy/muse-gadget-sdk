@@ -151,6 +151,7 @@ class SpeechSetupSecrets(SetupSecrets):
 static void muse_settings_set_tts_on(bool on) { (void)on; }
 static esp_err_t muse_settings_set_tts_key(const char *k) { return strchr(k, ' ') ? ESP_ERR_INVALID_ARG : ESP_OK; }
 static esp_err_t muse_settings_set_tts_voice(const char *v) { return strchr(v, '_') ? ESP_ERR_INVALID_ARG : ESP_OK; }
+static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy" : NULL; }
 '''
 
     def test_key_and_voice_never_shown(self):
@@ -162,6 +163,13 @@ static esp_err_t muse_settings_set_tts_voice(const char *v) { return strchr(v, '
         self.assertIn('last=tts.key: error: not a key', out)
         self.assertIn('last=tts.voice: error: not a voice ID', out)
         self.assertEqual(out.count('last=unknown: error: unknown command or bad value'), 3)
+
+    def test_text_to_say_is_logged_by_length(self):
+        out = self.run_lines('tts.say=Hello there', f'tts.say={SECRET} is long')
+        self.assertNotIn('Hello', out)
+        self.assertNotIn('SECRET', out)
+        self.assertIn('cmd tts.say (11 bytes) -> ok', out)
+        self.assertIn('last=tts.say: error: busy', out)
 
     def test_speech_switch_is_public(self):
         out = self.run_lines('tts=0', 'tts=2')

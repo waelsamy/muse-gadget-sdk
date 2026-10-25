@@ -31,8 +31,8 @@ extern "C" {
  * Home Link uses) and runs each push-to-talk turn over it, entirely on the VM:
  *   speech -> POST /api/voice/dictation (streamed 24 kHz PCM, NDJSON transcripts)
  *   text   -> POST /chat/stream, reply events on POST /chat/subscribe
- *   reply  -> text, shown at reading pace (start_tts in muse_chat_session.cpp
- *             is where a TTS API of your own would plug in)
+ *   reply  -> text, spoken by ElevenLabs with CONFIG_MUSE_TTS (muse_tts.h),
+ *             otherwise shown at reading pace
  *
  * Credentials: a device token, exchanged through the Muse API for the VM's own
  * token. If the account API rejects it and a VM ID is set, the token is tried
@@ -112,6 +112,20 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms);
 
 /* Bench test: decodes a built-in MP3 to 16 kHz; caller frees *pcm. Returns frames. */
 size_t muse_hatch_mp3_selftest(int16_t **pcm);
+
+/* ---- Speech outside a turn (CONFIG_MUSE_TTS) ---- */
+
+/*
+ * Something waits to be spoken (a typed turn's reply, muse_hatch_say) and no
+ * turn runs. The voice task, idle, then calls muse_hatch_speak_begin() and
+ * reads events and audio as for a turn's reply; cancelling it
+ * (muse_hatch_turn_cancel) drops whatever else waits.
+ */
+bool muse_hatch_speech_waiting(void);
+void muse_hatch_speak_begin(void);
+/* Queues text to be spoken, up to 4 KB of it (copied). NULL once queued,
+ * else why not. */
+const char *muse_hatch_say(const char *text);
 
 /*
  * As muse_hatch_turn_audio, for a note recorded before the turn began: takes

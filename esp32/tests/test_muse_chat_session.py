@@ -24,7 +24,7 @@ class ChatSession(unittest.TestCase):
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         handlers = source[source.index('static int find_msg('):source.index('static void on_chat_ack(')]
-        reset = source[source.index('static bool turn_start('):source.index('static void turn_begin(')]
+        reset = source[source.index('static void turn_reset('):source.index('static void turn_begin(')]
         code = r'''
 #include <cassert>
 #include <cstdint>
