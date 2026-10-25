@@ -44,7 +44,8 @@ static int64_t s_last_seq, s_marks[4];
 static int captions, console_events;
 enum mark_t { M_TEXT, M_DONE };
 static void mark(mark_t) {}
-static int64_t now_us() { return 12345; }
+static int64_t clock_us = 12345;
+static int64_t now_us() { return clock_us; }
 static void emit(muse_hatch_ev_t type, const char *) {
     if (type == MUSE_HATCH_EV_REPLY) captions++;
 }
@@ -55,11 +56,15 @@ bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
 static void turn_fail(const char *) { turn_finish(); }
-static bool s_connected;
-static struct { int64_t last_rx_us; } s_conn;
-static int disconnects;
+static bool s_connected, pong, broken;
+static struct { int64_t last_rx_us; void *tls; } s_conn;
+static int disconnects, pings;
 static void disconnect(const char *) { disconnects++; s_connected = false; }
 static bool ensure_connected() { s_connected = true; return true; }
+static bool ws_send_ping(void *) { pings++; return true; }
+static bool poll_socket() { if (pong) s_conn.last_rx_us = now_us(); return !broken; }
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(int ms) { clock_us += ms * 1000; }
 bool muse_hatch_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 ''' + reset + handlers + r'''
@@ -135,9 +140,18 @@ static void bounded_rejections() {
 static void silent_connection() {
     s_connected = true;
     s_conn.last_rx_us = now_us() - SILENT_US;
-    assert(turn_start(1, false) && !disconnects);
+    assert(turn_start(1, false) && !disconnects && !pings);   /* a pong due any moment */
     s_conn.last_rx_us = now_us() - SILENT_US - 1;
-    assert(turn_start(2, false) && disconnects == 1 && s_connected);
+    pong = true;
+    assert(turn_start(2, false) && !disconnects && pings == 1);   /* silent, but it answers a ping */
+    s_conn.last_rx_us = now_us() - SILENT_US - 1;
+    pong = false;
+    int64_t t = now_us();
+    assert(turn_start(3, false) && disconnects == 1 && s_connected);   /* no answer: connected afresh */
+    assert(now_us() - t >= PROBE_US && now_us() - t < PROBE_US + 100000);
+    s_conn.last_rx_us = now_us() - SILENT_US - 1;
+    pong = broken = true;
+    assert(turn_start(4, false) && disconnects == 2);   /* an answer, but the connection failed reading it */
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -179,7 +193,7 @@ int main(int argc, char **argv) {
     def test_rejection_capacity_preserves_correlation(self):
         self.run_case(2)
 
-    def test_a_turn_reconnects_a_connection_silent_since_its_last_ping(self):
+    def test_a_turn_pings_a_silent_connection_and_reconnects_if_it_doesnt_answer(self):
         self.run_case(3)
 
 

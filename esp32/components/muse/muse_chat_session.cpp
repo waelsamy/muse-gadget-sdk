@@ -140,7 +140,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
-#define SILENT_US (PING_US + 10 * 1000000LL)   /* no pong to the last ping: a turn reconnects first */
+#define SILENT_US (PING_US + 10 * 1000000LL)   /* no pong to the last ping: a turn checks it first */
+#define PROBE_US (1500 * 1000LL)           /* ... waiting this long for an answer to a ping */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
@@ -303,6 +304,7 @@ static char s_reply_shown[EV_TEXT];   /* the pre-speech caption last sent */
 
 static void mark(mark_t m);
 static bool open_note(void);
+static bool poll_socket(void);
 static void log_marks(void);
 static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
@@ -1119,16 +1121,36 @@ static void turn_reset(uint32_t gen, bool text)
     s_turn.start_us = now_us();
 }
 
+/*
+ * Long up, a connection may have gone half-open (an AP restart, a roam), and
+ * a note sent on it would sit in its send buffer until DEAD_US. One that has
+ * heard nothing since a ping was due is pinged; with no answer within
+ * PROBE_US, the turn connects afresh.
+ */
+static void check_silent(void)
+{
+    if (!s_connected || now_us() - s_conn.last_rx_us <= SILENT_US) {
+        return;
+    }
+    int64_t asked = now_us();
+    bool ok = ws_send_ping(s_conn.tls);
+    while (ok && s_connected && s_conn.last_rx_us < asked && now_us() - asked < PROBE_US) {
+        ok = poll_socket();
+        if (ok) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+    if (s_connected && (!ok || s_conn.last_rx_us < asked)) {
+        disconnect("silent, reconnecting for the turn");
+    }
+}
+
 /* Ends any turn in progress and starts a fresh one. False if Hatch can't be reached. */
 static bool turn_start(uint32_t gen, bool text)
 {
     turn_reset(gen, text);
     resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
-    /* Long up, a connection may have gone half-open (an AP restart, a roam): the
-     * note would sit in its send buffer until DEAD_US. */
-    if (s_connected && now_us() - s_conn.last_rx_us > SILENT_US) {
-        disconnect("silent, reconnecting for the turn");
-    }
+    check_silent();
     if (!ensure_connected()) {
         turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return false;
