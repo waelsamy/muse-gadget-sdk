@@ -153,6 +153,7 @@ class SpeechSetupSecrets(SetupSecrets):
 #define CONFIG_MUSE_TTS 1
 static void muse_settings_set_tts_on(bool on) { (void)on; }
 static void muse_settings_set_tts_app(bool on) { (void)on; }
+static void muse_settings_set_tts_vm(bool on) { (void)on; }
 static esp_err_t muse_settings_set_tts_key(const char *k) { return strchr(k, ' ') ? ESP_ERR_INVALID_ARG : ESP_OK; }
 static esp_err_t muse_settings_set_tts_voice(const char *v) { return strchr(v, '_') ? ESP_ERR_INVALID_ARG : ESP_OK; }
 static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy" : NULL; }
@@ -161,7 +162,7 @@ static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy
     def test_key_and_voice_never_shown(self):
         out = self.run_lines(f'tts.key={SECRET}', 'tts.voice=PRIVATEvoice01', f'tts.key={SECRET} x',
                              f'tts.voice={SECRET}', f'tts.key {SECRET}', f'tts.ky={SECRET}', 'tts.voice PRIVATEvoice01',
-                             f'tts={SECRET}', f'tts.app={SECRET}', 'tts.app=PRIVATEvoice01')
+                             f'tts={SECRET}', f'tts.app={SECRET}', 'tts.app=PRIVATEvoice01', f'tts.vm={SECRET}')
         self.assertNotIn('SECRET', out)
         self.assertNotIn('PRIVATEvoice01', out)
         self.assertIn(f'cmd tts.key ({len(SECRET)} bytes) -> ok', out)
@@ -179,8 +180,9 @@ static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy
         self.assertIn('last=tts.say: error: busy', out)
 
     def test_speech_switch_is_public(self):
-        out = self.run_lines('tts=0', 'tts=2', 'tts.app=1')
+        out = self.run_lines('tts=0', 'tts=2', 'tts.app=1', 'tts.vm=0')
         self.assertIn('cmd tts.app=1 -> ok', out)
+        self.assertIn('cmd tts.vm=0 -> ok', out)
         self.assertIn('cmd tts=0 -> ok', out)
         self.assertIn('cmd tts (1 bytes) -> error: unknown command or bad value', out)
 

@@ -1516,11 +1516,13 @@ static char *build_register_json(void) {
                           string_param("What to say: plain sentences, no markdown or links."));
     add_command(commands, "voice.say",
                 "Say text aloud on this gadget's speaker, with captions on its screen, "
-                "in the voice its owner chose. Use it to read an answer out on the gadget. "
-                "Replies once the text is queued; it is spoken when the gadget is free, "
-                "and a press of its talk button stops it. Text over about 600 "
-                "characters is cut at a sentence, and the gadget says the rest is in "
-                "the Muse app. Returns speech: ready, or why it will only be shown.",
+                "in the voice its owner chose, when asked to say something on it. The "
+                "gadget may already read your answers in the main chat aloud by itself, "
+                "so don't use this to repeat an answer. Replies once the text is queued; "
+                "it is spoken when the gadget is free, and a press of its talk button "
+                "stops it. Text over about 600 characters is cut at a sentence, and the "
+                "gadget says the rest is in the Muse app. At most 20 calls and 5000 "
+                "characters an hour. Returns speech: ready, or why it will only be shown.",
                 say_required, nullptr);
 #endif
 

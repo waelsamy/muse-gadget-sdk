@@ -31,7 +31,7 @@
  *                        saved networks), hatch.host, hatch.vm, hatch.token,
  *                        hatch.token+ (append chunk), hatch.test, volume,
  *                        mic_gain, brightness, sleep; with CONFIG_MUSE_TTS
- *                        tts, tts.app, tts.key, tts.voice, tts.say
+ *                        tts, tts.app, tts.vm, tts.key, tts.voice, tts.say
  *   STATUS (read/notify) JSON snapshot; notifies a short result after each CMD
  *
  * Both require an encrypted, MITM-protected link: the phone pairs with the

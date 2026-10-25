@@ -92,13 +92,14 @@ static int build_status(char *out, size_t len)
     json_str(host_e, sizeof(host_e), host);
     json_str(vm_e, sizeof(vm_e), vm);
     json_str(last_e, sizeof(last_e), s_last);
-    char tts[96] = "";
+    char tts[128] = "";
 #if CONFIG_MUSE_TTS
     /* Whether a key and voice are set, never what they are. */
-    snprintf(tts, sizeof(tts), "\"tts\":{\"on\":%s,\"app\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
+    snprintf(tts, sizeof(tts),
+             "\"tts\":{\"on\":%s,\"app\":%s,\"vm\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
              muse_settings_tts_on() ? "true" : "false", muse_settings_tts_app() ? "true" : "false",
-             muse_settings_tts_key_len() ? "true" : "false", muse_settings_tts_voice_len() ? "true" : "false",
-             muse_tts_status());
+             muse_settings_tts_vm() ? "true" : "false", muse_settings_tts_key_len() ? "true" : "false",
+             muse_settings_tts_voice_len() ? "true" : "false", muse_tts_status());
 #endif
 
     return snprintf(out, len,
@@ -136,7 +137,7 @@ static const char *const PUBLIC_CMDS[] = {
     "wifi.ssid", "wifi.forget", "hatch.host", "hatch.vm",
 };
 static const char *const NUMBER_CMDS[] = {
-    "volume", "speaker", "mic_gain", "brightness", "sleep", "tts", "tts.app",
+    "volume", "speaker", "mic_gain", "brightness", "sleep", "tts", "tts.app", "tts.vm",
 };
 /* Commands logged by name and length only: the value is a secret, private or ignored. */
 static const char *const QUIET_CMDS[] = {
@@ -214,6 +215,8 @@ static void run_command(char *cmd)
         muse_settings_set_tts_on(n);
     } else if (!strcmp(cmd, "tts.app") && parse_int(v, 0, 1, &n)) {
         muse_settings_set_tts_app(n);
+    } else if (!strcmp(cmd, "tts.vm") && parse_int(v, 0, 1, &n)) {
+        muse_settings_set_tts_vm(n);
     } else if (!strcmp(cmd, "tts.key")) {
         if (muse_settings_set_tts_key(v) != ESP_OK) {
             res = "error: not a key";

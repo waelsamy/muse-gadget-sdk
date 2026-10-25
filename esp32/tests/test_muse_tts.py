@@ -511,6 +511,38 @@ class VoiceSay(unittest.TestCase):
         handler = handler[:handler.index('\n}\n')]
         self.assertIn('muse_hatch_say(', handler)
         self.assertIn('command_error("missing_param"', handler)
+        self.assertIn('if (!muse_settings_tts_vm())', handler)
+        self.assertIn('command_error("rate_limited"', handler)
+
+    def test_budget_allows_twenty_calls_and_five_thousand_characters_an_hour(self):
+        app = (ROOT / 'main/app.c').read_text()
+        budget = app[app.index('#define SAY_CALLS'):app.index('// voice.say: queued')]
+        code = '#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n'
+        code += budget + r'''
+int main(int argc, char **argv) {
+    (void)argc;
+    int64_t t = 1000000, s = 1000000;
+    int ok = 0;
+    if (!strcmp(argv[1], "calls")) {
+        for (int i = 0; i < 25; i++) ok += say_allowed(10, t, true);
+        printf("%d %d %d %d\n", ok, say_allowed(10, t + 179 * s, false), say_allowed(10, t + 180 * s, false),
+               say_allowed(10, t + 180 * s, false));
+    } else {
+        for (int i = 0; i < 9; i++) ok += say_allowed(600, t, true);
+        printf("%d %d %d\n", ok, say_allowed(600, t + 287 * s, true), say_allowed(600, t + 288 * s, true));
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'budget.c').write_text(code)
+            cc = shlex.split(os.environ.get('CC', 'cc'))
+            result = subprocess.run([*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(Path(tmp) / 'budget.c'),
+                                     '-o', str(Path(tmp) / 'budget')], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = subprocess.run([str(Path(tmp) / 'budget'), 'calls'], capture_output=True, text=True).stdout
+            chars = subprocess.run([str(Path(tmp) / 'budget'), 'chars'], capture_output=True, text=True).stdout
+        self.assertEqual(calls.split(), ['20', '0', '1', '1'])   # checking doesn't spend
+        self.assertEqual(chars.split(), ['8', '0', '1'])   # 8 x 600 at once, 600 more after 288 s
 
 
 if __name__ == '__main__':

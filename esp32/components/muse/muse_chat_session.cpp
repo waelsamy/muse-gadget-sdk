@@ -2851,6 +2851,9 @@ extern "C" const char *muse_hatch_say(const char *text)
     if (!len) {
         return "nothing to say";
     }
+    if (s_speech_count >= SPEECH_MAX) {
+        return "busy";   /* the queue is full: it would only be dropped */
+    }
     char *copy = static_cast<char *>(psram_alloc(len + 1));
     if (!copy) {
         return "out of memory";

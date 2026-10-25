@@ -1651,14 +1651,43 @@ static cJSON *command_error(const char *code, const char *message) {
 }
 
 #if CONFIG_MUSE_TTS
+// voice.say's budget, so a looping agent can't run up ElevenLabs credits or
+// keep waking the screen: SAY_CALLS calls and SAY_CHARS spoken characters an
+// hour, a burst of either at once, refilled as time passes.
+#define SAY_CALLS 20
+#define SAY_CHARS 5000
+#define SAY_HOUR_US (3600LL * 1000000)
+
+static bool say_allowed(size_t chars, int64_t now, bool spend) {
+    static int64_t calls_full, chars_full;   // when each budget is whole again
+    int64_t calls = (calls_full > now ? calls_full : now) + SAY_HOUR_US / SAY_CALLS;
+    int64_t spent = (chars_full > now ? chars_full : now) + (int64_t)chars * SAY_HOUR_US / SAY_CHARS;
+    if (calls - now > SAY_HOUR_US || spent - now > SAY_HOUR_US) return false;
+    if (spend) {
+        calls_full = calls;
+        chars_full = spent;
+    }
+    return true;
+}
+
 // voice.say: queued for Muse's voice task, which speaks it once it's free.
 static cJSON *voice_say_command(cJSON *params) {
     cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;
     if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
         return command_error("missing_param", "text is required");
     }
+    if (!muse_settings_tts_vm()) {
+        return command_error("disabled", "voice.say is turned off on this gadget");
+    }
+    size_t chars = strlen(text->valuestring);
+    chars = chars < CONFIG_MUSE_TTS_MAX_CHARS ? chars : CONFIG_MUSE_TTS_MAX_CHARS;
+    int64_t now = esp_timer_get_time();
+    if (!say_allowed(chars, now, false)) {
+        return command_error("rate_limited", "too much voice.say in the last hour; try again later");
+    }
     const char *why = muse_hatch_say(text->valuestring);
     if (why) return command_error("not_queued", why);
+    say_allowed(chars, now, true);
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
     cJSON *payload = cJSON_AddObjectToObject(result, "payload");

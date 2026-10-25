@@ -93,12 +93,15 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
 bool muse_settings_tts_on(void);
 /* Read answers from the Muse app aloud (CONFIG_MUSE_TTS_APP_READOUT). */
 bool muse_settings_tts_app(void);
+/* Muse may have the gadget say things (voice.say). */
+bool muse_settings_tts_vm(void);
 size_t muse_settings_tts_key_len(void);
 size_t muse_settings_tts_voice_len(void);
 void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1]);
 void muse_settings_tts_voice(char out[MUSE_TTS_VOICE_MAX + 1]);
 void muse_settings_set_tts_on(bool on);
 void muse_settings_set_tts_app(bool on);
+void muse_settings_set_tts_vm(bool on);
 esp_err_t muse_settings_set_tts_key(const char *key);
 esp_err_t muse_settings_set_tts_voice(const char *voice);
 /* The IDs (hashes) of the last app answers read aloud, kept so that a restart
