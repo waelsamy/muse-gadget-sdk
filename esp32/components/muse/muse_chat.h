@@ -127,6 +127,15 @@ void muse_hatch_speak_begin(void);
  * else why not. */
 const char *muse_hatch_say(const char *text);
 
+/* "Read app answers aloud" is on: the chat connection stays up for them, so
+ * Wi-Fi shouldn't nap. */
+bool muse_hatch_stay_online(void);
+
+/* Bench test of reading app answers aloud: a chat event (raw, JSON) or a
+ * final assistant message with this text, as if from the subscription
+ * outside any turn. NULL once queued, else why not. */
+const char *muse_hatch_inject(const char *line, bool raw);
+
 /*
  * As muse_hatch_turn_audio, for a note recorded before the turn began: takes
  * what fits of it, waiting up to wait_ms for room if not all of it does, and

@@ -46,6 +46,7 @@ static struct {
     char token[MUSE_TOKEN_MAX + 1];
 #if CONFIG_MUSE_TTS
     bool tts_on;
+    bool tts_app;
     char tts_key[MUSE_TTS_KEY_MAX + 1];
     char tts_voice[MUSE_TTS_VOICE_MAX + 1];
 #endif
@@ -59,6 +60,9 @@ static struct {
     .host = DEFAULT_HOST,
 #if CONFIG_MUSE_TTS
     .tts_on = true,
+#if CONFIG_MUSE_TTS_APP_READOUT
+    .tts_app = true,
+#endif
     .tts_key = CONFIG_MUSE_TTS_KEY,
     .tts_voice = CONFIG_MUSE_TTS_VOICE,
 #endif
@@ -146,10 +150,13 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "tts_on", &b) == ESP_OK) {
         s.tts_on = b;
     }
+    if (nvs_get_u8(s_nvs, "tts_app", &b) == ESP_OK) {
+        s.tts_app = b;
+    }
     load_str("tts_key", s.tts_key, sizeof(s.tts_key));
     load_str("tts_voice", s.tts_voice, sizeof(s.tts_voice));
-    ESP_LOGI(TAG, "speech %s, ElevenLabs key %s, voice %s", s.tts_on ? "on" : "off", s.tts_key[0] ? "set" : "not set",
-             s.tts_voice[0] ? "set" : "not set");
+    ESP_LOGI(TAG, "speech %s, ElevenLabs key %s, voice %s, app answers read aloud %s", s.tts_on ? "on" : "off",
+             s.tts_key[0] ? "set" : "not set", s.tts_voice[0] ? "set" : "not set", s.tts_app ? "on" : "off");
 #endif
 
     s.volume = clampi(s.volume, 0, 100);
@@ -347,6 +354,7 @@ static void save_or_forget(const char *key, char *field, size_t cap, const char 
 }
 
 bool muse_settings_tts_on(void) { return s.tts_on; }
+bool muse_settings_tts_app(void) { return s.tts_app; }
 
 size_t muse_settings_tts_key_len(void)
 {
@@ -369,6 +377,13 @@ void muse_settings_set_tts_on(bool on)
 {
     s.tts_on = on;
     save_u8("tts_on", on);
+    notify(MUSE_SETTING_TTS);
+}
+
+void muse_settings_set_tts_app(bool on)
+{
+    s.tts_app = on;
+    save_u8("tts_app", on);
     notify(MUSE_SETTING_TTS);
 }
 

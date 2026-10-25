@@ -149,6 +149,7 @@ class SpeechSetupSecrets(SetupSecrets):
     EXTRA_STUBS = r'''
 #define CONFIG_MUSE_TTS 1
 static void muse_settings_set_tts_on(bool on) { (void)on; }
+static void muse_settings_set_tts_app(bool on) { (void)on; }
 static esp_err_t muse_settings_set_tts_key(const char *k) { return strchr(k, ' ') ? ESP_ERR_INVALID_ARG : ESP_OK; }
 static esp_err_t muse_settings_set_tts_voice(const char *v) { return strchr(v, '_') ? ESP_ERR_INVALID_ARG : ESP_OK; }
 static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy" : NULL; }
@@ -172,6 +173,7 @@ static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy
         self.assertIn('last=tts.say: error: busy', out)
 
     def test_speech_switch_is_public(self):
-        out = self.run_lines('tts=0', 'tts=2')
+        out = self.run_lines('tts=0', 'tts=2', 'tts.app=1')
+        self.assertIn('cmd tts.app=1 -> ok', out)
         self.assertIn('cmd tts=0 -> ok', out)
         self.assertIn('cmd tts=2 -> error: unknown command or bad value', out)

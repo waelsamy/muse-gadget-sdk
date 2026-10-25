@@ -100,6 +100,35 @@ int main(int argc, char **argv)
         body[body_len] = '\0';
         json_out((const char *)body);
         printf("}\n");
+    } else if (!strcmp(mode, "ro")) {
+        /* One command per line, fields split by '|': SUB|ms, OWN|id, MAIN|session,
+         * HANDLED|id, or an event: event|id|role|session|parent|device|text|ready|thread|ms. */
+        static char texts[MUSE_RO_PENDING * MUSE_RO_TEXT_MAX];
+        static muse_ro_t ro;
+        muse_ro_init(&ro, texts);
+        static const char *const verdicts[] = { "none", "seen", "speak", "late", "skip" };
+        for (char *line = strtok(in, "\n"); line; line = strtok(NULL, "\n")) {
+            char *f[10] = { 0 };
+            int nf = 0;
+            for (char *p = line; nf < 10; nf++) {
+                f[nf] = p;
+                char *bar = strchr(p, '|');
+                if (!bar) { nf++; break; }
+                *bar = '\0';
+                p = bar + 1;
+            }
+            if (!strcmp(f[0], "SUB")) { muse_ro_subscribed(&ro, atoll(f[1]) * 1000); continue; }
+            if (!strcmp(f[0], "OWN")) { muse_ro_own(&ro, f[1]); continue; }
+            if (!strcmp(f[0], "MAIN")) { muse_ro_main_session(&ro, f[1]); continue; }
+            if (!strcmp(f[0], "HANDLED")) { muse_ro_handled(&ro, f[1]); continue; }
+            #define FIELD(i) (nf > (i) && f[i][0] ? f[i] : NULL)
+            muse_ro_event_t ev = { .event = f[0], .id = FIELD(1), .role = FIELD(2), .session = FIELD(3),
+                                   .parent = FIELD(4), .device = FIELD(5), .text = FIELD(6),
+                                   .ready = !(nf > 7 && !strcmp(f[7], "0")), .thread = nf > 8 && !strcmp(f[8], "1") };
+            muse_ro_result_t r;
+            muse_ro_feed(&ro, &ev, nf > 9 ? atoll(f[9]) * 1000 : 100000, &r);
+            printf("%s|%s|%zu|%u|%s\n", verdicts[r.verdict], r.why ? r.why : "", r.len, r.pieces, r.text ? r.text : "");
+        }
     } else if (!strcmp(mode, "classify")) {
         char code[32];
         muse_tts_err_t e = muse_tts_classify(atoi(argv[2]), in, code, sizeof(code));
@@ -265,6 +294,117 @@ class TtsProto(unittest.TestCase):
         raw = b'HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 10\r\n\r\n0123456789'
         out = self.resp(raw, 3, stop_after=4)
         self.assertEqual(out['state'], 'bad')
+
+    # ---- Answers from the Muse app ----
+
+    def ro(self, *lines):
+        out = self.run_mode('\n'.join(lines) + '\n', 'ro')
+        return [tuple(line.split('|', 4)) for line in out.splitlines()]
+
+    @staticmethod
+    def ev(event, id='', role='', session='', parent='', device='', text='', ready=True, thread=False, ms=5000):
+        return '|'.join((event, id, role, session, parent, device, text, '1' if ready else '0',
+                         '1' if thread else '0', str(ms)))
+
+    def test_streamed_answer_in_the_main_chat_is_spoken_once(self):
+        ev = self.ev
+        rows = self.ro('SUB|0',
+                       ev('delta.message_start', 'a1', 'assistant', 'main'),
+                       ev('delta.text_append', 'a1', text='Hello '),
+                       ev('delta.text_append', 'a1', text='there.'),
+                       ev('delta.message_done', 'a1'),
+                       ev('message.assistant', 'a1', 'assistant', 'main', text='Hello there.'))
+        self.assertEqual(rows[0], ('seen', 'started', '0', '0', ''))
+        self.assertEqual(rows[1][0], 'none')
+        self.assertEqual(rows[3], ('speak', '', '12', '2', 'Hello there.'))
+        self.assertEqual(rows[4][:2], ('skip', 'already handled'))
+
+    def test_final_text_wins_and_partial_finals_wait(self):
+        ev = self.ev
+        rows = self.ro('SUB|0',
+                       ev('message.assistant', 'b1', 'assistant', ready=False),
+                       ev('delta.text_append', 'b1', text='partial text'),
+                       ev('message.assistant', 'b1', 'assistant', text='Full answer.'))
+        self.assertEqual(rows[0], ('seen', 'not final yet', '0', '0', ''))
+        self.assertEqual(rows[2], ('speak', '', '12', '1', 'Full answer.'))
+        rows = self.ro('SUB|0', ev('delta.message_done', 'c1'),
+                       ev('message.assistant', 'c1', 'assistant', text='Text later.'))
+        self.assertEqual(rows[0][:2], ('seen', 'done, its text to follow'))
+        self.assertEqual(rows[1][0], 'speak')
+
+    def test_user_messages_tool_events_and_missing_ids_are_skipped(self):
+        ev = self.ev
+        rows = self.ro('SUB|0',
+                       ev('message.user', 'u1', 'user', device='homelink-abc123', text='What time is it?'),
+                       ev('delta.message_start', 'u2', 'user'),
+                       ev('delta.text_append', 'u2', 'user', text='typing'),
+                       ev('agent.status', text='thinking'),
+                       ev('tool.call', 't1', 'assistant'),
+                       ev('message.assistant', '', 'assistant', text='No id.'))
+        self.assertEqual(rows[0][:2], ('skip', 'user message'))
+        self.assertEqual(rows[1][:2], ('skip', 'user message'))
+        self.assertEqual(rows[2][0], 'none')
+        self.assertEqual(rows[3][:2], ('skip', 'not a message'))
+        self.assertEqual(rows[4][:2], ('skip', 'not a message'))
+        self.assertEqual(rows[5][:2], ('skip', 'no message ID'))
+
+    def test_side_chats_and_other_sessions_are_skipped(self):
+        ev = self.ev
+        rows = self.ro('SUB|0',
+                       ev('message.assistant', 's1', 'assistant', 'side', text='Before the main chat is known.'),
+                       ev('message.assistant', 's2', 'assistant', 'side', text='Thread.', thread=True),
+                       'MAIN|main',
+                       ev('message.assistant', 's3', 'assistant', 'side', text='Side chat.'),
+                       ev('message.assistant', 's4', 'assistant', 'main', text='Main chat.'),
+                       ev('message.assistant', 's5', 'assistant', text='No session given.'))
+        self.assertEqual([r[0] for r in rows], ['speak', 'skip', 'skip', 'speak', 'speak'])
+        self.assertEqual(rows[1][1], 'another chat')
+        self.assertEqual(rows[2][1], 'another chat')
+
+    def test_other_gadgets_turns_are_skipped(self):
+        ev = self.ev
+        rows = self.ro('SUB|0',
+                       ev('message.user', 'u9', 'user', device='hatch-link:aa:bb', text='note'),
+                       ev('message.assistant', 'g1', 'assistant', parent='u9', text='Answer to the other gadget.'),
+                       ev('message.assistant', 'g2', 'assistant', device='homelink-123456', text='Tagged.'),
+                       ev('message.user', 'u8', 'user', device='phone-1234', text='typed in the app'),
+                       ev('message.assistant', 'g3', 'assistant', parent='u8', text='Answer to the app.'))
+        self.assertEqual([r[:2] for r in rows[1:3]], [('skip', "another gadget's turn")] * 2)
+        self.assertEqual(rows[4][0], 'speak')
+
+    def test_replays_after_subscribing_are_skipped_but_own_late_replies_are_not(self):
+        ev = self.ev
+        rows = self.ro('SUB|10000',
+                       ev('message.assistant', 'r1', 'assistant', text='Old answer.', ms=10500),
+                       'OWN|note1',
+                       ev('message.assistant', 'r2', 'assistant', parent='note1', text='Late reply.', ms=10600),
+                       ev('delta.message_start', 'r3', 'assistant', ms=11900),
+                       ev('delta.message_done', 'r3', text='Started in the window.', ms=13000),
+                       ev('message.assistant', 'r4', 'assistant', text='New answer.', ms=12100),
+                       'HANDLED|r5',
+                       ev('message.assistant', 'r5', 'assistant', parent='note1', text='Spoken in the turn.', ms=20000))
+        self.assertEqual(rows[0][:2], ('skip', 'from before the connection'))
+        self.assertEqual(rows[1][0], 'late')
+        self.assertEqual(rows[3][:2], ('skip', 'from before the connection'))
+        self.assertEqual(rows[4][0], 'speak')
+        self.assertEqual(rows[5][:2], ('skip', 'already handled'))
+
+    def test_long_streams_keep_the_whole_length_and_the_oldest_message_gives_way(self):
+        ev = self.ev
+        piece = 'x' * 300
+        rows = self.ro('SUB|0', *[ev('delta.text_append', 'l1', text=piece, ms=5001)] * 5,
+                       ev('delta.message_done', 'l1', ms=5004))
+        verdict, _, length, pieces, text = rows[-1]
+        self.assertEqual((verdict, int(length), int(pieces), len(text)), ('speak', 1500, 5, 1023))
+        # A third message pushes out the oldest; its partial text is never spoken.
+        rows = self.ro('SUB|0', ev('delta.text_append', 'm1', text='one', ms=5001),
+                       ev('delta.text_append', 'm2', text='two', ms=5002),
+                       ev('delta.text_append', 'm3', text='three', ms=5003),
+                       ev('delta.message_done', 'm1', ms=5004),
+                       ev('delta.message_done', 'm3', ms=5005))
+        self.assertEqual(rows[3][:2], ('seen', 'done, its text to follow'))
+        self.assertEqual(rows[4][:2], ('speak', ''))
+        self.assertEqual(rows[4][4], 'three')
 
     # ---- Errors ----
 

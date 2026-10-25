@@ -99,6 +99,87 @@ typedef enum {
 /* What an error response means; its code ("quota_exceeded") goes in code. */
 muse_tts_err_t muse_tts_classify(int status, const char *body, char *code, size_t code_cap);
 
+/*
+ * Answers from the Muse app, read aloud: which chat events outside the
+ * gadget's own turns are final assistant messages of the user's main chat.
+ * Not the user's own messages, not partial text, not tool or status events,
+ * not side chats (is_thread, or another session than the main chat once a
+ * turn's acknowledgement has named it), not another gadget's turns (an event,
+ * or the message it answers, naming a gadget's device ID), and never one
+ * already handled: spoken, skipped, or a turn's own. A message that first
+ * shows up within MUSE_RO_REPLAY_US of subscribing is taken for a replay of
+ * the history, unless it answers one of this gadget's own notes: a reply that
+ * came after its turn gave up on it, which is read out as well.
+ */
+#define MUSE_RO_ID_MAX 80
+#define MUSE_RO_TEXT_MAX 1024
+#define MUSE_RO_REPLAY_US (2 * 1000000LL)
+#define MUSE_RO_PENDING 2           /* messages being received at once */
+#define MUSE_RO_HANDLED 16
+#define MUSE_RO_OWN 4
+#define MUSE_RO_USERS 8
+
+typedef struct {
+    char id[MUSE_RO_ID_MAX];
+    char parent[MUSE_RO_ID_MAX];
+    char *text;                     /* MUSE_RO_TEXT_MAX, from muse_ro_init */
+    size_t len;                     /* its whole length; text keeps what fits */
+    unsigned pieces;
+    bool used, replay, gadget;
+    int64_t at_us;
+} muse_ro_msg_t;
+
+typedef struct {
+    muse_ro_msg_t msgs[MUSE_RO_PENDING];
+    char handled[MUSE_RO_HANDLED][MUSE_RO_ID_MAX];
+    unsigned handled_next;
+    char own[MUSE_RO_OWN][MUSE_RO_ID_MAX];      /* this gadget's notes, from acknowledgements */
+    unsigned own_next;
+    char users[MUSE_RO_USERS][MUSE_RO_ID_MAX];  /* user messages a gadget sent */
+    unsigned users_next;
+    char main_session[MUSE_RO_ID_MAX];
+    int64_t subscribed_us;
+} muse_ro_t;
+
+typedef struct {
+    const char *event;              /* "delta.message_start", "message.assistant", ... */
+    const char *id;
+    const char *role;
+    const char *session;
+    const char *parent;             /* reply_to_message_id or parent_message_id */
+    const char *device;             /* a device ID the event names */
+    const char *text;               /* text_append's piece, or the final text */
+    bool ready;                     /* display_text_ready isn't false */
+    bool thread;                    /* is_thread */
+} muse_ro_event_t;
+
+typedef enum {
+    MUSE_RO_NONE,                   /* a piece of text: nothing to log */
+    MUSE_RO_SEEN,                   /* logged, nothing decided yet */
+    MUSE_RO_SPEAK,
+    MUSE_RO_SPEAK_LATE,             /* answers this gadget's own note */
+    MUSE_RO_SKIP,
+} muse_ro_verdict_t;
+
+typedef struct {
+    muse_ro_verdict_t verdict;
+    const char *why;                /* SKIP and SEEN: what it is */
+    const char *text;               /* SPEAK: valid until the next call */
+    size_t len;                     /* the text's whole length */
+    unsigned pieces;                /* how many text_append events it came in */
+} muse_ro_result_t;
+
+/* texts: MUSE_RO_PENDING * MUSE_RO_TEXT_MAX bytes. */
+void muse_ro_init(muse_ro_t *ro, char *texts);
+/* A new subscription: messages in progress are dropped and replays expected. */
+void muse_ro_subscribed(muse_ro_t *ro, int64_t now_us);
+void muse_ro_own(muse_ro_t *ro, const char *id);
+void muse_ro_main_session(muse_ro_t *ro, const char *session);
+void muse_ro_handled(muse_ro_t *ro, const char *id);
+/* A device ID that is a gadget's: Home Link's node ID or device ID. */
+bool muse_ro_gadget(const char *device);
+void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse_ro_result_t *res);
+
 #ifdef __cplusplus
 }
 #endif

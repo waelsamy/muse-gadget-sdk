@@ -91,9 +91,12 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
  * Neither is ever logged or shown.
  */
 bool muse_settings_tts_on(void);
+/* Read answers from the Muse app aloud (CONFIG_MUSE_TTS_APP_READOUT). */
+bool muse_settings_tts_app(void);
 size_t muse_settings_tts_key_len(void);
 void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1]);
 void muse_settings_tts_voice(char out[MUSE_TTS_VOICE_MAX + 1]);
 void muse_settings_set_tts_on(bool on);
+void muse_settings_set_tts_app(bool on);
 esp_err_t muse_settings_set_tts_key(const char *key);
 esp_err_t muse_settings_set_tts_voice(const char *voice);

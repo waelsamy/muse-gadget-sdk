@@ -927,3 +927,8 @@ size_t muse_hatch_mp3_selftest(int16_t **pcm)
     *pcm = NULL;
     return 0;
 }
+
+bool muse_hatch_stay_online(void)
+{
+    return false;   /* no speech, and so no answers to read aloud, without PSRAM */
+}

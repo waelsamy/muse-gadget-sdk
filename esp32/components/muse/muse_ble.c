@@ -97,9 +97,9 @@ static int build_status(char *out, size_t len)
     /* Whether a key and voice are set, never what they are. */
     char voice[MUSE_TTS_VOICE_MAX + 1];
     muse_settings_tts_voice(voice);
-    snprintf(tts, sizeof(tts), "\"tts\":{\"on\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
-             muse_settings_tts_on() ? "true" : "false", muse_settings_tts_key_len() ? "true" : "false",
-             voice[0] ? "true" : "false", muse_tts_status());
+    snprintf(tts, sizeof(tts), "\"tts\":{\"on\":%s,\"app\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
+             muse_settings_tts_on() ? "true" : "false", muse_settings_tts_app() ? "true" : "false",
+             muse_settings_tts_key_len() ? "true" : "false", voice[0] ? "true" : "false", muse_tts_status());
 #endif
 
     return snprintf(out, len,
@@ -135,7 +135,7 @@ static char s_pending_pass[MUSE_PASS_MAX + 1];
 /* Commands whose value is logged. */
 static const char *const PUBLIC_CMDS[] = {
     "wifi.ssid", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.test",
-    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep", "tts",
+    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep", "tts", "tts.app",
 };
 /* Commands whose value is a secret or private: logged by name and length only. */
 static const char *const QUIET_CMDS[] = {
@@ -209,6 +209,8 @@ static void run_command(char *cmd)
 #if CONFIG_MUSE_TTS
     } else if (!strcmp(cmd, "tts") && parse_int(v, 0, 1, &n)) {
         muse_settings_set_tts_on(n);
+    } else if (!strcmp(cmd, "tts.app") && parse_int(v, 0, 1, &n)) {
+        muse_settings_set_tts_app(n);
     } else if (!strcmp(cmd, "tts.key")) {
         if (muse_settings_set_tts_key(v) != ESP_OK) {
             res = "error: not a key";

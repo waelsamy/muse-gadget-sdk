@@ -323,6 +323,22 @@ menu "Muse"
             stop at the same place. 600 characters is about 40 seconds of
             speech. Code blocks, links and emoji are left out.
 
+    config MUSE_TTS_APP_READOUT
+        bool "Read answers from the Muse app aloud"
+        depends on MUSE_TTS
+        default y
+        help
+            Muse's answers to what you type in the Muse app are spoken on
+            the gadget as they arrive, with captions, as if you had asked
+            out loud: the gadget keeps its chat connection to Muse open for
+            them. Only Muse's finished answers in your main chat are read,
+            never your own messages, side chats or another gadget's turns,
+            and none twice. A press stops the one being read. Changed at run
+            time with ">tts.app=0" or "=1" over the serial console or BLE.
+            On battery this costs charge: the gadget no longer turns Wi-Fi
+            off two minutes after the screen sleeps, and keeps the
+            connection alive with a ping every 20 seconds.
+
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"
         depends on MUSE_ENABLED && SPIRAM && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31)

@@ -463,8 +463,14 @@ static bool update_wifi_nap(TickType_t now, bool paused)
         s_nap_now = false;
         muse_state_set_as_if_battery(false);
     }
-    bool nap = paused && !muse_voice_notes_waiting()
-               && (s_nap_now || (s_cpu_low && now - low_since >= pdMS_TO_TICKS(WIFI_NAP_MS)));
+    bool due = s_nap_now || (s_cpu_low && now - low_since >= pdMS_TO_TICKS(WIFI_NAP_MS));
+    bool stay = muse_hatch_stay_online();   /* reading app answers aloud */
+    static bool told;
+    if (paused && due && stay && !told) {
+        ESP_LOGI(TAG, "Wi-Fi stays on: answers from the Muse app are read aloud");
+    }
+    told = paused && due && stay;
+    bool nap = paused && !muse_voice_notes_waiting() && !stay && due;
     if (nap != napping) {
         napping = nap;
         ESP_LOGI(TAG, "Wi-Fi %s", nap ? "napping" : "waking");
@@ -788,6 +794,17 @@ static bool console_command(char *line, bool whole)
         chat_cancel();
         return true;
     }
+#if CONFIG_MUSE_TTS
+    /* Reading app answers aloud, without the app: "chat.inject=TEXT" is a
+     * final answer outside any turn, "chat.event=JSON" any chat event. */
+    bool raw = !strncmp(line, "chat.event=", 11);
+    if (raw || !strncmp(line, "chat.inject=", 12)) {
+        const char *why = whole ? muse_hatch_inject(line + (raw ? 11 : 12), raw) : "line too long";
+        printf("@chat.inject %s\n", why ? why : "ok");
+        fflush(stdout);
+        return true;
+    }
+#endif
     bool last = !strncmp(line, "chat=", 5);
     if (last || !strncmp(line, "chat+=", 6)) {
         chat_line(line + (last ? 5 : 6), last, whole);

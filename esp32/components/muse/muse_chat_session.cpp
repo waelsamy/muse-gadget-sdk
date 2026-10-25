@@ -42,9 +42,16 @@
  * console as "@chat" lines instead of to the voice task.
  *
  * With CONFIG_MUSE_TTS, text spoken outside a turn (a typed turn's reply,
- * voice.say) waits in a queue until the voice task, idle, asks for it
- * (muse_hatch_speak_begin): a turn of its own, P_SPEAK, that only speaks and
- * needs no connection to the VM.
+ * voice.say, an answer from the Muse app) waits in a queue until the voice
+ * task, idle, asks for it (muse_hatch_speak_begin): a turn of its own,
+ * P_SPEAK, that only speaks and needs no connection to the VM.
+ *
+ * Answers from the Muse app: the subscription carries the main chat's events
+ * whoever wrote in it. Outside a turn, or rejected by one, they go to
+ * app_event(), which logs each and, with "read app answers aloud" on, queues
+ * the final assistant messages to be spoken (muse_ro_feed in
+ * muse_tts_proto.c decides which). While that's on, the connection stays up:
+ * no idle close, reconnecting with backoff even while resting.
  */
 
 #include <atomic>
@@ -155,13 +162,14 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 /* ---- Voice task <-> session task ---- */
 
 enum cmd_type_t : uint8_t {
-    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_SPEAK, CMD_SAY
+    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_SPEAK, CMD_SAY,
+    CMD_EVENT
 };
 
 struct cmd_t {
     cmd_type_t type;
     uint32_t gen;
-    char *text;              /* CMD_TEXT, CMD_SAY: malloc'd, freed by the session task */
+    char *text;              /* CMD_TEXT, CMD_SAY, CMD_EVENT: malloc'd, freed by the session task */
 };
 
 struct ev_t {
@@ -306,8 +314,16 @@ static unsigned s_speech_seq;
 static std::atomic<bool> s_speech_ready{false};   /* something waits and no turn runs */
 static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
 static uint32_t s_tts_seq;
+EXT_RAM_BSS_ATTR static muse_ro_t s_ro;   /* answers from the Muse app */
+static unsigned s_inject_seq;
 
-static bool speech_push(const char *tag, const char *text);
+static bool speech_push(const char *tag, const char *text, size_t len);
+
+/* "Read app answers aloud": the connection stays up for them. */
+static bool readout_on(void)
+{
+    return muse_settings_tts_on() && muse_settings_tts_app();
+}
 #endif
 
 static int64_t now_us(void)
@@ -849,6 +865,9 @@ static bool resolve_vm(char *err, size_t err_cap)
 static bool open_subscription(void)
 {
     s_last_seq = 0;
+#if CONFIG_MUSE_TTS
+    muse_ro_subscribed(&s_ro, now_us());
+#endif
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
     return s_conn.sub_id != 0;
@@ -1013,6 +1032,9 @@ static void turn_finish(void)
 #if CONFIG_MUSE_TTS
     if (s_turn.tts_job) {
         muse_tts_cancel(s_turn.tts_job);
+    }
+    for (int i = 0; s_turn.phase != P_SPEAK && i < s_turn.nmsgs; i++) {
+        muse_ro_handled(&s_ro, s_turn.msgs[i].id);   /* a late copy of one isn't an answer to read out */
     }
 #endif
     s_turn.phase = P_IDLE;
@@ -1462,7 +1484,8 @@ static void message_done(int i, const char *final_text)
 #if CONFIG_MUSE_TTS
         /* Spoken once the typed turn is over, if speech is on. */
         if (s_turn.texts && muse_settings_tts_on() && muse_settings_speaker_on() && muse_settings_volume()) {
-            speech_push("typed", final_text && final_text[0] ? final_text : s_turn.texts + i * TEXT_MAX);
+            const char *said = final_text && final_text[0] ? final_text : s_turn.texts + i * TEXT_MAX;
+            speech_push("typed", said, final_text && final_text[0] ? strlen(final_text) : m.len);
         }
 #endif
         return;
@@ -1488,9 +1511,82 @@ static const char *msg_id(cJSON *payload, cJSON *event)
     return id && id[0] ? id : nullptr;
 }
 
+#if CONFIG_MUSE_TTS
+static const char *json_str(cJSON *obj, const char *key)
+{
+    return cJSON_GetStringValue(cJSON_GetObjectItem(obj, key));
+}
+
+/* An ID's last characters, for the log. */
+static const char *short_id(const char *id, char out[12])
+{
+    if (!id || !id[0]) {
+        return "-";
+    }
+    size_t n = strlen(id);
+    snprintf(out, 12, "%s%s", n > 8 ? "~" : "", id + (n > 8 ? n - 8 : 0));
+    return out;
+}
+
+/*
+ * A chat event that isn't the turn's: an answer to something typed in the
+ * Muse app, perhaps. Every one is logged, with no text but its length.
+ */
+static void app_event(cJSON *line)
+{
+    cJSON *payload = cJSON_GetObjectItem(line, "payload");
+    muse_ro_event_t ev = {};
+    ev.event = json_str(line, "event") ?: "";
+    ev.id = msg_id(payload, line);
+    ev.role = json_str(payload, "role");
+    ev.session = json_str(payload, "session_id") ?: json_str(line, "session_id");
+    ev.parent = json_str(payload, "reply_to_message_id") ?: json_str(payload, "parent_message_id");
+    ev.device = json_str(payload, "device_id") ?: json_str(payload, "source_device_id");
+    bool append = !strcmp(ev.event, "delta.text_append");
+    ev.text = append ? json_str(payload, "text")
+                     : json_str(payload, "display_text") ?: json_str(payload, "content") ?: json_str(payload, "transcript");
+    ev.ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
+    ev.thread = cJSON_IsTrue(cJSON_GetObjectItem(payload, "is_thread"));
+    muse_ro_result_t r;
+    muse_ro_feed(&s_ro, &ev, now_us(), &r);
+    if (r.verdict == MUSE_RO_NONE) {
+        return;
+    }
+    bool speak = r.verdict == MUSE_RO_SPEAK || r.verdict == MUSE_RO_SPEAK_LATE;
+    const char *what = !speak ? r.why : !readout_on() ? "not read (read app answers aloud is off)"
+                                      : r.verdict == MUSE_RO_SPEAK_LATE ? "speaking (a late reply to this gadget)"
+                                                                        : "speaking";
+    char a[12], b[12], c[12];
+    ESP_LOGI(TAG, "app chat: %.24s id=%s role=%.12s sess=%s parent=%s dev=%s len=%u pieces=%u: %s%s", ev.event,
+             short_id(ev.id, a), ev.role ?: "-", short_id(ev.session, b), short_id(ev.parent, c),
+             !ev.device ? "-" : muse_ro_gadget(ev.device) ? "gadget" : "other", (unsigned)r.len, r.pieces,
+             r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
+    if (speak && readout_on()) {
+        speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len);
+    } else if (r.verdict == MUSE_RO_SEEN && readout_on() && muse_settings_speaker_on() && muse_settings_volume()) {
+        muse_tts_warm();   /* an answer is on its way: the TLS handshake meanwhile */
+    }
+}
+
+/* The subscription's first line: logged, to see what it names. */
+static void subscription_ack(cJSON *line)
+{
+    char keys[96] = "";
+    size_t n = 0;
+    for (cJSON *k = line ? line->child : nullptr; k && n < sizeof(keys) - 1; k = k->next) {
+        n += snprintf(keys + n, sizeof(keys) - n, "%s%s", n ? "," : "", k->string ? k->string : "?");
+    }
+    char a[12];
+    ESP_LOGI(TAG, "subscribed: %s (session %s)", keys, short_id(json_str(line, "session_id"), a));
+}
+#endif
+
 static void on_event(cJSON *line)
 {
     if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
+#if CONFIG_MUSE_TTS
+        subscription_ack(line);
+#endif
         return;   /* the subscription ack */
     }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
@@ -1502,6 +1598,9 @@ static void on_event(cJSON *line)
         s_last_seq = v > s_last_seq ? v : s_last_seq;
     }
     if (s_turn.phase != P_WAIT_REPLY) {
+#if CONFIG_MUSE_TTS
+        app_event(line);
+#endif
         return;
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
@@ -1527,11 +1626,17 @@ static void on_event(cJSON *line)
     bool done = !strcmp(event, "delta.message_done");
     bool full = !strcmp(event, "message.assistant");
     if (!start && !append && !done && !full) {
+#if CONFIG_MUSE_TTS
+        app_event(line);
+#endif
         return;
     }
     const char *id = msg_id(payload, line);
     int i = id ? bind_msg(id, payload) : -1;
     if (i < 0) {
+#if CONFIG_MUSE_TTS
+        app_event(line);   /* someone else's: maybe an answer to the Muse app */
+#endif
         return;
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
@@ -1575,6 +1680,15 @@ static void on_chat_ack(stream_t *s)
     s_turn.acked = true;
     mark(M_ACK);
     ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
+#if CONFIG_MUSE_TTS
+    /* Posted with no session_id, it went to the main chat: the ack names it. */
+    muse_ro_own(&s_ro, s_turn.user_ids[0]);
+    muse_ro_own(&s_ro, s_turn.user_ids[1]);
+    const char *session = cJSON_GetStringValue(cJSON_GetObjectItem(obj, "session_id"));
+    if (session && !cJSON_IsTrue(cJSON_GetObjectItem(obj, "is_thread"))) {
+        muse_ro_main_session(&s_ro, session);
+    }
+#endif
     cJSON_Delete(root);
     emit(MUSE_HATCH_EV_SENT, nullptr);
 }
@@ -1882,11 +1996,10 @@ static void check_turn(void)
 /* ---- Speech outside a turn ---- */
 
 #if CONFIG_MUSE_TTS
-/* Queues text to speak once no turn runs; copies up to TEXT_MAX - 1 bytes of it. */
-static bool speech_push(const char *tag, const char *text)
+/* Queues text to speak once no turn runs; copies up to TEXT_MAX - 1 bytes of it. len is its whole length. */
+static bool speech_push(const char *tag, const char *text, size_t len)
 {
-    size_t len = strlen(text);
-    if (!len || !s_speech[0].text) {
+    if (!len || !text[0] || !s_speech[0].text) {
         return false;
     }
     if (s_speech_count == SPEECH_MAX) {
@@ -2244,7 +2357,19 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_SAY:
 #if CONFIG_MUSE_TTS
-        speech_push("say", cmd.text);
+        speech_push("say", cmd.text, strlen(cmd.text));
+#endif
+        free(cmd.text);
+        break;
+    case CMD_EVENT:
+#if CONFIG_MUSE_TTS
+        if (cJSON *j = cJSON_Parse(cmd.text)) {
+            ESP_LOGI(TAG, "console: a chat event, as if from the subscription");
+            on_event(j);
+            cJSON_Delete(j);
+        } else {
+            ESP_LOGW(TAG, "console: not a chat event");
+        }
 #endif
         free(cmd.text);
         break;
@@ -2263,8 +2388,12 @@ static void hatch_task(void *arg)
          * Resting unconnected, Wi-Fi may nap (muse_wifi_nap): wait for a
          * turn or for waking (CMD_WAKE) instead of watching it. Speaking
          * needs no connection. */
+        bool stay = false;
+#if CONFIG_MUSE_TTS
+        stay = readout_on();   /* app answers can come any time: reconnect, even resting */
+#endif
         int wait_ms = s_turn.phase == P_SPEAK  ? 2
-                      : !s_connected           ? (s_resting ? -1 : 200)
+                      : !s_connected           ? (s_resting ? (stay ? 1000 : -1) : 200)
                       : s_turn.phase != P_IDLE ? 2
                       : s_resting              ? 500
                                                : 20;
@@ -2283,6 +2412,9 @@ static void hatch_task(void *arg)
                 continue;
             }
 #endif
+            if (stay && s_auto_next_us == INT64_MAX) {
+                s_auto_next_us = 0;   /* closed for idle before reading app answers was turned on */
+            }
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
                 s_auto_backoff_us = AUTO_RETRY_MIN_US;
@@ -2334,7 +2466,7 @@ static void hatch_task(void *arg)
         int64_t t = now_us();
         if (t - s_conn.last_rx_us > DEAD_US) {
             drop_connection("server went quiet");
-        } else if (s_turn.phase == P_IDLE && t - s_conn.last_use_us > IDLE_CLOSE_US) {
+        } else if (s_turn.phase == P_IDLE && t - s_conn.last_use_us > IDLE_CLOSE_US && !stay) {
             disconnect("idle");
             muse_hatch_report(MUSE_HATCH_UNTESTED, "");
             s_auto_next_us = INT64_MAX;   /* the next turn connects */
@@ -2394,6 +2526,10 @@ extern "C" void muse_hatch_start(void)
     char *speech = static_cast<char *>(psram_alloc(SPEECH_MAX * TEXT_MAX));
     for (int i = 0; speech && i < SPEECH_MAX; i++) {
         s_speech[i].text = speech + i * TEXT_MAX;
+    }
+    char *pending = static_cast<char *>(psram_alloc(MUSE_RO_PENDING * MUSE_RO_TEXT_MAX));
+    if (pending) {
+        muse_ro_init(&s_ro, pending);
     }
     muse_tts_init();
 #endif
@@ -2484,6 +2620,58 @@ extern "C" void muse_hatch_text_turn(char *text)
 extern "C" void muse_hatch_text_cancel(void)
 {
     post(CMD_TEXT_CANCEL, 0);
+}
+
+extern "C" const char *muse_hatch_inject(const char *line, bool raw)
+{
+#if CONFIG_MUSE_TTS
+    if (!s_cmds) {
+        return "Muse isn't running";
+    }
+    char *json;
+    if (raw) {
+        json = static_cast<char *>(psram_alloc(strlen(line) + 1));
+        if (json) {
+            strcpy(json, line);
+        }
+    } else {
+        /* A final assistant message outside any turn, as an answer typed in the app would be. */
+        char id[24];
+        snprintf(id, sizeof(id), "console-%u", ++s_inject_seq);
+        cJSON *root = cJSON_CreateObject(), *payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "type", "event");
+        cJSON_AddStringToObject(root, "event", "message.assistant");
+        cJSON_AddItemToObject(root, "payload", payload);
+        cJSON_AddStringToObject(payload, "message_id", id);
+        cJSON_AddStringToObject(payload, "role", "assistant");
+        cJSON_AddStringToObject(payload, "display_text", line);
+        cJSON_AddBoolToObject(payload, "display_text_ready", true);
+        json = cJSON_PrintUnformatted(root);
+        cJSON_Delete(root);
+    }
+    if (!json) {
+        return "out of memory";
+    }
+    cmd_t cmd{ CMD_EVENT, 0, json };
+    if (xQueueSend(s_cmds, &cmd, 0) != pdTRUE) {
+        free(json);
+        return "busy";
+    }
+    return nullptr;
+#else
+    (void)line;
+    (void)raw;
+    return "no speech in this build";
+#endif
+}
+
+extern "C" bool muse_hatch_stay_online(void)
+{
+#if CONFIG_MUSE_TTS
+    return s_cmds && readout_on();
+#else
+    return false;
+#endif
 }
 
 extern "C" bool muse_hatch_speech_waiting(void)
