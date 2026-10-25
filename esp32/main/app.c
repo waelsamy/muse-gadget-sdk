@@ -87,6 +87,11 @@
 #else
 #define WIFI_WITHOUT_PAIRING 0
 #endif
+#if CONFIG_MUSE_TTS
+#include "muse_chat.h"
+#include "muse_settings.h"
+#include "muse_tts.h"
+#endif
 
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
 #include "ble_basic.h"
@@ -1645,6 +1650,26 @@ static cJSON *command_error(const char *code, const char *message) {
     return result;
 }
 
+#if CONFIG_MUSE_TTS
+// voice.say: queued for Muse's voice task, which speaks it once it's free.
+static cJSON *voice_say_command(cJSON *params) {
+    cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;
+    if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
+        return command_error("missing_param", "text is required");
+    }
+    const char *why = muse_hatch_say(text->valuestring);
+    if (why) return command_error("not_queued", why);
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON *payload = cJSON_AddObjectToObject(result, "payload");
+    cJSON_AddBoolToObject(payload, "queued", true);
+    cJSON_AddStringToObject(payload, "speech",
+                            !muse_settings_speaker_on() || !muse_settings_volume() ? "speaker off: shown only"
+                                                                                   : muse_tts_status());
+    return result;
+}
+#endif
+
 static char *json_strdup_string(cJSON *params, const char *key) {
     cJSON *item = params ? cJSON_GetObjectItem(params, key) : NULL;
     if (!cJSON_IsString(item) || !item->valuestring || !*item->valuestring) {
@@ -1930,6 +1955,11 @@ static cJSON *on_ws_command(
 #if CONFIG_HOMEHUB_VOICE
     if (strcmp(command, "voice.configure") == 0) {
         return voice_configure_command(params);
+    }
+#endif
+#if CONFIG_MUSE_TTS
+    if (strcmp(command, "voice.say") == 0) {
+        return voice_say_command(params);
     }
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS

@@ -1510,6 +1510,20 @@ static char *build_register_json(void) {
                 nullptr, volume_optional);
 #endif
 
+#if CONFIG_MUSE_TTS
+    cJSON *say_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(say_required, "text",
+                          string_param("What to say: plain sentences, no markdown or links."));
+    add_command(commands, "voice.say",
+                "Say text aloud on this gadget's speaker, with captions on its screen, "
+                "in the voice its owner chose. Use it to read an answer out on the gadget. "
+                "Replies once the text is queued; it is spoken when the gadget is free, "
+                "and a press of its talk button stops it. Text over about 600 "
+                "characters is cut at a sentence, and the gadget says the rest is in "
+                "the Muse app. Returns speech: ready, or why it will only be shown.",
+                say_required, nullptr);
+#endif
+
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
     add_command(commands, "sensors.read",
                 "Read the air sensors: CO2 in ppm, the tVOC index (1-500, 100 "

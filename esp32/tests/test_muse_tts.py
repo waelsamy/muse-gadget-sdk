@@ -428,5 +428,25 @@ class TtsProto(unittest.TestCase):
         self.assertEqual(self.classify(400, '{"detail":{"code":"Not An Identifier"}}'), (MESSAGE, ''))
 
 
+class VoiceSay(unittest.TestCase):
+    """voice.say is advertised to Muse and dispatched under the same option."""
+
+    def test_advertised_and_dispatched_with_speech(self):
+        noise = (ROOT / 'main/noise_control.cpp').read_text()
+        start = noise.index('#if CONFIG_MUSE_TTS')
+        block = noise[start:noise.index('#endif', start)]
+        self.assertIn('add_command(commands, "voice.say"', block)
+        self.assertIn('"text"', block)
+        app = (ROOT / 'main/app.c').read_text()
+        start = app.index('static cJSON *on_ws_command(')
+        dispatch = app[start:app.index('unsupported command', start)]
+        block = dispatch[dispatch.index('#if CONFIG_MUSE_TTS'):]
+        self.assertIn('"voice.say"', block[:block.index('#endif')])
+        handler = app[app.index('static cJSON *voice_say_command('):]
+        handler = handler[:handler.index('\n}\n')]
+        self.assertIn('muse_hatch_say(', handler)
+        self.assertIn('command_error("missing_param"', handler)
+
+
 if __name__ == '__main__':
     unittest.main()
