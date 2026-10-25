@@ -2236,8 +2236,8 @@ static session_result_t run_session(stack_monitor_t *stack) {
                         ESP_LOGW(TAG, "server reset tunnel stream");
                         noise_tunnel_on_session_down();
                     } else {
-                        ESP_LOGW(TAG, "server reset stream %lld",
-                                 (long long)frame.stream_id);
+                        ESP_LOGW(TAG, "server reset stream %lld (code %d)",
+                                 (long long)frame.stream_id, (int)frame.reset.code);
                         error = true;
                         break;
                     }
