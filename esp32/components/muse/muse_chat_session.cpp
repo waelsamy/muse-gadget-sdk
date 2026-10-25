@@ -135,6 +135,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define SPEAK_SETTLE_US (300 * 1000LL)     /* after the last message is spoken */
 #define SPEAK_CAP_US (5 * 60 * 1000000LL)
 #define STAY_BATTERY_MIN 20                /* %: below it on battery, Wi-Fi naps again */
+#define SPOKEN_SAVE_US (2 * 1000000LL)     /* after an answer is read out, its ID is saved */
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
@@ -269,6 +270,7 @@ struct turn_t {
     char committed[512];     /* finals that arrived before the half-close */
     char partial[512];
     char user_ids[2][80];
+    bool stopped;            /* by a press or a cancel: replies arriving later aren't read out */
     muse_chat_rejected_t rejected;
     msg_t msgs[MAX_MSGS];
     int nmsgs;
@@ -319,7 +321,10 @@ static std::atomic<bool> s_speech_ready{false};   /* something waits and no turn
 static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
 static uint32_t s_tts_seq;
 EXT_RAM_BSS_ATTR static muse_ro_t s_ro;   /* answers from the Muse app */
-static unsigned s_inject_seq;
+static bool s_sub_logged;
+static portMUX_TYPE s_spoken_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t s_spoken_ids[MUSE_RO_SPOKEN];   /* to save; under s_spoken_lock */
+static esp_timer_handle_t s_spoken_timer;
 
 static bool speech_push(const char *tag, const char *text, size_t len);
 
@@ -878,6 +883,7 @@ static bool open_subscription(void)
     s_last_seq = 0;
 #if CONFIG_MUSE_TTS
     muse_ro_subscribed(&s_ro, now_us());
+    s_sub_logged = false;
 #endif
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
@@ -1045,8 +1051,15 @@ static void turn_finish(void)
     if (s_turn.tts_job) {
         muse_tts_cancel(s_turn.tts_job);
     }
-    for (int i = 0; s_turn.phase != P_SPEAK && i < s_turn.nmsgs; i++) {
-        muse_ro_handled(&s_ro, s_turn.msgs[i].id);   /* a late copy of one isn't an answer to read out */
+    if (s_turn.phase != P_SPEAK) {
+        /* A later reply to this turn is read out as a late one, unless the turn was stopped. */
+        void (*keep)(muse_ro_t *, const char *) = s_turn.stopped ? muse_ro_mute : muse_ro_own;
+        keep(&s_ro, s_turn.user_ids[0]);
+        keep(&s_ro, s_turn.user_ids[1]);
+        for (int i = 0; i < s_turn.nmsgs; i++) {
+            muse_ro_handled(&s_ro, s_turn.msgs[i].id);   /* a late copy of one isn't an answer to read out */
+            keep(&s_ro, s_turn.msgs[i].id);
+        }
     }
 #endif
     s_turn.phase = P_IDLE;
@@ -1083,6 +1096,7 @@ static void turn_done(bool complete)
 static void turn_reset(uint32_t gen, bool text)
 {
     if (s_turn.phase != P_IDLE) {
+        s_turn.stopped = true;   /* a new turn took its place */
         if (s_turn.text) {
             turn_fail("INTERRUPTED");
         } else {
@@ -1545,9 +1559,45 @@ static const char *short_id(const char *id, char out[12])
     return out;
 }
 
+/* An object's key names, for the log: what the server sends, never the values. */
+static const char *key_names(cJSON *obj, char *out, size_t cap)
+{
+    size_t n = 0;
+    out[0] = '\0';
+    for (cJSON *k = obj ? obj->child : nullptr; k && n < cap - 1; k = k->next) {
+        n += snprintf(out + n, cap - n, "%s%s", n ? "," : "", k->string ? k->string : "?");
+    }
+    return out;
+}
+
+/* Saves the IDs of the last answers read out, so a restart doesn't read one
+ * again. On the esp_timer task: its stack is in internal RAM, which flash
+ * writes need, and the session task's isn't. */
+static void save_spoken(void *arg)
+{
+    (void)arg;
+    uint64_t ids[MUSE_RO_SPOKEN];
+    portENTER_CRITICAL(&s_spoken_lock);
+    memcpy(ids, s_spoken_ids, sizeof(ids));
+    portEXIT_CRITICAL(&s_spoken_lock);
+    muse_settings_set_tts_spoken(ids, MUSE_RO_SPOKEN);
+}
+
+static void spoken_changed(void)
+{
+    s_ro.spoken_changed = false;
+    portENTER_CRITICAL(&s_spoken_lock);
+    memcpy(s_spoken_ids, s_ro.spoken, sizeof(s_spoken_ids));
+    portEXIT_CRITICAL(&s_spoken_lock);
+    if (s_spoken_timer && !esp_timer_is_active(s_spoken_timer)) {
+        esp_timer_start_once(s_spoken_timer, SPOKEN_SAVE_US);
+    }
+}
+
 /*
  * A chat event that isn't the turn's: an answer to something typed in the
- * Muse app, perhaps. Every one is logged, with no text but its length.
+ * Muse app, perhaps. Every message event is logged, with its key names and
+ * no text but its length; status and tool events only at debug level.
  */
 static void app_event(cJSON *line)
 {
@@ -1566,6 +1616,9 @@ static void app_event(cJSON *line)
     ev.thread = cJSON_IsTrue(cJSON_GetObjectItem(payload, "is_thread"));
     muse_ro_result_t r;
     muse_ro_feed(&s_ro, &ev, now_us(), &r);
+    if (s_ro.spoken_changed) {
+        spoken_changed();
+    }
     if (r.verdict == MUSE_RO_NONE) {
         return;
     }
@@ -1573,33 +1626,41 @@ static void app_event(cJSON *line)
     const char *what = !speak ? r.why : !readout_on() ? "not read (read app answers aloud is off)"
                                       : r.verdict == MUSE_RO_SPEAK_LATE ? "speaking (a late reply to this gadget)"
                                                                         : "speaking";
-    char a[12], b[12], c[12];
-    ESP_LOGI(TAG, "app chat: %.24s id=%s role=%.12s sess=%s parent=%s dev=%s len=%u pieces=%u: %s%s", ev.event,
-             short_id(ev.id, a), ev.role ?: "-", short_id(ev.session, b), short_id(ev.parent, c),
+    char a[12], b[12], c[12], keys[128];
+    if (r.verdict == MUSE_RO_SKIP && !strcmp(r.why, "not a message")) {
+        ESP_LOGD(TAG, "app chat: %.24s: skipped, not a message", ev.event);
+        return;
+    }
+    ESP_LOGI(TAG, "app chat: %.24s id=%s role=%.12s sess=%s parent=%s dev=%s len=%u pieces=%u keys=%s: %s%s",
+             ev.event, short_id(ev.id, a), ev.role ?: "-", short_id(ev.session, b), short_id(ev.parent, c),
              !ev.device ? "-" : muse_ro_gadget(ev.device) ? "gadget" : "other", (unsigned)r.len, r.pieces,
-             r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
+             key_names(payload, keys, sizeof(keys)), r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
     if (speak && readout_on()) {
         speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len);
-    } else if (r.verdict == MUSE_RO_SEEN && readout_on() && muse_settings_speaker_on() && muse_settings_volume()) {
+    } else if (r.verdict == MUSE_RO_SEEN && r.likely && readout_on() && muse_settings_speaker_on() &&
+               muse_settings_volume()) {
         muse_tts_warm();   /* an answer is on its way: the TLS handshake meanwhile */
     }
 }
 
-/* The subscription's first line: logged, to see what it names. */
+/* The subscription's first line: logged once, to see what it names. */
 static void subscription_ack(cJSON *line)
 {
-    char keys[96] = "";
-    size_t n = 0;
-    for (cJSON *k = line ? line->child : nullptr; k && n < sizeof(keys) - 1; k = k->next) {
-        n += snprintf(keys + n, sizeof(keys) - n, "%s%s", n ? "," : "", k->string ? k->string : "?");
+    if (s_sub_logged) {
+        return;
     }
-    char a[12];
-    ESP_LOGI(TAG, "subscribed: %s (session %s)", keys, short_id(json_str(line, "session_id"), a));
+    s_sub_logged = true;
+    char keys[96], a[12];
+    ESP_LOGI(TAG, "subscribed: %s (session %s)", key_names(line, keys, sizeof(keys)),
+             short_id(json_str(line, "session_id"), a));
 }
 #endif
 
 static void on_event(cJSON *line)
 {
+#if CONFIG_MUSE_TTS
+    muse_ro_line(&s_ro, now_us());
+#endif
     if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
 #if CONFIG_MUSE_TTS
         subscription_ack(line);
@@ -1699,8 +1760,6 @@ static void on_chat_ack(stream_t *s)
     ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
 #if CONFIG_MUSE_TTS
     /* Posted with no session_id, it went to the main chat: the ack names it. */
-    muse_ro_own(&s_ro, s_turn.user_ids[0]);
-    muse_ro_own(&s_ro, s_turn.user_ids[1]);
     const char *session = cJSON_GetStringValue(cJSON_GetObjectItem(obj, "session_id"));
     if (session && !cJSON_IsTrue(cJSON_GetObjectItem(obj, "is_thread"))) {
         muse_ro_main_session(&s_ro, session);
@@ -2357,6 +2416,7 @@ static void handle(const cmd_t &cmd)
     case CMD_CANCEL:
         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase != P_IDLE) {
             ESP_LOGI(TAG, "turn cancelled");
+            s_turn.stopped = true;
 #if CONFIG_MUSE_TTS
             if (s_turn.phase == P_SPEAK) {
                 speech_drop("stopped by a press");
@@ -2375,6 +2435,7 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_TEXT_CANCEL:
         if (s_turn.text && s_turn.phase != P_IDLE) {
+            s_turn.stopped = true;
             turn_fail("CANCELLED");
         }
         break;
@@ -2578,7 +2639,13 @@ extern "C" void muse_hatch_start(void)
     char *pending = static_cast<char *>(psram_alloc(MUSE_RO_PENDING * MUSE_RO_TEXT_MAX));
     if (pending) {
         muse_ro_init(&s_ro, pending);
+        uint64_t spoken[MUSE_RO_SPOKEN];
+        muse_ro_restore(&s_ro, spoken, muse_settings_tts_spoken(spoken, MUSE_RO_SPOKEN));
     }
+    esp_timer_create_args_t save = {};
+    save.callback = save_spoken;
+    save.name = "tts_spoken";
+    esp_timer_create(&save, &s_spoken_timer);
     muse_tts_init();
 #endif
     s_pcm = static_cast<int16_t *>(psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)));
@@ -2683,9 +2750,10 @@ extern "C" const char *muse_hatch_inject(const char *line, bool raw)
             strcpy(json, line);
         }
     } else {
-        /* A final assistant message outside any turn, as an answer typed in the app would be. */
+        /* A final assistant message outside any turn, as an answer typed in the app would be;
+         * its ID new across restarts, since spoken IDs are kept. */
         char id[24];
-        snprintf(id, sizeof(id), "console-%u", ++s_inject_seq);
+        snprintf(id, sizeof(id), "console-%08lx", (unsigned long)esp_random());
         cJSON *root = cJSON_CreateObject(), *payload = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "type", "event");
         cJSON_AddStringToObject(root, "event", "message.assistant");

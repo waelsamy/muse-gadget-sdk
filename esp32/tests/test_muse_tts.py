@@ -101,8 +101,9 @@ int main(int argc, char **argv)
         json_out((const char *)body);
         printf("}\n");
     } else if (!strcmp(mode, "ro")) {
-        /* One command per line, fields split by '|': SUB|ms, OWN|id, MAIN|session,
-         * HANDLED|id, or an event: event|id|role|session|parent|device|text|ready|thread|ms. */
+        /* One command per line, fields split by '|': SUB|ms, LINE|ms, OWN|id, MUTE|id, MAIN|session,
+         * HANDLED|id, RESTORE|id, SPOKEN, or an event, a line at its time:
+         * event|id|role|session|parent|device|text|ready|thread|ms. */
         static char texts[MUSE_RO_PENDING * MUSE_RO_TEXT_MAX];
         static muse_ro_t ro;
         muse_ro_init(&ro, texts);
@@ -118,16 +119,29 @@ int main(int argc, char **argv)
                 p = bar + 1;
             }
             if (!strcmp(f[0], "SUB")) { muse_ro_subscribed(&ro, atoll(f[1]) * 1000); continue; }
+            if (!strcmp(f[0], "LINE")) { muse_ro_line(&ro, atoll(f[1]) * 1000); continue; }
             if (!strcmp(f[0], "OWN")) { muse_ro_own(&ro, f[1]); continue; }
+            if (!strcmp(f[0], "MUTE")) { muse_ro_mute(&ro, f[1]); continue; }
             if (!strcmp(f[0], "MAIN")) { muse_ro_main_session(&ro, f[1]); continue; }
             if (!strcmp(f[0], "HANDLED")) { muse_ro_handled(&ro, f[1]); continue; }
+            if (!strcmp(f[0], "RESTORE")) { uint64_t h = muse_ro_hash(f[1]); muse_ro_restore(&ro, &h, 1); continue; }
+            if (!strcmp(f[0], "SPOKEN")) {
+                int n = 0;
+                for (int i = 0; i < MUSE_RO_SPOKEN; i++) n += ro.spoken[i] != 0;
+                printf("spoken|%d|%d\n", n, ro.spoken_changed);
+                ro.spoken_changed = false;
+                continue;
+            }
             #define FIELD(i) (nf > (i) && f[i][0] ? f[i] : NULL)
             muse_ro_event_t ev = { .event = f[0], .id = FIELD(1), .role = FIELD(2), .session = FIELD(3),
                                    .parent = FIELD(4), .device = FIELD(5), .text = FIELD(6),
                                    .ready = !(nf > 7 && !strcmp(f[7], "0")), .thread = nf > 8 && !strcmp(f[8], "1") };
+            int64_t t = nf > 9 ? atoll(f[9]) * 1000 : 100000000;
+            muse_ro_line(&ro, t);
             muse_ro_result_t r;
-            muse_ro_feed(&ro, &ev, nf > 9 ? atoll(f[9]) * 1000 : 100000, &r);
-            printf("%s|%s|%zu|%u|%s\n", verdicts[r.verdict], r.why ? r.why : "", r.len, r.pieces, r.text ? r.text : "");
+            muse_ro_feed(&ro, &ev, t, &r);
+            printf("%s|%s|%zu|%u|%s|%d\n", verdicts[r.verdict], r.why ? r.why : "", r.len, r.pieces,
+                   r.text ? r.text : "", r.likely);
         }
     } else if (!strcmp(mode, "classify")) {
         char code[32];
@@ -298,13 +312,16 @@ class TtsProto(unittest.TestCase):
     # ---- Answers from the Muse app ----
 
     def ro(self, *lines):
+        """Rows of verdict, why, length, pieces, text, likely (texts here hold no '|')."""
         out = self.run_mode('\n'.join(lines) + '\n', 'ro')
-        return [tuple(line.split('|', 4)) for line in out.splitlines()]
+        return [tuple(line.split('|')) for line in out.splitlines()]
 
-    @staticmethod
-    def ev(event, id='', role='', session='', parent='', device='', text='', ready=True, thread=False, ms=5000):
+    LIVE = 100000   # ms after subscribing: past the opening burst
+
+    @classmethod
+    def ev(cls, event, id='', role='', session='', parent='', device='', text='', ready=True, thread=False, ms=None):
         return '|'.join((event, id, role, session, parent, device, text, '1' if ready else '0',
-                         '1' if thread else '0', str(ms)))
+                         '1' if thread else '0', str(cls.LIVE if ms is None else ms)))
 
     def test_streamed_answer_in_the_main_chat_is_spoken_once(self):
         ev = self.ev
@@ -313,11 +330,14 @@ class TtsProto(unittest.TestCase):
                        ev('delta.text_append', 'a1', text='Hello '),
                        ev('delta.text_append', 'a1', text='there.'),
                        ev('delta.message_done', 'a1'),
-                       ev('message.assistant', 'a1', 'assistant', 'main', text='Hello there.'))
-        self.assertEqual(rows[0], ('seen', 'started', '0', '0', ''))
+                       ev('message.assistant', 'a1', 'assistant', 'main', text='Hello there.'),
+                       'SPOKEN', 'SPOKEN')
+        self.assertEqual(rows[0], ('seen', 'started', '0', '0', '', '1'))
         self.assertEqual(rows[1][0], 'none')
-        self.assertEqual(rows[3], ('speak', '', '12', '2', 'Hello there.'))
+        self.assertEqual(rows[3], ('speak', '', '12', '2', 'Hello there.', '0'))
         self.assertEqual(rows[4][:2], ('skip', 'already handled'))
+        self.assertEqual(rows[5], ('spoken', '1', '1'))   # its ID, to save
+        self.assertEqual(rows[6], ('spoken', '1', '0'))
 
     def test_final_text_wins_and_partial_finals_wait(self):
         ev = self.ev
@@ -325,8 +345,8 @@ class TtsProto(unittest.TestCase):
                        ev('message.assistant', 'b1', 'assistant', ready=False),
                        ev('delta.text_append', 'b1', text='partial text'),
                        ev('message.assistant', 'b1', 'assistant', text='Full answer.'))
-        self.assertEqual(rows[0], ('seen', 'not final yet', '0', '0', ''))
-        self.assertEqual(rows[2], ('speak', '', '12', '1', 'Full answer.'))
+        self.assertEqual(rows[0], ('seen', 'not final yet', '0', '0', '', '1'))
+        self.assertEqual(rows[2][:5], ('speak', '', '12', '1', 'Full answer.'))
         rows = self.ro('SUB|0', ev('delta.message_done', 'c1'),
                        ev('message.assistant', 'c1', 'assistant', text='Text later.'))
         self.assertEqual(rows[0][:2], ('seen', 'done, its text to follow'))
@@ -335,18 +355,20 @@ class TtsProto(unittest.TestCase):
     def test_user_messages_tool_events_and_missing_ids_are_skipped(self):
         ev = self.ev
         rows = self.ro('SUB|0',
-                       ev('message.user', 'u1', 'user', device='homelink-abc123', text='What time is it?'),
+                       ev('message.user', 'u1', 'user', text='What time is it?'),
                        ev('delta.message_start', 'u2', 'user'),
                        ev('delta.text_append', 'u2', 'user', text='typing'),
                        ev('agent.status', text='thinking'),
                        ev('tool.call', 't1', 'assistant'),
-                       ev('message.assistant', '', 'assistant', text='No id.'))
+                       ev('message.assistant', '', 'assistant', text='No id.'),
+                       ev('message.assistant', 'x' * 80, 'assistant', text='ID too long.'))
         self.assertEqual(rows[0][:2], ('skip', 'user message'))
         self.assertEqual(rows[1][:2], ('skip', 'user message'))
         self.assertEqual(rows[2][0], 'none')
         self.assertEqual(rows[3][:2], ('skip', 'not a message'))
         self.assertEqual(rows[4][:2], ('skip', 'not a message'))
         self.assertEqual(rows[5][:2], ('skip', 'no message ID'))
+        self.assertEqual(rows[6][:2], ('skip', 'no message ID'))
 
     def test_side_chats_and_other_sessions_are_skipped(self):
         ev = self.ev
@@ -361,50 +383,93 @@ class TtsProto(unittest.TestCase):
         self.assertEqual(rows[1][1], 'another chat')
         self.assertEqual(rows[2][1], 'another chat')
 
-    def test_other_gadgets_turns_are_skipped(self):
+    def test_other_gadgets_turns_and_voice_notes_are_skipped(self):
         ev = self.ev
         rows = self.ro('SUB|0',
                        ev('message.user', 'u9', 'user', device='hatch-link:aa:bb', text='note'),
                        ev('message.assistant', 'g1', 'assistant', parent='u9', text='Answer to the other gadget.'),
                        ev('message.assistant', 'g2', 'assistant', device='homelink-123456', text='Tagged.'),
+                       ev('message.assistant', 'g3', 'assistant', parent='g2', text='Its second message.'),
+                       ev('message.user', 'v1', 'user', text='[Voice note]'),
+                       ev('delta.message_start', 'g4', 'assistant', parent='v1'),
+                       ev('message.assistant', 'g4', 'assistant', parent='v1', text='Answer to a voice note.'),
+                       ev('message.user', 'v2', 'user', text='Turn on the lights [file:audio/wav voice_note.wav]'),
+                       ev('message.assistant', 'g5', 'assistant', parent='v2', text='Done.'),
+                       ev('message.assistant', 'g6', 'assistant', parent='g5', text='And more.'),
                        ev('message.user', 'u8', 'user', device='phone-1234', text='typed in the app'),
-                       ev('message.assistant', 'g3', 'assistant', parent='u8', text='Answer to the app.'))
-        self.assertEqual([r[:2] for r in rows[1:3]], [('skip', "another gadget's turn")] * 2)
-        self.assertEqual(rows[4][0], 'speak')
+                       ev('message.assistant', 'g7', 'assistant', parent='u8', text='Answer to the app.'))
+        voice = 'answers a voice note or a stopped turn'
+        self.assertEqual(rows[1][:2], ('skip', voice))
+        self.assertEqual([r[:2] for r in rows[2:4]], [('skip', "another gadget's turn"), ('skip', voice)])
+        self.assertEqual(rows[4][:2], ('skip', 'user message, a voice note'))
+        self.assertEqual(rows[5][:2] + rows[5][-1:], ('seen', 'started', '0'))   # not worth a connection
+        self.assertEqual(rows[6][:2], ('skip', voice))
+        self.assertEqual([r[:2] for r in rows[8:10]], [('skip', voice)] * 2)
+        self.assertEqual(rows[11][0], 'speak')
 
-    def test_replays_after_subscribing_are_skipped_but_own_late_replies_are_not(self):
+    def test_replays_in_the_opening_burst_are_skipped_but_own_late_replies_are_not(self):
         ev = self.ev
-        rows = self.ro('SUB|10000',
+        rows = self.ro('SUB|10000', 'LINE|10200',
                        ev('message.assistant', 'r1', 'assistant', text='Old answer.', ms=10500),
                        'OWN|note1',
                        ev('message.assistant', 'r2', 'assistant', parent='note1', text='Late reply.', ms=10600),
+                       ev('message.assistant', 'r2b', 'assistant', parent='r2', text='Its second part.', ms=10700),
                        ev('delta.message_start', 'r3', 'assistant', ms=11900),
-                       ev('delta.message_done', 'r3', text='Started in the window.', ms=13000),
-                       ev('message.assistant', 'r4', 'assistant', text='New answer.', ms=12100),
+                       ev('delta.message_done', 'r3', text='Started in the burst.', ms=15000),
+                       ev('message.assistant', 'r4', 'assistant', text='New answer.', ms=15100),
                        'HANDLED|r5',
-                       ev('message.assistant', 'r5', 'assistant', parent='note1', text='Spoken in the turn.', ms=20000))
+                       ev('message.assistant', 'r5', 'assistant', parent='note1', text='Spoken in the turn.', ms=20000),
+                       'RESTORE|r6',
+                       ev('message.assistant', 'r6', 'assistant', text='Read before a restart.', ms=20100))
         self.assertEqual(rows[0][:2], ('skip', 'from before the connection'))
         self.assertEqual(rows[1][0], 'late')
-        self.assertEqual(rows[3][:2], ('skip', 'from before the connection'))
-        self.assertEqual(rows[4][0], 'speak')
-        self.assertEqual(rows[5][:2], ('skip', 'already handled'))
+        self.assertEqual(rows[2][0], 'late')
+        self.assertEqual(rows[3][-1], '0')   # a replay isn't worth a connection
+        self.assertEqual(rows[4][:2], ('skip', 'from before the connection'))   # the burst ended at its done
+        self.assertEqual(rows[5][0], 'speak')
+        self.assertEqual(rows[6][:2], ('skip', 'already handled'))
+        self.assertEqual(rows[7][:2], ('skip', 'already handled'))
+
+    def test_the_burst_starts_with_the_first_line_and_has_a_cap(self):
+        ev = self.ev
+        rows = self.ro('SUB|0', 'LINE|8000',
+                       ev('message.assistant', 'b1', 'assistant', text='Replayed after a slow ack.', ms=9000))
+        self.assertEqual(rows[0][:2], ('skip', 'from before the connection'))
+        lines = ['SUB|0'] + [ev('agent.status', ms=t) for t in range(1000, 31000, 1000)]
+        rows = self.ro(*lines, ev('message.assistant', 'b2', 'assistant', text='Live.', ms=31500))
+        self.assertEqual(rows[-1][0], 'speak')   # status every second, but the burst ends at 30 s
+
+    def test_replies_to_a_stopped_turn_are_skipped(self):
+        ev = self.ev
+        rows = self.ro('SUB|0', 'MUTE|note2', 'MUTE|first2',
+                       ev('message.assistant', 's1', 'assistant', parent='note2', text='The rest of it.'),
+                       ev('message.assistant', 's2', 'assistant', parent='first2', text='Second message.'),
+                       ev('message.assistant', 's3', 'assistant', parent='s1', text='And its follow-up.'))
+        self.assertEqual([r[:2] for r in rows], [('skip', 'answers a voice note or a stopped turn')] * 3)
 
     def test_long_streams_keep_the_whole_length_and_the_oldest_message_gives_way(self):
         ev = self.ev
+        live = self.LIVE
         piece = 'x' * 300
-        rows = self.ro('SUB|0', *[ev('delta.text_append', 'l1', text=piece, ms=5001)] * 5,
-                       ev('delta.message_done', 'l1', ms=5004))
-        verdict, _, length, pieces, text = rows[-1]
+        rows = self.ro('SUB|0', *[ev('delta.text_append', 'l1', text=piece, ms=live + 1)] * 5,
+                       ev('delta.message_done', 'l1', ms=live + 4))
+        verdict, _, length, pieces, text, _ = rows[-1]
         self.assertEqual((verdict, int(length), int(pieces), len(text)), ('speak', 1500, 5, 1023))
         # A third message pushes out the oldest; its partial text is never spoken.
-        rows = self.ro('SUB|0', ev('delta.text_append', 'm1', text='one', ms=5001),
-                       ev('delta.text_append', 'm2', text='two', ms=5002),
-                       ev('delta.text_append', 'm3', text='three', ms=5003),
-                       ev('delta.message_done', 'm1', ms=5004),
-                       ev('delta.message_done', 'm3', ms=5005))
+        rows = self.ro('SUB|0', ev('delta.text_append', 'm1', text='one', ms=live + 1),
+                       ev('delta.text_append', 'm2', text='two', ms=live + 2),
+                       ev('delta.text_append', 'm3', text='three', ms=live + 3),
+                       ev('delta.message_done', 'm1', ms=live + 4),
+                       ev('delta.message_done', 'm3', ms=live + 5))
         self.assertEqual(rows[3][:2], ('seen', 'done, its text to follow'))
         self.assertEqual(rows[4][:2], ('speak', ''))
         self.assertEqual(rows[4][4], 'three')
+
+    def test_handled_ids_go_back_a_thousand_messages(self):
+        ev = self.ev
+        lines = ['SUB|0'] + [ev('message.assistant', f'h{i}', 'assistant', text='x') for i in range(1000)]
+        rows = self.ro(*lines, ev('message.assistant', 'h0', 'assistant', text='x'))
+        self.assertEqual(rows[-1][:2], ('skip', 'already handled'))
 
     # ---- Errors ----
 

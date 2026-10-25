@@ -375,6 +375,7 @@ static void log_line(const char *fmt, ...) {
     logs += "\n";
 }
 #define ESP_LOGI(tag, ...) ((void)(tag), log_line(__VA_ARGS__))
+#define ESP_LOGD(tag, ...) ((void)(tag))
 static const char *TAG = "t";
 ''' + constants + types + r'''
 static turn_t s_turn;
@@ -382,6 +383,18 @@ static char s_reply_shown[EV_TEXT];
 static int64_t s_last_seq, clock_us = 10000000;
 static muse_ro_t s_ro;
 static bool readout = true;
+typedef int portMUX_TYPE;
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+typedef void *esp_timer_handle_t;
+static portMUX_TYPE s_spoken_lock;
+static uint64_t s_spoken_ids[MUSE_RO_SPOKEN];
+static esp_timer_handle_t s_spoken_timer = &s_spoken_lock;
+static bool s_sub_logged;
+static int timer_starts;
+static bool esp_timer_is_active(esp_timer_handle_t) { return false; }
+static int esp_timer_start_once(esp_timer_handle_t, uint64_t) { timer_starts++; return 0; }
+static void muse_settings_set_tts_spoken(const uint64_t *, size_t) {}
 enum mark_t { M_TEXT, M_DONE };
 static void mark(mark_t) {}
 static int64_t now_us() { return clock_us; }
@@ -415,6 +428,11 @@ int main(int argc, char **argv) {
     s_turn.tts_msg = -1;
     readout = argc < 2 || strcmp(argv[1], "off");
     feed("{\"type\":\"subscribed\",\"session_id\":\"main-session-1\"}");
+    feed("{\"type\":\"subscribed\",\"session_id\":\"main-session-1\"}");
+    /* Right after subscribing: the history replayed. */
+    clock_us += 500000;
+    feed("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m-old\",\"content\":\"SECRETWORD old\"}}");
+    clock_us += MUSE_RO_QUIET_US;
     /* Outside a turn: an answer typed in the app, streamed. */
     feed("{\"type\":\"event\",\"seq\":1,\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"m-0001\",\"role\":\"assistant\",\"session_id\":\"main-session-1\"}}");
     feed("{\"type\":\"event\",\"seq\":2,\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m-0001\",\"text\":\"SECRETWORD one. \"}}");
@@ -429,7 +447,7 @@ int main(int argc, char **argv) {
     feed("{\"type\":\"event\",\"seq\":6,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"r-1\",\"reply_to_message_id\":\"note\",\"content\":\"SECRETWORD our reply\"}}");
     feed("{\"type\":\"event\",\"seq\":7,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a-2\",\"reply_to_message_id\":\"typed\",\"content\":\"SECRETWORD app answer\"}}");
     feed("{\"type\":\"event\",\"seq\":8,\"event\":\"agent.status\",\"payload\":{\"activity_code\":\"thinking\"}}");
-    printf("%d|%d|%s", s_turn.nmsgs, warms, queued.c_str());
+    printf("%d|%d|%d|%s", s_turn.nmsgs, warms, timer_starts, queued.c_str());
     printf("--\n%s", logs.c_str());
     return 0;
 }
@@ -456,23 +474,27 @@ int main(int argc, char **argv) {
         result = subprocess.run([str(self.binary), *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         head, _, logs = result.stdout.partition('--\n')
-        nmsgs, warms, queued = head.split('|', 2)
-        self.warms = int(warms)
+        nmsgs, warms, saves, queued = head.split('|', 3)
+        self.warms, self.saves = int(warms), int(saves)
         return int(nmsgs), queued.splitlines(), logs
 
     def test_final_answers_outside_the_turn_are_queued_once(self):
         nmsgs, queued, logs = self.run_app()
         self.assertEqual(nmsgs, 1)   # the turn's own reply bound to the turn
         self.assertEqual(queued, ['app:SECRETWORD one. Two.:20', 'app:SECRETWORD app answer:21'])
-        self.assertIn('subscribed: type,session_id (session ~ession-1)', logs)
+        self.assertEqual(logs.count('subscribed: type,session_id (session ~ession-1)'), 1)
+        self.assertIn('app chat: message.assistant id=m-old role=- sess=- parent=- dev=- len=14 pieces=0 '
+                      'keys=message_id,content: skipped, from before the connection', logs)
         self.assertIn('app chat: delta.message_start id=m-0001 role=assistant sess=~ession-1 parent=- '
-                      'dev=- len=0 pieces=0: started', logs)
-        self.assertIn('app chat: delta.message_done id=m-0001 role=- sess=- parent=- dev=- len=20 pieces=1: speaking', logs)
+                      'dev=- len=0 pieces=0 keys=message_id,role,session_id: started', logs)
+        self.assertIn('app chat: delta.message_done id=m-0001 role=- sess=- parent=- dev=- len=20 pieces=1 '
+                      'keys=message_id,display_text: speaking', logs)
         self.assertIn('skipped, already handled', logs)
         self.assertIn('skipped, user message', logs)
         self.assertNotIn('m-dup', logs)   # its seq was already seen
         self.assertNotIn('agent.status', logs)   # the turn's own status
         self.assertEqual(self.warms, 1)   # the answer's start opened the connection to ElevenLabs
+        self.assertEqual(self.saves, 2)   # each answer read out has its ID saved
 
     def test_the_log_never_holds_message_text(self):
         for mode in ('on', 'off'):
@@ -526,6 +548,9 @@ class Speech(unittest.TestCase):
 #define ESP_LOGW(...) ((void)0)
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(3); } } while (0)
 typedef enum { MUSE_TTS_RUNNING, MUSE_TTS_DONE, MUSE_TTS_FAILED } muse_tts_state_t;   /* muse_tts.h */
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+typedef void *esp_timer_handle_t;
 ''' + constants + types + r'''
 enum mark_t { M_TTS, M_MP3 };
 static void mark(mark_t) {}

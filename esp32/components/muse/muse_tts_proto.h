@@ -104,24 +104,29 @@ muse_tts_err_t muse_tts_classify(int status, const char *body, char *code, size_
  * gadget's own turns are final assistant messages of the user's main chat.
  * Not the user's own messages, not partial text, not tool or status events,
  * not side chats (is_thread, or another session than the main chat once a
- * turn's acknowledgement has named it), not another gadget's turns (an event,
- * or the message it answers, naming a gadget's device ID), and never one
- * already handled: spoken, skipped, or a turn's own. A message that first
- * shows up within MUSE_RO_REPLAY_US of subscribing is taken for a replay of
- * the history, unless it answers one of this gadget's own notes: a reply that
- * came after its turn gave up on it, which is read out as well.
+ * turn's acknowledgement has named it), not replies to a voice note (another
+ * gadget's, the phone app's, or one of this gadget's turns that a press
+ * stopped or that was sent asleep) or to a message naming a gadget's device
+ * ID, and never one already handled: spoken, skipped, or a turn's own. IDs
+ * are kept as 64-bit hashes; the caller saves the spoken ones across restarts
+ * (muse_ro_t.spoken, muse_ro_restore). A message first seen in the
+ * subscription's opening burst, which lasts from subscribing until its lines
+ * have paused MUSE_RO_QUIET_US (MUSE_RO_BURST_MAX_US at most), is taken for a
+ * replay of the history. A reply to one of this gadget's notes whose turn
+ * ended without a press stopping it is read out as a late reply.
  */
 #define MUSE_RO_ID_MAX 80
 #define MUSE_RO_TEXT_MAX 1024
-#define MUSE_RO_REPLAY_US (2 * 1000000LL)
+#define MUSE_RO_QUIET_US (3 * 1000000LL)
+#define MUSE_RO_BURST_MAX_US (30 * 1000000LL)
 #define MUSE_RO_PENDING 2           /* messages being received at once */
-#define MUSE_RO_HANDLED 16
-#define MUSE_RO_OWN 4
-#define MUSE_RO_USERS 8
+#define MUSE_RO_HANDLED 1024
+#define MUSE_RO_OWN 32
+#define MUSE_RO_MUTED 32
+#define MUSE_RO_SPOKEN 16
 
 typedef struct {
-    char id[MUSE_RO_ID_MAX];
-    char parent[MUSE_RO_ID_MAX];
+    uint64_t id, parent;            /* hashes, 0 for none */
     char *text;                     /* MUSE_RO_TEXT_MAX, from muse_ro_init */
     size_t len;                     /* its whole length; text keeps what fits */
     unsigned pieces;
@@ -131,14 +136,18 @@ typedef struct {
 
 typedef struct {
     muse_ro_msg_t msgs[MUSE_RO_PENDING];
-    char handled[MUSE_RO_HANDLED][MUSE_RO_ID_MAX];
+    uint64_t handled[MUSE_RO_HANDLED];
     unsigned handled_next;
-    char own[MUSE_RO_OWN][MUSE_RO_ID_MAX];      /* this gadget's notes, from acknowledgements */
+    uint64_t own[MUSE_RO_OWN];      /* this gadget's notes and replies, of turns that ended unstopped */
     unsigned own_next;
-    char users[MUSE_RO_USERS][MUSE_RO_ID_MAX];  /* user messages a gadget sent */
-    unsigned users_next;
+    uint64_t muted[MUSE_RO_MUTED];  /* messages whose replies aren't read */
+    unsigned muted_next;
+    uint64_t spoken[MUSE_RO_SPOKEN];  /* the last answers read out, to save */
+    unsigned spoken_next;
+    bool spoken_changed;            /* set when one is added; the caller clears it */
     char main_session[MUSE_RO_ID_MAX];
-    int64_t subscribed_us;
+    int64_t subscribed_us, last_line_us;
+    bool burst;                     /* in the subscription's opening burst */
 } muse_ro_t;
 
 typedef struct {
@@ -167,17 +176,28 @@ typedef struct {
     const char *text;               /* SPEAK: valid until the next call */
     size_t len;                     /* the text's whole length */
     unsigned pieces;                /* how many text_append events it came in */
+    bool likely;                    /* SEEN: nothing rules it out yet */
 } muse_ro_result_t;
 
 /* texts: MUSE_RO_PENDING * MUSE_RO_TEXT_MAX bytes. */
 void muse_ro_init(muse_ro_t *ro, char *texts);
-/* A new subscription: messages in progress are dropped and replays expected. */
+/* Spoken IDs saved before a restart: never read again. */
+void muse_ro_restore(muse_ro_t *ro, const uint64_t *ids, size_t n);
+uint64_t muse_ro_hash(const char *id);
+/* A new subscription: messages in progress are dropped and its opening burst begins. */
 void muse_ro_subscribed(muse_ro_t *ro, int64_t now_us);
+/* Any line from the subscription, before it's fed. */
+void muse_ro_line(muse_ro_t *ro, int64_t now_us);
+/* A turn ended: its note and replies, own if it ended on its own, muted if a press stopped it. */
 void muse_ro_own(muse_ro_t *ro, const char *id);
+void muse_ro_mute(muse_ro_t *ro, const char *id);
 void muse_ro_main_session(muse_ro_t *ro, const char *session);
 void muse_ro_handled(muse_ro_t *ro, const char *id);
 /* A device ID that is a gadget's: Home Link's node ID or device ID. */
 bool muse_ro_gadget(const char *device);
+/* A user message's text that is a voice note ("[Voice note]", or its
+ * transcript and "[file:audio/..."). */
+bool muse_ro_voice_note(const char *text);
 void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse_ro_result_t *res);
 
 #ifdef __cplusplus

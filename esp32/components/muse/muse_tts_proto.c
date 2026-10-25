@@ -578,22 +578,37 @@ muse_tts_err_t muse_tts_classify(int status, const char *body, char *code, size_
 
 /* ---- Answers from the Muse app ---- */
 
-static bool in_ring(const char (*ring)[MUSE_RO_ID_MAX], unsigned n, const char *id)
+/* FNV-1a; 0 stands for none. */
+uint64_t muse_ro_hash(const char *id)
 {
-    for (unsigned i = 0; i < n; i++) {
-        if (ring[i][0] && !strcmp(ring[i], id)) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (const unsigned char *p = (const unsigned char *)id; *p; p++) {
+        h = (h ^ *p) * 0x100000001b3ULL;
+    }
+    return h ? h : 1;
+}
+
+static uint64_t id_hash(const char *id)
+{
+    return id && id[0] && strlen(id) < MUSE_RO_ID_MAX ? muse_ro_hash(id) : 0;
+}
+
+static bool in_ring(const uint64_t *ring, unsigned n, uint64_t id)
+{
+    for (unsigned i = 0; id && i < n; i++) {
+        if (ring[i] == id) {
             return true;
         }
     }
     return false;
 }
 
-static void ring_add(char (*ring)[MUSE_RO_ID_MAX], unsigned n, unsigned *next, const char *id)
+static void ring_add(uint64_t *ring, unsigned n, unsigned *next, uint64_t id)
 {
-    if (!id || !id[0] || strlen(id) >= MUSE_RO_ID_MAX || in_ring((const char (*)[MUSE_RO_ID_MAX])ring, n, id)) {
+    if (!id || in_ring(ring, n, id)) {
         return;
     }
-    strcpy(ring[*next % n], id);
+    ring[*next % n] = id;
     *next = (*next + 1) % n;
 }
 
@@ -605,17 +620,43 @@ void muse_ro_init(muse_ro_t *ro, char *texts)
     }
 }
 
+void muse_ro_restore(muse_ro_t *ro, const uint64_t *ids, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        ring_add(ro->handled, MUSE_RO_HANDLED, &ro->handled_next, ids[i]);
+        ring_add(ro->spoken, MUSE_RO_SPOKEN, &ro->spoken_next, ids[i]);
+    }
+}
+
 void muse_ro_subscribed(muse_ro_t *ro, int64_t now_us)
 {
     for (int i = 0; i < MUSE_RO_PENDING; i++) {
         ro->msgs[i].used = false;
     }
     ro->subscribed_us = now_us;
+    ro->last_line_us = 0;
+    ro->burst = true;
+}
+
+void muse_ro_line(muse_ro_t *ro, int64_t now_us)
+{
+    if (ro->burst && ((ro->last_line_us && now_us - ro->last_line_us >= MUSE_RO_QUIET_US) ||
+                      now_us - ro->subscribed_us >= MUSE_RO_BURST_MAX_US)) {
+        ro->burst = false;
+    }
+    if (ro->burst) {
+        ro->last_line_us = now_us;
+    }
 }
 
 void muse_ro_own(muse_ro_t *ro, const char *id)
 {
-    ring_add(ro->own, MUSE_RO_OWN, &ro->own_next, id);
+    ring_add(ro->own, MUSE_RO_OWN, &ro->own_next, id_hash(id));
+}
+
+void muse_ro_mute(muse_ro_t *ro, const char *id)
+{
+    ring_add(ro->muted, MUSE_RO_MUTED, &ro->muted_next, id_hash(id));
 }
 
 void muse_ro_main_session(muse_ro_t *ro, const char *session)
@@ -627,7 +668,7 @@ void muse_ro_main_session(muse_ro_t *ro, const char *session)
 
 void muse_ro_handled(muse_ro_t *ro, const char *id)
 {
-    ring_add(ro->handled, MUSE_RO_HANDLED, &ro->handled_next, id);
+    ring_add(ro->handled, MUSE_RO_HANDLED, &ro->handled_next, id_hash(id));
 }
 
 bool muse_ro_gadget(const char *device)
@@ -635,28 +676,55 @@ bool muse_ro_gadget(const char *device)
     return device && (!strncmp(device, "homelink-", 9) || !strncmp(device, "hatch-link:", 11));
 }
 
-static muse_ro_msg_t *find_or_add(muse_ro_t *ro, const char *id, int64_t now_us, bool *added)
+bool muse_ro_voice_note(const char *text)
+{
+    return text && (!strncmp(text, "[Voice note]", 12) || strstr(text, "[file:audio/"));
+}
+
+static muse_ro_msg_t *find_or_add(muse_ro_t *ro, uint64_t id, int64_t now_us)
 {
     muse_ro_msg_t *oldest = &ro->msgs[0];
     for (int i = 0; i < MUSE_RO_PENDING; i++) {
         muse_ro_msg_t *m = &ro->msgs[i];
-        if (m->used && !strcmp(m->id, id)) {
-            *added = false;
+        if (m->used && m->id == id) {
             return m;
         }
         if (!m->used || (oldest->used && m->at_us < oldest->at_us)) {
             oldest = m;
         }
     }
-    *added = true;
     char *text = oldest->text;
     memset(oldest, 0, sizeof(*oldest));
     oldest->text = text;
     oldest->text[0] = '\0';
     oldest->used = true;
-    strcpy(oldest->id, id);
-    oldest->replay = now_us - ro->subscribed_us < MUSE_RO_REPLAY_US;
+    oldest->id = id;
+    oldest->replay = ro->burst;
+    oldest->at_us = now_us;
     return oldest;
+}
+
+/* Why a message isn't read out, NULL if nothing says so (yet). *late: it answers this gadget's own note. */
+static const char *why_not(const muse_ro_t *ro, const muse_ro_msg_t *m, const muse_ro_event_t *ev, bool *late)
+{
+    *late = false;
+    if (ev->thread || (ro->main_session[0] && ev->session && ev->session[0] && strcmp(ev->session, ro->main_session))) {
+        return "another chat";
+    }
+    if (in_ring(ro->own, MUSE_RO_OWN, m->parent)) {
+        *late = true;
+        return NULL;
+    }
+    if (in_ring(ro->muted, MUSE_RO_MUTED, m->parent)) {
+        return "answers a voice note or a stopped turn";
+    }
+    if (m->replay) {
+        return "from before the connection";
+    }
+    if (m->gadget) {
+        return "another gadget's turn";
+    }
+    return NULL;
 }
 
 void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse_ro_result_t *res)
@@ -671,28 +739,29 @@ void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse
         res->why = "not a message";
         return;
     }
-    if (!ev->id || !ev->id[0] || strlen(ev->id) >= MUSE_RO_ID_MAX) {
+    uint64_t id = id_hash(ev->id);
+    if (!id) {
         res->why = "no message ID";
         return;
     }
     if (user) {
-        if (muse_ro_gadget(ev->device)) {
-            ring_add(ro->users, MUSE_RO_USERS, &ro->users_next, ev->id);
+        bool voice = muse_ro_voice_note(ev->text);
+        if (voice || muse_ro_gadget(ev->device)) {
+            ring_add(ro->muted, MUSE_RO_MUTED, &ro->muted_next, id);
         }
         res->verdict = append ? MUSE_RO_NONE : MUSE_RO_SKIP;
-        res->why = "user message";
+        res->why = voice ? "user message, a voice note" : "user message";
         return;
     }
-    if (in_ring((const char (*)[MUSE_RO_ID_MAX])ro->handled, MUSE_RO_HANDLED, ev->id)) {
+    if (in_ring(ro->handled, MUSE_RO_HANDLED, id)) {
         res->verdict = append ? MUSE_RO_NONE : MUSE_RO_SKIP;
         res->why = "already handled";
         return;
     }
-    bool added;
-    muse_ro_msg_t *m = find_or_add(ro, ev->id, now_us, &added);
+    muse_ro_msg_t *m = find_or_add(ro, id, now_us);
     m->at_us = now_us;
-    if (ev->parent && ev->parent[0] && !m->parent[0] && strlen(ev->parent) < MUSE_RO_ID_MAX) {
-        strcpy(m->parent, ev->parent);
+    if (!m->parent) {
+        m->parent = id_hash(ev->parent);
     }
     m->gadget = m->gadget || muse_ro_gadget(ev->device);
     if (append) {
@@ -707,34 +776,29 @@ void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse
     }
     res->pieces = m->pieces;
     res->len = m->len;
-    if (start || (full && !ev->ready)) {
-        res->verdict = MUSE_RO_SEEN;
-        res->why = start ? "started" : "not final yet";
-        return;
-    }
+    bool late;
+    const char *why = why_not(ro, m, ev, &late);
     const char *text = ev->text && ev->text[0] ? ev->text : m->text;
-    size_t len = ev->text && ev->text[0] ? strlen(ev->text) : m->len;
-    if (!text[0]) {
+    if (start || (full && !ev->ready) || !text[0]) {
         res->verdict = MUSE_RO_SEEN;
-        res->why = "done, its text to follow";
+        res->why = start ? "started" : full && !ev->ready ? "not final yet" : "done, its text to follow";
+        res->likely = !why;
         return;
     }
-    res->len = len;
-    if (ev->thread || (ro->main_session[0] && ev->session && ev->session[0] && strcmp(ev->session, ro->main_session))) {
-        res->why = "another chat";
-    } else if (m->parent[0] && in_ring((const char (*)[MUSE_RO_ID_MAX])ro->own, MUSE_RO_OWN, m->parent)) {
-        res->verdict = MUSE_RO_SPEAK_LATE;
-    } else if (m->replay) {
-        res->why = "from before the connection";
-    } else if (m->gadget ||
-               (m->parent[0] && in_ring((const char (*)[MUSE_RO_ID_MAX])ro->users, MUSE_RO_USERS, m->parent))) {
-        res->why = "another gadget's turn";
-    } else {
-        res->verdict = MUSE_RO_SPEAK;
-    }
+    res->len = ev->text && ev->text[0] ? strlen(ev->text) : m->len;
+    res->why = why;
+    res->verdict = why ? MUSE_RO_SKIP : late ? MUSE_RO_SPEAK_LATE : MUSE_RO_SPEAK;
     if (res->verdict != MUSE_RO_SKIP) {
         res->text = text;
+        ring_add(ro->spoken, MUSE_RO_SPOKEN, &ro->spoken_next, id);
+        ro->spoken_changed = true;
     }
-    muse_ro_handled(ro, ev->id);
+    /* Its own replies follow its fate: a late reply's are late, a muted one's muted. */
+    if (late) {
+        ring_add(ro->own, MUSE_RO_OWN, &ro->own_next, id);
+    } else if (why && (in_ring(ro->muted, MUSE_RO_MUTED, m->parent) || m->gadget)) {
+        ring_add(ro->muted, MUSE_RO_MUTED, &ro->muted_next, id);
+    }
+    ring_add(ro->handled, MUSE_RO_HANDLED, &ro->handled_next, id);
     m->used = false;
 }

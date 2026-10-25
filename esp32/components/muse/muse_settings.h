@@ -101,3 +101,8 @@ void muse_settings_set_tts_on(bool on);
 void muse_settings_set_tts_app(bool on);
 esp_err_t muse_settings_set_tts_key(const char *key);
 esp_err_t muse_settings_set_tts_voice(const char *voice);
+/* The IDs (hashes) of the last app answers read aloud, kept so that a restart
+ * doesn't read one again. Saving writes flash: not from a task whose stack is
+ * in PSRAM. */
+size_t muse_settings_tts_spoken(uint64_t *ids, size_t max);
+void muse_settings_set_tts_spoken(const uint64_t *ids, size_t n);

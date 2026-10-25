@@ -404,6 +404,22 @@ esp_err_t muse_settings_set_tts_key(const char *key)
     return ESP_OK;
 }
 
+size_t muse_settings_tts_spoken(uint64_t *ids, size_t max)
+{
+    size_t n = max * sizeof(*ids);
+    esp_err_t err;
+    LOCKED(err = nvs_get_blob(s_nvs, "tts_spoken", ids, &n));
+    return err == ESP_OK ? n / sizeof(*ids) : 0;
+}
+
+void muse_settings_set_tts_spoken(const uint64_t *ids, size_t n)
+{
+    LOCKED({
+        nvs_set_blob(s_nvs, "tts_spoken", ids, n * sizeof(*ids));
+        nvs_commit(s_nvs);
+    });
+}
+
 esp_err_t muse_settings_set_tts_voice(const char *voice)
 {
     if (!tts_value_ok(voice, MUSE_TTS_VOICE_MAX, true)) {
