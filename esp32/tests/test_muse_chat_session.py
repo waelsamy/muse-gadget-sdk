@@ -394,3 +394,284 @@ int main(int argc, char **argv) {
         self.assertEqual(queued, [])
         self.assertEqual(self.warms, 0)
         self.assertIn('not read (read app answers aloud is off)', logs)
+
+
+class Speech(unittest.TestCase):
+    """CONFIG_MUSE_TTS's speech path with ElevenLabs faked: a reply message
+    spoken (cut at a sentence, captions too), the fallbacks to captions, and
+    the queue that speaks text outside a turn."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+
+        def cut(start, end):
+            a = source.index(start)
+            return source[a:source.index(end, a)]
+
+        constants = cut('#define MIC_RATE', '/* ---- Voice task')
+        types = cut('enum phase_t', '/* 10 KB')
+        state = cut('/* Text to speak outside a turn, oldest first. */', '\n#endif\n')
+        speak = cut('#if CONFIG_MUSE_TTS\n/*\n * Starts ElevenLabs speaking message i', 'static void tts_data(')
+        queue = cut('/* ---- Speech outside a turn ---- */', '/* ---- Inbound dispatch ---- */')
+        code = r'''
+#define CONFIG_MUSE_TTS 1
+#define CONFIG_MUSE_TTS_MAX_CHARS 120
+#define EXT_RAM_BSS_ATTR
+#define pdMS_TO_TICKS(ms) (ms)
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include "host_compat.h"
+#include "minimp3.h"
+#include "muse_chat_priv.h"
+#include "muse_tts_proto.h"
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(3); } } while (0)
+typedef enum { MUSE_TTS_RUNNING, MUSE_TTS_DONE, MUSE_TTS_FAILED } muse_tts_state_t;   /* muse_tts.h */
+''' + constants + types + r'''
+enum mark_t { M_TTS, M_MP3 };
+static void mark(mark_t) {}
+static turn_t s_turn;
+static int64_t clock_us = 1000000;
+static int64_t now_us() { return clock_us; }
+static bool speaker = true, ready = true, busy = false;
+static int volume = 70, nudges, dones, done_gen, begins, cancels;
+static std::string begun_text;
+static uint32_t job_now;
+static muse_tts_state_t tts_state = MUSE_TTS_RUNNING;
+static std::string mp3_waiting;
+bool muse_settings_tts_on() { return true; }
+bool muse_settings_tts_app() { return true; }
+bool muse_settings_speaker_on() { return speaker; }
+int muse_settings_volume() { return volume; }
+bool muse_tts_ready() { return ready; }
+bool muse_tts_begin(uint32_t job, const char *text) {
+    if (busy) return false;
+    begins++; job_now = job; begun_text = text; tts_state = MUSE_TTS_RUNNING; mp3_waiting.clear();
+    return true;
+}
+size_t muse_tts_read(uint32_t job, uint8_t *out, size_t cap) {
+    if (job != job_now) return 0;
+    size_t n = mp3_waiting.size() < cap ? mp3_waiting.size() : cap;
+    memcpy(out, mp3_waiting.data(), n);
+    mp3_waiting.erase(0, n);
+    return n;
+}
+muse_tts_state_t muse_tts_poll(uint32_t job) {
+    if (job != job_now) return MUSE_TTS_FAILED;
+    return tts_state != MUSE_TTS_RUNNING && !mp3_waiting.empty() ? MUSE_TTS_RUNNING : tts_state;
+}
+void muse_tts_cancel(uint32_t) { cancels++; }
+void mp3dec_init(mp3dec_t *) {}
+void muse_state_nudge() { nudges++; }
+void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+static std::string shown;
+static void show_reply_start(const msg_t &m) { shown = m.id; }
+struct ev_t { muse_hatch_ev_t type; uint32_t gen; char text[EV_TEXT]; };
+static int s_events;
+static int xQueueSend(int, const ev_t *ev, int) { dones++; done_gen = ev->gen; return 1; }
+static void turn_reset(uint32_t gen, bool text) {
+    char *texts = s_turn.texts; uint8_t *mp3 = s_turn.mp3;
+    s_turn = turn_t{}; s_turn.texts = texts; s_turn.mp3 = mp3; s_turn.gen = gen; s_turn.text = text;
+    s_turn.tts_msg = -1; s_turn.start_us = now_us();
+}
+static void decode() {}
+static void turn_done(bool) { dones++; s_turn.phase = P_IDLE; }
+''' + state + '\n' + speak + '\n' + queue + r'''
+static char texts[MAX_MSGS * TEXT_MAX], spoken[SPOKEN_CAP], speech[SPEECH_MAX * TEXT_MAX];
+static uint8_t mp3[MP3_BUF];
+static void setup() {
+    s_turn = turn_t{};
+    s_turn.texts = texts; s_turn.mp3 = mp3; s_turn.tts_msg = -1; s_turn.phase = P_WAIT_REPLY;
+    s_spoken = spoken;
+    for (int i = 0; i < SPEECH_MAX; i++) s_speech[i].text = speech + i * TEXT_MAX;
+}
+static int add_msg(const char *text, size_t len = 0) {
+    int i = s_turn.nmsgs++;
+    msg_t &m = s_turn.msgs[i];
+    m = msg_t{};
+    snprintf(m.id, sizeof(m.id), "m%d", i);
+    strlcpy(texts + i * TEXT_MAX, text, TEXT_MAX);
+    m.len = len ? len : strlen(text);
+    m.done = true;
+    m.tts = TTS_QUEUED;
+    return i;
+}
+static void spoken_reply() {
+    setup();
+    add_msg("**Sure.** Here is the answer.");
+    start_tts();
+    CHECK(begins == 1 && begun_text == "Sure. Here is the answer.");
+    CHECK(s_turn.tts_msg == 0 && !s_turn.silent && s_turn.msgs[0].tts == TTS_ACTIVE && shown == "m0");
+    mp3_waiting = "ID3 frames";
+    tts_pump();
+    CHECK(s_turn.mp3_len == 10 && s_turn.tts_got && !s_turn.mp3_ended);
+    tts_state = MUSE_TTS_DONE;
+    mp3_waiting = "more";
+    tts_pump();
+    CHECK(s_turn.mp3_len == 14 && s_turn.mp3_ended);   /* the rest taken, then it's over */
+    /* With the reply buffer full, the rest waits for room. */
+    setup();
+    add_msg("Hello there.");
+    start_tts();
+    s_turn.mp3_len = MP3_BUF - 2;
+    mp3_waiting = "abcd";
+    tts_state = MUSE_TTS_DONE;
+    tts_pump();
+    CHECK(s_turn.mp3_len == MP3_BUF && !s_turn.mp3_ended && mp3_waiting == "cd");
+    s_turn.mp3_len = 0;
+    tts_pump();
+    CHECK(s_turn.mp3_len == 2 && s_turn.mp3_ended);
+}
+static void long_reply_is_cut_with_its_captions() {
+    setup();
+    std::string text;
+    for (int i = 0; i < 8; i++) text += "This is sentence number " + std::to_string(i) + ". ";
+    add_msg(text.c_str());
+    start_tts();
+    CHECK(begun_text.size() <= 120 + 30 && begun_text.find("The rest is in the Muse app.") != std::string::npos);
+    std::string caption = texts;
+    CHECK(caption.find("The rest is in the Muse app.") != std::string::npos);
+    CHECK(caption.substr(0, caption.size() - 29) == begun_text.substr(0, begun_text.size() - 29));
+    CHECK(s_turn.msgs[0].len == caption.size());
+}
+static void fallbacks() {
+    /* Failed before any audio. */
+    setup();
+    add_msg("Hello there.");
+    start_tts();
+    tts_state = MUSE_TTS_FAILED;
+    tts_pump();
+    CHECK(s_turn.silent && !s_turn.tts_job && s_turn.msgs[0].pcm_frames == 12 * MIC_RATE / TEXT_CHARS_PER_S);
+    /* Failed partway: what came plays. */
+    setup();
+    add_msg("Hello there.");
+    start_tts();
+    mp3_waiting = "abc";
+    tts_pump();
+    tts_state = MUSE_TTS_FAILED;
+    tts_pump();
+    CHECK(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == 3);
+    /* No audio in 10 s. */
+    setup();
+    add_msg("Hello there.");
+    start_tts();
+    clock_us += TTS_FIRST_US + 1;
+    int was = cancels;
+    tts_pump();
+    CHECK(cancels == was + 1 && s_turn.silent);
+    /* Speaker off, volume 0, or not ready: shown at reading pace, nothing sent. */
+    for (int k = 0; k < 3; k++) {
+        setup();
+        speaker = k != 0; volume = k == 1 ? 0 : 70; ready = k != 2;
+        int b = begins;
+        add_msg("Hello there.");
+        start_tts();
+        CHECK(begins == b && s_turn.silent && s_turn.msgs[0].tts == TTS_ACTIVE);
+    }
+    speaker = true; volume = 70; ready = true;
+    /* The last message's speech still stopping: wait up to a second, then show it. */
+    setup();
+    busy = true;
+    add_msg("Hello there.");
+    start_tts();
+    CHECK(s_turn.msgs[0].tts == TTS_QUEUED && s_turn.tts_msg < 0);
+    clock_us += TTS_BUSY_US / 2;
+    start_tts();
+    CHECK(s_turn.msgs[0].tts == TTS_QUEUED);
+    clock_us += TTS_BUSY_US;
+    start_tts();
+    CHECK(s_turn.silent && s_turn.msgs[0].tts == TTS_ACTIVE);
+    busy = false;
+}
+static void queue_outside_a_turn() {
+    setup();
+    s_turn.phase = P_IDLE;
+    std::string longtext(1500, 'x');
+    for (int i = 0; i < 5; i++) {
+        bool ok = speech_push("app", i == 4 ? "dropped" : i == 3 ? longtext.c_str() : "Hello.", i == 3 ? 1500 : 6);
+        CHECK(ok == (i < 4));
+    }
+    speech_flag();
+    speech_flag();
+    CHECK(s_speech_ready && nudges == 1);
+    /* A turn running: the voice task is told to come back later. */
+    s_turn.phase = P_WAIT_REPLY;
+    speech_flag();
+    CHECK(!s_speech_ready);
+    int d = dones;
+    speak_begin(7);
+    CHECK(dones == d + 1 && done_gen == 7 && s_speech_count == 4);
+    s_turn.phase = P_IDLE;
+    speak_begin(8);
+    CHECK(s_turn.phase == P_SPEAK && s_turn.gen == 8 && s_turn.nmsgs == 4 && !s_speech_count);
+    CHECK(!strncmp(s_turn.msgs[0].id, "app-", 4) && s_turn.msgs[3].len == 1500 && strlen(texts + 3 * TEXT_MAX) == TEXT_MAX - 1);
+    /* Spoken one at a time; the turn ends once all are said and it has been quiet a moment. */
+    speak_step();
+    CHECK(s_turn.tts_msg == 0);
+    check_speak();
+    CHECK(s_turn.phase == P_SPEAK);
+    for (int i = 0; i < 4; i++) s_turn.msgs[i].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    check_speak();
+    CHECK(s_turn.phase == P_SPEAK);
+    clock_us += SPEAK_SETTLE_US + 1;
+    d = dones;
+    check_speak();
+    CHECK(dones == d + 1 && s_turn.phase == P_IDLE);
+    /* A press drops what waits. */
+    speech_push("say", "One.", 4);
+    speech_push("say", "Two.", 4);
+    speech_drop("stopped by a press");
+    CHECK(!s_speech_count);
+}
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    switch (atoi(argv[1])) {
+    case 0: spoken_reply(); break;
+    case 1: long_reply_is_cut_with_its_captions(); break;
+    case 2: fallbacks(); break;
+    case 3: queue_outside_a_turn(); break;
+    default: return 2;
+    }
+}
+'''
+        (out / 'speech.cpp').write_text(code)
+        flags = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
+                 '-Wno-unused-variable', '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
+                 '-I', str(ROOT / 'components/minimp3/include')]
+        commands = [
+            [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', *flags, '-include', str(ROOT / 'tests/host_compat.h'),
+             '-c', str(ROOT / 'components/muse/muse_tts_proto.c'), '-o', str(out / 'proto.o')],
+            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags,
+             str(out / 'speech.cpp'), str(out / 'proto.o'), '-o', str(out / 'speech')],
+        ]
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'speech'
+
+    def run_case(self, case):
+        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_reply_is_spoken_and_its_mp3_drained(self):
+        self.run_case(0)
+
+    def test_a_long_reply_is_cut_at_a_sentence_and_so_are_its_captions(self):
+        self.run_case(1)
+
+    def test_speech_falls_back_to_captions(self):
+        self.run_case(2)
+
+    def test_text_outside_a_turn_waits_and_is_spoken_in_order(self):
+        self.run_case(3)
