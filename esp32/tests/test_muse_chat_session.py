@@ -247,6 +247,77 @@ int main(int argc, char **argv) {
         self.assertEqual(self.connect(101), (True, 1, 0, 0))
 
 
+class ChatReconnectBackoff(unittest.TestCase):
+    """drop_connection(): a connection that didn't last a minute (its
+    subscription refused, say) waits longer each time, up to 2 min awake and
+    10 min resting; one that lasted starts over at 5 s."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
+        types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
+        drop = source[source.index('/* The wait after a connect that failed'):source.index('static void handle(')]
+        code = r'''
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "host_compat.h"
+#include "minimp3.h"
+#include "muse_chat_priv.h"
+''' + constants + types + r'''
+static turn_t s_turn;
+static std::atomic<bool> s_resting{false};
+static struct { int64_t since_us; } s_conn;
+static int64_t s_auto_next_us, s_auto_backoff_us = AUTO_RETRY_MIN_US, clock_us = 1000000;
+static int64_t now_us() { return clock_us; }
+static void disconnect(const char *) {}
+static void turn_fail(const char *) {}
+void muse_hatch_report(muse_hatch_state_t, const char *) {}
+''' + drop + r'''
+int main(int argc, char **argv) {
+    /* Each argument: how long a connection lasted, in seconds, "r" if resting. */
+    for (int i = 1; i < argc; i++) {
+        s_resting = strchr(argv[i], 'r') != nullptr;
+        s_conn.since_us = clock_us;
+        clock_us += atoll(argv[i]) * 1000000LL;
+        drop_connection("test");
+        printf("%lld ", (long long)((s_auto_next_us - clock_us) / 1000000));
+    }
+    printf("\n");
+}
+'''
+        (out / 'backoff.cpp').write_text(code)
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        result = subprocess.run([*cxx, '-std=gnu++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                                 '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
+                                 '-I', str(ROOT / 'components/minimp3/include'),
+                                 str(out / 'backoff.cpp'), '-o', str(out / 'backoff')],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'backoff'
+
+    def waits(self, *lasted):
+        result = subprocess.run([str(self.binary), *lasted], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [int(w) for w in result.stdout.split()]
+
+    def test_connections_that_drop_at_once_back_off_further(self):
+        self.assertEqual(self.waits(*['2'] * 7), [5, 10, 20, 40, 80, 120, 120])
+
+    def test_resting_waits_up_to_ten_minutes(self):
+        self.assertEqual(self.waits(*['2r'] * 9), [5, 10, 20, 40, 80, 160, 320, 600, 600])
+
+    def test_a_connection_that_lasted_starts_over(self):
+        self.assertEqual(self.waits('2', '2', '2', '60', '2', '600'), [5, 10, 20, 5, 5, 5])
+
+
 class AppAnswers(unittest.TestCase):
     """Chat events outside a turn, or rejected by one, go to app_event(): the
     final answers are queued to be read aloud, and the log never holds their
@@ -450,6 +521,8 @@ static muse_tts_state_t tts_state = MUSE_TTS_RUNNING;
 static std::string mp3_waiting;
 bool muse_settings_tts_on() { return true; }
 bool muse_settings_tts_app() { return true; }
+size_t muse_settings_tts_key_len() { return ready ? 40 : 0; }
+size_t muse_settings_tts_voice_len() { return ready ? 20 : 0; }
 bool muse_settings_speaker_on() { return speaker; }
 int muse_settings_volume() { return volume; }
 bool muse_tts_ready() { return ready; }

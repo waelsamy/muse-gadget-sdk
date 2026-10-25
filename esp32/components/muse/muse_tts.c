@@ -432,9 +432,7 @@ esp_err_t muse_tts_init(void)
 
 static bool voice_set(void)
 {
-    char voice[MUSE_TTS_VOICE_MAX + 1];
-    muse_settings_tts_voice(voice);
-    return voice[0] != '\0';
+    return muse_settings_tts_voice_len() != 0;
 }
 
 bool muse_tts_ready(void)

@@ -95,11 +95,10 @@ static int build_status(char *out, size_t len)
     char tts[96] = "";
 #if CONFIG_MUSE_TTS
     /* Whether a key and voice are set, never what they are. */
-    char voice[MUSE_TTS_VOICE_MAX + 1];
-    muse_settings_tts_voice(voice);
     snprintf(tts, sizeof(tts), "\"tts\":{\"on\":%s,\"app\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
              muse_settings_tts_on() ? "true" : "false", muse_settings_tts_app() ? "true" : "false",
-             muse_settings_tts_key_len() ? "true" : "false", voice[0] ? "true" : "false", muse_tts_status());
+             muse_settings_tts_key_len() ? "true" : "false", muse_settings_tts_voice_len() ? "true" : "false",
+             muse_tts_status());
 #endif
 
     return snprintf(out, len,

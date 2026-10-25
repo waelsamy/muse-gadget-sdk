@@ -127,8 +127,9 @@ void muse_hatch_speak_begin(void);
  * else why not. */
 const char *muse_hatch_say(const char *text);
 
-/* "Read app answers aloud" is on: the chat connection stays up for them, so
- * Wi-Fi shouldn't nap. */
+/* "Read app answers aloud" is on and they could be heard (a key and a voice,
+ * the speaker up), and on battery the charge isn't low: the chat connection
+ * stays up for them, so Wi-Fi shouldn't nap. */
 bool muse_hatch_stay_online(void);
 
 /* Bench test of reading app answers aloud: a chat event (raw, JSON) or a

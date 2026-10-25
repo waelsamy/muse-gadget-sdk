@@ -363,6 +363,13 @@ size_t muse_settings_tts_key_len(void)
     return n;
 }
 
+size_t muse_settings_tts_voice_len(void)
+{
+    size_t n;
+    LOCKED(n = strlen(s.tts_voice));
+    return n;
+}
+
 void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1])
 {
     LOCKED(strlcpy(out, s.tts_key, MUSE_TTS_KEY_MAX + 1));

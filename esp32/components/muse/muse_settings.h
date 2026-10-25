@@ -94,6 +94,7 @@ bool muse_settings_tts_on(void);
 /* Read answers from the Muse app aloud (CONFIG_MUSE_TTS_APP_READOUT). */
 bool muse_settings_tts_app(void);
 size_t muse_settings_tts_key_len(void);
+size_t muse_settings_tts_voice_len(void);
 void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1]);
 void muse_settings_tts_voice(char out[MUSE_TTS_VOICE_MAX + 1]);
 void muse_settings_set_tts_on(bool on);

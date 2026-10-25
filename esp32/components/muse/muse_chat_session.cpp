@@ -134,12 +134,15 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define TTS_BUSY_US (1000000LL)            /* how long to wait for the last message's speech to stop */
 #define SPEAK_SETTLE_US (300 * 1000LL)     /* after the last message is spoken */
 #define SPEAK_CAP_US (5 * 60 * 1000000LL)
+#define STAY_BATTERY_MIN 20                /* %: below it on battery, Wi-Fi naps again */
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
+#define AUTO_RETRY_REST_MAX_US (10 * 60 * 1000000LL)   /* resting, on battery */
+#define STABLE_US (60 * 1000000LL)         /* a connection that lasted this long starts the backoff over */
 #define FINAL_TIMEOUT_US (15 * 1000000LL)  /* release -> final transcript */
 #define REPLY_TIMEOUT_US (60 * 1000000LL)  /* chat posted -> first assistant message */
 #define TURN_CAP_US (180 * 1000000LL)
@@ -192,7 +195,7 @@ struct conn_t {
     uint8_t *ws, *rx, *tf, *sr, *svc, *env;   /* PSRAM scratch */
     int64_t next_id;
     int64_t sub_id;
-    int64_t last_rx_us, last_ping_us, last_use_us;
+    int64_t since_us, last_rx_us, last_ping_us, last_use_us;
 };
 
 static conn_t s_conn;
@@ -319,10 +322,17 @@ static unsigned s_inject_seq;
 
 static bool speech_push(const char *tag, const char *text, size_t len);
 
-/* "Read app answers aloud": the connection stays up for them. */
+/* "Read app answers aloud" is on. */
 static bool readout_on(void)
 {
     return muse_settings_tts_on() && muse_settings_tts_app();
+}
+
+/* Speech could be heard: a key and a voice set, the speaker on and up. */
+static bool speech_audible(void)
+{
+    return muse_settings_tts_key_len() && muse_settings_tts_voice_len() && muse_settings_speaker_on() &&
+           muse_settings_volume();
 }
 #endif
 
@@ -926,7 +936,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     }
     lwip_fcntl(fd, F_SETFL, lwip_fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     c.next_id = 1;
-    c.last_rx_us = c.last_ping_us = c.last_use_us = now_us();
+    c.since_us = c.last_rx_us = c.last_ping_us = c.last_use_us = now_us();
     s_connected = true;
     if (!open_subscription()) {
         strlcpy(err, "Subscribe failed", err_cap);
@@ -2283,11 +2293,26 @@ static bool poll_socket(void)
 
 /* ---- Task ---- */
 
+/* The wait after a connect that failed or didn't last, doubling up to a cap. */
+static int64_t next_backoff(int64_t us)
+{
+    int64_t cap = s_resting ? AUTO_RETRY_REST_MAX_US : AUTO_RETRY_MAX_US;
+    return us * 2 < cap ? us * 2 : cap;
+}
+
 static void drop_connection(const char *why)
 {
     bool in_turn = s_turn.phase != P_IDLE && s_turn.phase != P_SPEAK;   /* speaking needs no connection */
+    /* One that didn't last (the subscription refused or ended at once, say) backs off further. */
+    bool lasted = now_us() - s_conn.since_us >= STABLE_US;
     disconnect(why);
+    if (lasted) {
+        s_auto_backoff_us = AUTO_RETRY_MIN_US;
+    }
     s_auto_next_us = now_us() + s_auto_backoff_us;
+    if (!lasted) {
+        s_auto_backoff_us = next_backoff(s_auto_backoff_us);
+    }
     if (in_turn) {
         turn_fail("LOST CONNECTION TO MUSE");
     }
@@ -2376,6 +2401,19 @@ static void handle(const cmd_t &cmd)
     }
 }
 
+#if CONFIG_MUSE_TTS
+/* The connection stays up for app answers: reading them aloud is on and
+ * could be heard, and on battery the charge is above STAY_BATTERY_MIN. */
+static bool stay_online(void)
+{
+    if (!readout_on() || !speech_audible() || !muse_hatch_configured()) {
+        return false;
+    }
+    muse_power_t p = muse_state_power();
+    return !muse_state_on_battery() || p.battery_pct < 0 || p.battery_pct >= STAY_BATTERY_MIN;
+}
+#endif
+
 static void hatch_task(void *arg)
 {
     (void)arg;
@@ -2390,7 +2428,12 @@ static void hatch_task(void *arg)
          * needs no connection. */
         bool stay = false;
 #if CONFIG_MUSE_TTS
-        stay = readout_on();   /* app answers can come any time: reconnect, even resting */
+        stay = stay_online();   /* app answers can come any time: reconnect, even resting */
+        static bool stayed;
+        if (stay != stayed) {
+            stayed = stay;
+            ESP_LOGI(TAG, "staying connected for answers from the Muse app: %s", stay ? "yes" : "no");
+        }
 #endif
         int wait_ms = s_turn.phase == P_SPEAK  ? 2
                       : !s_connected           ? (s_resting ? (stay ? 1000 : -1) : 200)
@@ -2420,12 +2463,10 @@ static void hatch_task(void *arg)
                 s_auto_backoff_us = AUTO_RETRY_MIN_US;
             } else if (muse_hatch_configured() && now_us() >= s_auto_next_us) {
                 if (ensure_connected()) {
-                    s_auto_next_us = INT64_MAX;   /* until it drops */
-                    s_auto_backoff_us = AUTO_RETRY_MIN_US;
+                    s_auto_next_us = INT64_MAX;   /* until it drops; the backoff starts over once it lasts */
                 } else {
                     s_auto_next_us = now_us() + s_auto_backoff_us;
-                    s_auto_backoff_us = s_auto_backoff_us * 2 < AUTO_RETRY_MAX_US ? s_auto_backoff_us * 2
-                                                                                   : AUTO_RETRY_MAX_US;
+                    s_auto_backoff_us = next_backoff(s_auto_backoff_us);
                 }
             }
             continue;
@@ -2668,7 +2709,7 @@ extern "C" const char *muse_hatch_inject(const char *line, bool raw)
 extern "C" bool muse_hatch_stay_online(void)
 {
 #if CONFIG_MUSE_TTS
-    return s_cmds && readout_on();
+    return s_cmds && stay_online();
 #else
     return false;
 #endif
