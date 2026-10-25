@@ -37,6 +37,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 
 #include "muse_settings.h"
@@ -55,6 +56,7 @@ static const char *TAG = "muse_tts";
 #define CONNECT_MS 8000
 #define WRITE_US (5 * 1000000LL)
 #define HEADERS_US (8 * 1000000LL)
+#define STALE_US (4 * 1000000LL)     /* a reused connection that sends nothing back by then is dead */
 #define GAP_US (8 * 1000000LL)       /* between bytes from the server */
 #define MESSAGE_US (120 * 1000000LL)
 #define IDLE_CLOSE_US (45 * 1000000LL)
@@ -218,7 +220,9 @@ static bool sink(void *ctx, const uint8_t *data, size_t len)
     return true;
 }
 
-static result_t read_response(rx_t *rx, muse_tts_resp_t *r)
+/* Nothing at all from a reused connection (it may have died while idle, in a
+ * Wi-Fi rejoin say) is RES_NO_RESPONSE, after STALE_US, so it's replaced. */
+static result_t read_response(rx_t *rx, muse_tts_resp_t *r, bool reused)
 {
     uint8_t buf[RX_CHUNK];
     bool any = false;
@@ -228,8 +232,9 @@ static result_t read_response(rx_t *rx, muse_tts_resp_t *r)
             return RES_CANCELLED;
         }
         int64_t t = now_us();
-        if (t - start > MESSAGE_US || t - last > (r->state == MUSE_TTS_RESP_HEAD ? HEADERS_US : GAP_US)) {
-            return RES_TIMEOUT;
+        int64_t quiet = r->state != MUSE_TTS_RESP_HEAD ? GAP_US : reused && !any ? STALE_US : HEADERS_US;
+        if (t - start > MESSAGE_US || t - last > quiet) {
+            return any ? RES_TIMEOUT : RES_NO_RESPONSE;
         }
         ssize_t n = esp_tls_conn_read(s_tls, (char *)buf, sizeof(buf));
         if (n > 0) {
@@ -311,8 +316,8 @@ static void run(uint32_t job)
         muse_settings_tts_voice(voice);
         text_len = muse_tts_json_escape(s_text, body, BODY_CAP);
         len = text_len ? muse_tts_request(req, REQ_CAP, voice, key, CONFIG_MUSE_TTS_MODEL, body) : 0;
-        memset(key, 0, sizeof(key));
-        memset(voice, 0, sizeof(voice));
+        mbedtls_platform_zeroize(key, sizeof(key));
+        mbedtls_platform_zeroize(voice, sizeof(voice));
     }
     /* With the text in, only a key, voice ID or model a request can't carry leaves no request. */
     muse_tts_err_t verdict = len || !text_len ? MUSE_TTS_ERR_MESSAGE : MUSE_TTS_ERR_CONFIG;
@@ -331,7 +336,9 @@ static void run(uint32_t job)
         rx.resp = &r;
         rx.err_len = 0;
         err[0] = '\0';
-        result_t res = write_all(req, len, job) ? read_response(&rx, &r) : cancelled(job) ? RES_CANCELLED : RES_NO_RESPONSE;
+        result_t res = write_all(req, len, job) ? read_response(&rx, &r, reused)
+                       : cancelled(job)         ? RES_CANCELLED
+                                                : RES_NO_RESPONSE;
         s_last_use = now_us();
         if (res == RES_CANCELLED) {
             close_conn("cancelled");
@@ -370,7 +377,7 @@ static void run(uint32_t job)
         break;
     }
     if (req) {
-        memset(req, 0, REQ_CAP);
+        mbedtls_platform_zeroize(req, REQ_CAP);
     }
     heap_caps_free(req);
     heap_caps_free(body);
