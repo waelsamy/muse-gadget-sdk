@@ -316,10 +316,10 @@ whether each is set (`"tts":{"on":true,"app":true,"vm":true,"key":true,"voice":t
 | `>tts.say=TEXT` | Says TEXT, to try it |
 | `>chat.inject=TEXT` (console) | TEXT as an answer from the Muse app, to try reading them aloud |
 
-The first spoken reply logs `muse_tts: connected in N ms`. If it says
-`can't reach api.elevenlabs.io: its certificate didn't verify`, the build
-lacks the certificate bundle's cross-signed verification, which
-`CONFIG_MUSE_TTS` turns on.
+The first spoken reply logs `muse_tts: connected in N ms`. `can't reach
+api.elevenlabs.io: its certificate didn't verify` means TLS verification
+failed, as it did before `CONFIG_MUSE_TTS` turned on the certificate
+bundle's cross-signed verification (ElevenLabs' chain needs it).
 
 - **Cost.** Each spoken character uses ElevenLabs credits (Flash v2.5 takes
   half as many per character as their other models). A reply over 600
