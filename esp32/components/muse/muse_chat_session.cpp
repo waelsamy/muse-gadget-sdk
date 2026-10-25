@@ -1623,7 +1623,9 @@ static void app_event(cJSON *line)
         return;
     }
     bool speak = r.verdict == MUSE_RO_SPEAK || r.verdict == MUSE_RO_SPEAK_LATE;
+    bool read = readout_on() && speech_audible();
     const char *what = !speak ? r.why : !readout_on() ? "not read (read app answers aloud is off)"
+                                      : !read ? "not read (no key, voice or speaker)"
                                       : r.verdict == MUSE_RO_SPEAK_LATE ? "speaking (a late reply to this gadget)"
                                                                         : "speaking";
     char a[12], b[12], c[12], keys[128];
@@ -1635,10 +1637,9 @@ static void app_event(cJSON *line)
              ev.event, short_id(ev.id, a), ev.role ?: "-", short_id(ev.session, b), short_id(ev.parent, c),
              !ev.device ? "-" : muse_ro_gadget(ev.device) ? "gadget" : "other", (unsigned)r.len, r.pieces,
              key_names(payload, keys, sizeof(keys)), r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
-    if (speak && readout_on()) {
+    if (speak && read) {
         speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len);
-    } else if (r.verdict == MUSE_RO_SEEN && r.likely && readout_on() && muse_settings_speaker_on() &&
-               muse_settings_volume()) {
+    } else if (r.verdict == MUSE_RO_SEEN && r.likely && read) {
         muse_tts_warm();   /* an answer is on its way: the TLS handshake meanwhile */
     }
 }
@@ -1772,6 +1773,41 @@ static void on_chat_ack(stream_t *s)
 /* ---- Turn: speech ---- */
 
 #if CONFIG_MUSE_TTS
+/* Ends a message's captions after `used` bytes, saying the rest is in the Muse app. */
+static void cut_captions(msg_t &m, size_t used)
+{
+    char *text = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
+    while (used && text[used - 1] == ' ') {
+        used--;
+    }
+    text[used] = '\0';
+    strlcat(text, used ? " " MUSE_TTS_REST : MUSE_TTS_REST, TEXT_MAX);
+    m.len = strlen(text);
+}
+
+/*
+ * A message shown without speech: its captions stop where speech would
+ * have (CONFIG_MUSE_TTS_MAX_CHARS, at a sentence), and it's paced by what's
+ * shown, not by the whole reply, which used to take minutes for a long one.
+ */
+static void caption_only(msg_t &m)
+{
+    if (!s_turn.texts) {
+        return;
+    }
+    char *text = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
+    size_t used;
+    bool cut = false;
+    if (s_spoken &&
+        muse_tts_speakable(text, m.len > strlen(text), CONFIG_MUSE_TTS_MAX_CHARS, s_spoken, SPOKEN_CAP, &used, &cut) &&
+        cut) {
+        cut_captions(m, used);
+    }
+    if (m.len > strlen(text)) {
+        m.len = strlen(text);
+    }
+}
+
 /*
  * Starts ElevenLabs speaking message i: the MP3 arrives in tts_pump(), and
  * decode() plays it at the speaker's volume, captions following. A message
@@ -1807,12 +1843,7 @@ static bool speak_msg(int i)
     }
     s_turn.tts_wait_us = 0;
     if (cut) {
-        while (used && text[used - 1] == ' ') {
-            used--;
-        }
-        text[used] = '\0';
-        strlcat(text, used ? " " MUSE_TTS_REST : MUSE_TTS_REST, TEXT_MAX);
-        m.len = strlen(text);
+        cut_captions(m, used);
     }
     m.pcm_start = s_turn.pcm_out;
     m.pcm_frames = 0;
@@ -1891,6 +1922,7 @@ static void start_tts(void)
         if (speak_msg(i)) {
             return;
         }
+        caption_only(m);
 #endif
         /* Without speech, silence in place of it paces the captions and ends the turn. */
         m.pcm_start = s_turn.pcm_out;

@@ -406,6 +406,8 @@ static bool muse_settings_tts_on() { return true; }
 static bool muse_settings_speaker_on() { return true; }
 static int muse_settings_volume() { return 50; }
 static bool readout_on() { return readout; }
+static bool audible = true;
+static bool speech_audible() { return audible; }
 static int warms;
 static void muse_tts_warm() { warms++; }
 static bool speech_push(const char *tag, const char *text, size_t len) {
@@ -427,6 +429,7 @@ int main(int argc, char **argv) {
     s_turn.texts = turn_texts;
     s_turn.tts_msg = -1;
     readout = argc < 2 || strcmp(argv[1], "off");
+    audible = argc < 2 || strcmp(argv[1], "mute");
     feed("{\"type\":\"subscribed\",\"session_id\":\"main-session-1\"}");
     feed("{\"type\":\"subscribed\",\"session_id\":\"main-session-1\"}");
     /* Right after subscribing: the history replayed. */
@@ -507,6 +510,12 @@ int main(int argc, char **argv) {
         self.assertEqual(self.warms, 0)
         self.assertIn('not read (read app answers aloud is off)', logs)
 
+    def test_answers_that_could_not_be_heard_are_not_queued(self):
+        _, queued, logs = self.run_app('mute')
+        self.assertEqual(queued, [])
+        self.assertEqual(self.warms, 0)
+        self.assertIn('not read (no key, voice or speaker)', logs)
+
 
 class Speech(unittest.TestCase):
     """CONFIG_MUSE_TTS's speech path with ElevenLabs faked: a reply message
@@ -527,7 +536,7 @@ class Speech(unittest.TestCase):
         constants = cut('#define MIC_RATE', '/* ---- Voice task')
         types = cut('enum phase_t', '/* 10 KB')
         state = cut('/* Text to speak outside a turn, oldest first. */', '\n#endif\n')
-        speak = cut('#if CONFIG_MUSE_TTS\n/*\n * Starts ElevenLabs speaking message i', 'static void tts_data(')
+        speak = cut("#if CONFIG_MUSE_TTS\n/* Ends a message's captions", 'static void tts_data(')
         queue = cut('/* ---- Speech outside a turn ---- */', '/* ---- Inbound dispatch ---- */')
         code = r'''
 #define CONFIG_MUSE_TTS 1
@@ -695,6 +704,22 @@ static void fallbacks() {
         CHECK(begins == b && s_turn.silent && s_turn.msgs[0].tts == TTS_ACTIVE);
     }
     speaker = true; volume = 70; ready = true;
+    /* Not spoken, a long reply's captions stop where speech would have, and it's paced by what's shown. */
+    setup();
+    speaker = false;
+    std::string text;
+    for (int i = 0; i < 8; i++) text += "This is sentence number " + std::to_string(i) + ". ";
+    add_msg(text.c_str(), 4000);
+    start_tts();
+    std::string caption = texts;
+    CHECK(caption.find("The rest is in the Muse app.") != std::string::npos && caption.size() <= 120 + 30);
+    CHECK(s_turn.msgs[0].len == caption.size());
+    CHECK(s_turn.msgs[0].pcm_frames == caption.size() * MIC_RATE / TEXT_CHARS_PER_S);
+    setup();
+    add_msg("```\nall code\n```", 3000);
+    start_tts();
+    CHECK(s_turn.silent && s_turn.msgs[0].len == strlen(texts));
+    speaker = true;
     /* The last message's speech still stopping: wait up to a second, then show it. */
     setup();
     busy = true;
