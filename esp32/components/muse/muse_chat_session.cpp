@@ -1608,6 +1608,9 @@ static void save_spoken(void *arg)
 
 static void spoken_changed(void)
 {
+    if (!s_ro.spoken_changed) {
+        return;
+    }
     s_ro.spoken_changed = false;
     portENTER_CRITICAL(&s_spoken_lock);
     memcpy(s_spoken_ids, s_ro.spoken, sizeof(s_spoken_ids));
@@ -1639,9 +1642,6 @@ static void app_event(cJSON *line)
     ev.thread = cJSON_IsTrue(cJSON_GetObjectItem(payload, "is_thread"));
     muse_ro_result_t r;
     muse_ro_feed(&s_ro, &ev, now_us(), &r);
-    if (s_ro.spoken_changed) {
-        spoken_changed();
-    }
     if (r.verdict == MUSE_RO_NONE) {
         return;
     }
@@ -1661,7 +1661,10 @@ static void app_event(cJSON *line)
              !ev.device ? "-" : muse_ro_gadget(ev.device) ? "gadget" : "other", (unsigned)r.len, r.pieces,
              key_names(payload, keys, sizeof(keys)), r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
     if (speak && read) {
-        speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len);
+        if (speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len)) {
+            muse_ro_spoke(&s_ro, ev.id);
+            spoken_changed();
+        }
     } else if (r.verdict == MUSE_RO_SEEN && r.likely && read) {
         muse_tts_warm();   /* an answer is on its way: the TLS handshake meanwhile */
     }

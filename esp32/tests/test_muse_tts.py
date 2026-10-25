@@ -102,7 +102,7 @@ int main(int argc, char **argv)
         printf("}\n");
     } else if (!strcmp(mode, "ro")) {
         /* One command per line, fields split by '|': SUB|ms, LINE|ms, OWN|id, MUTE|id, MAIN|session,
-         * HANDLED|id, RESTORE|id, SPOKEN, or an event, a line at its time:
+         * HANDLED|id, RESTORE|id, SPOKE|id, SPOKEN, or an event, a line at its time:
          * event|id|role|session|parent|device|text|ready|thread|ms. */
         static char texts[MUSE_RO_PENDING * MUSE_RO_TEXT_MAX];
         static muse_ro_t ro;
@@ -125,6 +125,7 @@ int main(int argc, char **argv)
             if (!strcmp(f[0], "MAIN")) { muse_ro_main_session(&ro, f[1]); continue; }
             if (!strcmp(f[0], "HANDLED")) { muse_ro_handled(&ro, f[1]); continue; }
             if (!strcmp(f[0], "RESTORE")) { uint64_t h = muse_ro_hash(f[1]); muse_ro_restore(&ro, &h, 1); continue; }
+            if (!strcmp(f[0], "SPOKE")) { muse_ro_spoke(&ro, f[1]); continue; }
             if (!strcmp(f[0], "SPOKEN")) {
                 int n = 0;
                 for (int i = 0; i < MUSE_RO_SPOKEN; i++) n += ro.spoken[i] != 0;
@@ -331,13 +332,14 @@ class TtsProto(unittest.TestCase):
                        ev('delta.text_append', 'a1', text='there.'),
                        ev('delta.message_done', 'a1'),
                        ev('message.assistant', 'a1', 'assistant', 'main', text='Hello there.'),
-                       'SPOKEN', 'SPOKEN')
+                       'SPOKEN', 'SPOKE|a1', 'SPOKEN', 'SPOKE|a1', 'SPOKEN')
         self.assertEqual(rows[0], ('seen', 'started', '0', '0', '', '1'))
         self.assertEqual(rows[1][0], 'none')
         self.assertEqual(rows[3], ('speak', '', '12', '2', 'Hello there.', '0'))
         self.assertEqual(rows[4][:2], ('skip', 'already handled'))
-        self.assertEqual(rows[5], ('spoken', '1', '1'))   # its ID, to save
-        self.assertEqual(rows[6], ('spoken', '1', '0'))
+        self.assertEqual(rows[5], ('spoken', '0', '0'))   # only once the caller queues it
+        self.assertEqual(rows[6], ('spoken', '1', '1'))   # its ID, to save
+        self.assertEqual(rows[7], ('spoken', '1', '0'))
 
     def test_final_text_wins_and_partial_finals_wait(self):
         ev = self.ev

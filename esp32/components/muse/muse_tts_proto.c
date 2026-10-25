@@ -671,6 +671,15 @@ void muse_ro_handled(muse_ro_t *ro, const char *id)
     ring_add(ro->handled, MUSE_RO_HANDLED, &ro->handled_next, id_hash(id));
 }
 
+void muse_ro_spoke(muse_ro_t *ro, const char *id)
+{
+    uint64_t h = id_hash(id);
+    if (h && !in_ring(ro->spoken, MUSE_RO_SPOKEN, h)) {
+        ring_add(ro->spoken, MUSE_RO_SPOKEN, &ro->spoken_next, h);
+        ro->spoken_changed = true;
+    }
+}
+
 bool muse_ro_gadget(const char *device)
 {
     return device && (!strncmp(device, "homelink-", 9) || !strncmp(device, "hatch-link:", 11));
@@ -790,8 +799,6 @@ void muse_ro_feed(muse_ro_t *ro, const muse_ro_event_t *ev, int64_t now_us, muse
     res->verdict = why ? MUSE_RO_SKIP : late ? MUSE_RO_SPEAK_LATE : MUSE_RO_SPEAK;
     if (res->verdict != MUSE_RO_SKIP) {
         res->text = text;
-        ring_add(ro->spoken, MUSE_RO_SPOKEN, &ro->spoken_next, id);
-        ro->spoken_changed = true;
     }
     /* Its own replies follow its fate: a late reply's are late, a muted one's muted. */
     if (late) {

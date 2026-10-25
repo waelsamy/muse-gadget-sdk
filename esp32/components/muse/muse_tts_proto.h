@@ -142,7 +142,7 @@ typedef struct {
     unsigned own_next;
     uint64_t muted[MUSE_RO_MUTED];  /* messages whose replies aren't read */
     unsigned muted_next;
-    uint64_t spoken[MUSE_RO_SPOKEN];  /* the last answers read out, to save */
+    uint64_t spoken[MUSE_RO_SPOKEN];  /* the last answers read out (muse_ro_spoke), to save */
     unsigned spoken_next;
     bool spoken_changed;            /* set when one is added; the caller clears it */
     char main_session[MUSE_RO_ID_MAX];
@@ -193,6 +193,8 @@ void muse_ro_own(muse_ro_t *ro, const char *id);
 void muse_ro_mute(muse_ro_t *ro, const char *id);
 void muse_ro_main_session(muse_ro_t *ro, const char *session);
 void muse_ro_handled(muse_ro_t *ro, const char *id);
+/* A message the caller queued to be read out: kept in spoken, to save. */
+void muse_ro_spoke(muse_ro_t *ro, const char *id);
 /* A device ID that is a gadget's: Home Link's node ID or device ID. */
 bool muse_ro_gadget(const char *device);
 /* A user message's text that is a voice note ("[Voice note]", or its
