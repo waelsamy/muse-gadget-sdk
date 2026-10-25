@@ -283,11 +283,69 @@ things you can change:
 
 - **Shorter answers.** Ask for them in the message itself, such as "Answer in
   one sentence."
-- **Spoken answers.** Send each reply's text to a text-to-speech API of your
-  choice and play the audio it returns. On boards with PSRAM, `start_tts` in
+- **Spoken answers.** On boards with PSRAM, turn on `CONFIG_MUSE_TTS` and
+  replies are spoken by ElevenLabs in a voice you choose (below). For another
+  text-to-speech API, `start_tts` in
   [`components/muse/muse_chat_session.cpp`](components/muse/muse_chat_session.cpp)
   is the spot: it has the reply text, and the MP3 decoder, speaker and volume
   are already wired up there.
+
+### Spoken replies with ElevenLabs
+
+`CONFIG_MUSE_TTS` (`idf.py -B <build dir> menuconfig` > Muse > Speak replies
+with ElevenLabs) sends each reply's text to ElevenLabs' streaming
+text-to-speech API (`eleven_flash_v2_5`) and plays the audio, the captions
+following it. It needs your ElevenLabs API key and the ID of a voice in your
+ElevenLabs library (a cloned voice works). Set them either:
+
+- in your build directory's `sdkconfig`, as `CONFIG_MUSE_TTS_KEY` and
+  `CONFIG_MUSE_TTS_VOICE` (never in a file you commit), or
+- over the serial console or BLE phone setup, as `>tts.key=...` and
+  `>tts.voice=...`; they're saved in NVS in place of the built-in ones, and an
+  empty value goes back to those.
+
+The key and voice ID are never logged or shown: the status JSON only says
+whether each is set (`"tts":{"on":true,"app":true,"key":true,"voice":true,"state":"ready"}`).
+
+| Console or BLE command | Does |
+|---|---|
+| `>tts=0` or `=1` | Speech off (captions only, as without the option) or on |
+| `>tts.app=0` or `=1` | Reading answers from the Muse app aloud off or on |
+| `>tts.key=KEY`, `>tts.voice=ID` | Your ElevenLabs API key and voice |
+| `>tts.say=TEXT` | Says TEXT, to try it |
+| `>chat.inject=TEXT` (console) | TEXT as an answer from the Muse app, to try reading them aloud |
+
+- **Cost.** Each spoken character uses ElevenLabs credits (Flash v2.5 takes
+  half as many per character as their other models). A reply over 600
+  characters (`CONFIG_MUSE_TTS_MAX_CHARS`) is spoken up to the last sentence
+  that fits, followed by "The rest is in the Muse app.", and its captions stop
+  there too. Code blocks, links and emoji aren't read out.
+- **Privacy.** The text of every spoken reply goes to ElevenLabs. The key sits
+  in the firmware image or in NVS, where anyone holding the board can read it,
+  so use a key you can revoke, and NVS encryption (below) if your board has it.
+- **Fallback.** With the speaker off or the volume at 0 nothing is sent. If
+  ElevenLabs can't be reached or says no, the reply is captioned as before; a
+  refused key or voice stops speech until you change a `tts` setting, and
+  running out of credits for 30 minutes.
+- **Answers to what you type in the Muse app** are read aloud on the gadget as
+  they arrive (`CONFIG_MUSE_TTS_APP_READOUT`, on by default with speech;
+  `>tts.app=0` turns it off): Muse's finished answers in your main chat, not
+  your own messages, side chats or another gadget's turns, and never one
+  twice. They queue up and are read one at a time, with captions, waking the
+  screen; a press stops the one being read and drops the rest. A reply to one
+  of your voice notes that arrives after the gadget stopped waiting for it is
+  read out too. Every chat event the gadget sees outside its own turns is
+  logged as `app chat: ...` (kind, short IDs and length, never the text), so
+  the serial log shows whether your app answers reach it.
+- **Battery.** To hear those answers the gadget stays connected to Muse: on
+  battery it no longer turns Wi-Fi off two minutes after the screen sleeps,
+  and it pings its chat connection every 20 seconds. That uses noticeably
+  more charge while asleep (not measured yet); turn reading app answers
+  aloud off for the longest battery life.
+- **`voice.say`.** Muse can call this command to say something on the gadget,
+  spoken and captioned the same way, for instance when you ask it to read an
+  answer out on your gadget. It replies once the text is queued, with
+  `"speech":"ready"` if it will be heard.
 
 A few things worth knowing:
 

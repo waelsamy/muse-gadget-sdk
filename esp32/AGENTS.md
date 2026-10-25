@@ -96,6 +96,14 @@ in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
 building. Without it the build warns, and the gadget will stop pairing once
 Muse requires tokens. Never commit the token or print it in full.
 
+Spoken replies (`CONFIG_MUSE_TTS`, see `README.md`) take the user's
+ElevenLabs API key and voice ID, `CONFIG_MUSE_TTS_KEY` and
+`CONFIG_MUSE_TTS_VOICE`, in the build directory's `sdkconfig` too. The key
+is a secret and the voice ID private: never print, log, echo or commit
+either. When you write them into `sdkconfig` with a script, also delete the
+`# default:` line just above each, or the configuration step prints the
+value into the build log.
+
 The opt-in `CONFIG_MUSE_POWER_TEST` image is an isolated board-load
 characterization harness, not a pairing application, and needs no SDK token or
 network credentials. Power measurement starts at `docs/power/README.md`. Read
