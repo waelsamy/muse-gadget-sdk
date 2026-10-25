@@ -132,15 +132,19 @@ static bool parse_int(const char *v, int lo, int hi, int *out)
 static char s_pending_ssid[MUSE_SSID_MAX + 1];
 static char s_pending_pass[MUSE_PASS_MAX + 1];
 
-/* Commands whose value is logged. */
+/* Commands whose value is logged once accepted: as given, or for numbers as read. */
 static const char *const PUBLIC_CMDS[] = {
-    "wifi.ssid", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.test",
-    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep", "tts", "tts.app",
+    "wifi.ssid", "wifi.forget", "hatch.host", "hatch.vm",
 };
-/* Commands whose value is a secret or private: logged by name and length only. */
+static const char *const NUMBER_CMDS[] = {
+    "volume", "speaker", "mic_gain", "brightness", "sleep", "tts", "tts.app",
+};
+/* Commands logged by name and length only: the value is a secret, private or ignored. */
 static const char *const QUIET_CMDS[] = {
     "wifi.pass", "hatch.token", "hatch.token+", "tts.key", "tts.voice", "tts.say",
+    "wifi.connect", "hatch.test", "test.loopback",
 };
+#define LISTED(cmd, list) listed(cmd, list, sizeof(list) / sizeof(list[0]))
 
 static bool listed(const char *cmd, const char *const *list, size_t n)
 {
@@ -160,7 +164,7 @@ static void run_command(char *cmd)
     } else {
         v = "";
     }
-    int n;
+    int n = 0;
     const char *res = "ok";
 #if CONFIG_MUSE_TTS
     char say_err[40];
@@ -230,15 +234,21 @@ static void run_command(char *cmd)
         res = "error: unknown command or bad value";
     }
 
-    /* Never echo secrets back. A line that isn't a command may be a mistyped
-     * secret ("hatch.token xyz"), so neither its name nor its value is shown. */
+    /* Never echo secrets back. A value is logged only once accepted, a number
+     * as read, so a secret after the wrong name ("tts=KEY") shows as its length.
+     * A line that isn't a command may be a mistyped secret ("hatch.token xyz"),
+     * so neither its name nor its value is shown. */
     size_t vlen = strlen(v);
-    if (listed(cmd, PUBLIC_CMDS, sizeof(PUBLIC_CMDS) / sizeof(PUBLIC_CMDS[0]))) {
+    bool ok = !strcmp(res, "ok");
+    if (LISTED(cmd, PUBLIC_CMDS) || LISTED(cmd, NUMBER_CMDS) || LISTED(cmd, QUIET_CMDS)) {
         snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
-        ESP_LOGI(TAG, "cmd %s=%s -> %s", cmd, v, res);
-    } else if (listed(cmd, QUIET_CMDS, sizeof(QUIET_CMDS) / sizeof(QUIET_CMDS[0]))) {
-        snprintf(s_last, sizeof(s_last), "%s: %s", cmd, res);
-        ESP_LOGI(TAG, "cmd %s (%u bytes) -> %s", cmd, (unsigned)vlen, res);
+        if (ok && LISTED(cmd, PUBLIC_CMDS)) {
+            ESP_LOGI(TAG, "cmd %s=%s -> ok", cmd, v);
+        } else if (ok && LISTED(cmd, NUMBER_CMDS)) {
+            ESP_LOGI(TAG, "cmd %s=%d -> ok", cmd, n);
+        } else {
+            ESP_LOGI(TAG, "cmd %s (%u bytes) -> %s", cmd, (unsigned)vlen, res);
+        }
     } else {
         snprintf(s_last, sizeof(s_last), "unknown: %s", res);
         ESP_LOGI(TAG, "cmd not recognised (%u bytes) -> %s", (unsigned)(strlen(cmd) + vlen), res);

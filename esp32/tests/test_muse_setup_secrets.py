@@ -132,15 +132,18 @@ class SetupSecrets(unittest.TestCase):
         self.assertEqual(out.count('last=unknown: error: unknown command or bad value'), 4)
         self.assertIn('cmd not recognised', out)
 
-    def test_public_commands_still_log_their_value(self):
-        out = self.run_lines('volume=40', 'hatch.vm=vm-1', 'volume=400')
-        self.assertIn('cmd volume=40 -> ok', out)
+    def test_public_commands_log_only_accepted_values(self):
+        out = self.run_lines('volume=40', 'hatch.vm=vm-1', 'volume=400', 'volume=+40', f'volume={SECRET}',
+                             f'speaker={SECRET}', f'hatch.test={SECRET}', f'wifi.connect={SECRET}',
+                             f'test.loopback={SECRET}')
+        self.assertNotIn('SECRET', out)
+        self.assertNotIn('400', out)
+        self.assertEqual(out.count('cmd volume=40 -> ok'), 2)   # "+40" as read
         self.assertIn('cmd hatch.vm=vm-1 -> ok', out)
-        self.assertIn('cmd volume=400 -> error: unknown command or bad value', out)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertIn('cmd volume (3 bytes) -> error: unknown command or bad value', out)
+        self.assertIn(f'cmd hatch.test ({len(SECRET)} bytes) -> ok', out)
+        self.assertIn(f'cmd wifi.connect ({len(SECRET)} bytes) -> error: send wifi.ssid first', out)
+        self.assertIn('last=volume: error: unknown command or bad value', out)
 
 
 class SpeechSetupSecrets(SetupSecrets):
@@ -157,12 +160,15 @@ static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy
 
     def test_key_and_voice_never_shown(self):
         out = self.run_lines(f'tts.key={SECRET}', 'tts.voice=PRIVATEvoice01', f'tts.key={SECRET} x',
-                             f'tts.voice={SECRET}', f'tts.key {SECRET}', f'tts.ky={SECRET}', 'tts.voice PRIVATEvoice01')
+                             f'tts.voice={SECRET}', f'tts.key {SECRET}', f'tts.ky={SECRET}', 'tts.voice PRIVATEvoice01',
+                             f'tts={SECRET}', f'tts.app={SECRET}', 'tts.app=PRIVATEvoice01')
         self.assertNotIn('SECRET', out)
         self.assertNotIn('PRIVATEvoice01', out)
         self.assertIn(f'cmd tts.key ({len(SECRET)} bytes) -> ok', out)
+        self.assertIn(f'cmd tts ({len(SECRET)} bytes) -> error: unknown command or bad value', out)
         self.assertIn('last=tts.key: error: not a key', out)
         self.assertIn('last=tts.voice: error: not a voice ID', out)
+        self.assertIn('last=tts.app: error: unknown command or bad value', out)
         self.assertEqual(out.count('last=unknown: error: unknown command or bad value'), 3)
 
     def test_text_to_say_is_logged_by_length(self):
@@ -176,4 +182,8 @@ static const char *muse_hatch_say(const char *t) { return strlen(t) > 20 ? "busy
         out = self.run_lines('tts=0', 'tts=2', 'tts.app=1')
         self.assertIn('cmd tts.app=1 -> ok', out)
         self.assertIn('cmd tts=0 -> ok', out)
-        self.assertIn('cmd tts=2 -> error: unknown command or bad value', out)
+        self.assertIn('cmd tts (1 bytes) -> error: unknown command or bad value', out)
+
+
+if __name__ == '__main__':
+    unittest.main()
