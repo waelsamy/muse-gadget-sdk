@@ -166,3 +166,82 @@ int main(int argc, char **argv) {
 
     def test_rejection_capacity_preserves_correlation(self):
         self.run_case(2)
+
+
+class ChatConnectRetry(unittest.TestCase):
+    """ensure_connected(): a stale VM token is fetched again once, and a
+    502-504 from the edge (the VM restarting) is tried again once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        connect = source[source.index('static bool ensure_connected(void)'):source.index('/* ---- Resampling ---- */')]
+        code = r'''
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "host_compat.h"
+#include "muse_chat_priv.h"
+#define ESP_LOGW(...) ((void)0)
+#define MUSE_HOST_MAX 63
+#define pdMS_TO_TICKS(ms) (ms)
+static const char *TAG = "t";
+static bool s_connected, s_vm_direct;
+static char s_host[MUSE_HOST_MAX + 1];
+static struct { char vm_id[64]; } s_vm;
+static int statuses[8], nstatus, calls, forgets, delays;
+bool muse_hatch_configured() { return true; }
+bool muse_wifi_connected() { return true; }
+void muse_hatch_report(muse_hatch_state_t, const char *) {}
+void muse_hatch_report_vm(const char *) {}
+void muse_settings_hatch_host(char *out) { out[0] = '\0'; }
+static bool resolve_vm(char *, size_t) { return true; }
+static bool connect_once(char *err, size_t cap, int *status) {
+    *status = calls < nstatus ? statuses[calls] : 0;
+    calls++;
+    snprintf(err, cap, "HTTP %d", *status);
+    return *status == 101;
+}
+static void disconnect(const char *) {}
+static void forget_vm() { forgets++; }
+static void vTaskDelay(int ms) { delays += ms; }
+''' + connect + r'''
+int main(int argc, char **argv) {
+    (void)TAG;
+    for (int i = 1; i < argc; i++) statuses[nstatus++] = atoi(argv[i]);
+    bool ok = ensure_connected();
+    printf("%d %d %d %d\n", ok, calls, forgets, delays);
+}
+'''
+        (out / 'connect.cpp').write_text(code)
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        result = subprocess.run([*cxx, '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
+                                 '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
+                                 str(out / 'connect.cpp'), '-o', str(out / 'connect')],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'connect'
+
+    def connect(self, *statuses):
+        result = subprocess.run([str(self.binary), *map(str, statuses)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ok, calls, forgets, delays = map(int, result.stdout.split())
+        return bool(ok), calls, forgets, delays
+
+    def test_edge_errors_are_tried_again_once(self):
+        for status in (502, 503, 504):
+            self.assertEqual(self.connect(status, 101), (True, 2, 0, 1000))
+            self.assertEqual(self.connect(status, status, 101), (False, 2, 0, 1000))
+
+    def test_stale_token_and_edge_error_each_get_one_more_try(self):
+        self.assertEqual(self.connect(401, 502, 101), (True, 3, 1, 1000))
+        self.assertEqual(self.connect(403, 403), (False, 2, 1, 0))
+
+    def test_other_failures_are_not_retried(self):
+        self.assertEqual(self.connect(0), (False, 1, 0, 0))
+        self.assertEqual(self.connect(500, 101), (False, 1, 0, 0))
+        self.assertEqual(self.connect(101), (True, 1, 0, 0))

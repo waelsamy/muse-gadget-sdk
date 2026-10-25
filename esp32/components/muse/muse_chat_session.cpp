@@ -891,7 +891,8 @@ static bool ensure_connected(void)
         strlcpy(s_host, "hatch.metaaivm.com", sizeof(s_host));
     }
     char err[48] = "";
-    for (int attempt = 0; attempt < 2; attempt++) {
+    bool refreshed = false, retried = false;
+    for (int attempt = 0; attempt < 3; attempt++) {
         if (!resolve_vm(err, sizeof(err))) {
             break;
         }
@@ -904,8 +905,16 @@ static bool ensure_connected(void)
         }
         disconnect(err);
         /* A refused VM token may just be stale: fetch a fresh one once. */
-        if ((status == 401 || status == 403) && !s_vm_direct) {
+        if ((status == 401 || status == 403) && !s_vm_direct && !refreshed) {
+            refreshed = true;
             forget_vm();
+            continue;
+        }
+        /* The edge answers 502-504 while the VM restarts: once more, shortly. */
+        if ((status == 502 || status == 503 || status == 504) && !retried) {
+            retried = true;
+            ESP_LOGW(TAG, "trying again in 1 s");
+            vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
         break;
