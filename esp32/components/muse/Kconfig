@@ -337,13 +337,18 @@ menu "Muse"
             Muse's answers to what you type in the Muse app are spoken on
             the gadget as they arrive, with captions, as if you had asked
             out loud: the gadget keeps its chat connection to Muse open for
-            them. Only Muse's finished answers in your main chat are read,
-            never your own messages, side chats or another gadget's turns,
-            and none twice. A press stops the one being read. Changed at run
+            them while they could be heard (a key and a voice set, the
+            speaker on and up). Only Muse's finished answers in your main
+            chat are read, never your own messages, side chats, or replies
+            to a voice note (another gadget's, your phone's, or one of yours
+            you stopped), and the gadget keeps the IDs it handled so none is
+            read twice. A press stops the one being read. Changed at run
             time with ">tts.app=0" or "=1" over the serial console or BLE.
             On battery this costs charge: the gadget no longer turns Wi-Fi
             off two minutes after the screen sleeps, and keeps the
-            connection alive with a ping every 20 seconds.
+            connection alive with a ping every 20 seconds. Not measured yet;
+            roughly two to three times the drain while asleep. Below 20%
+            charge Wi-Fi naps again.
 
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"

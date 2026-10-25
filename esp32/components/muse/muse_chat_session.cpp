@@ -50,8 +50,9 @@
  * whoever wrote in it. Outside a turn, or rejected by one, they go to
  * app_event(), which logs each and, with "read app answers aloud" on, queues
  * the final assistant messages to be spoken (muse_ro_feed in
- * muse_tts_proto.c decides which). While that's on, the connection stays up:
- * no idle close, reconnecting with backoff even while resting.
+ * muse_tts_proto.c decides which). While that's on and they could be heard,
+ * the connection stays up: no idle close, reconnecting with backoff even
+ * while resting (stay_online).
  */
 
 #include <atomic>

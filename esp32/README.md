@@ -305,15 +305,21 @@ ElevenLabs library (a cloned voice works). Set them either:
   empty value goes back to those.
 
 The key and voice ID are never logged or shown: the status JSON only says
-whether each is set (`"tts":{"on":true,"app":true,"key":true,"voice":true,"state":"ready"}`).
+whether each is set (`"tts":{"on":true,"app":true,"vm":true,"key":true,"voice":true,"state":"ready"}`).
 
 | Console or BLE command | Does |
 |---|---|
 | `>tts=0` or `=1` | Speech off (captions only, as without the option) or on |
 | `>tts.app=0` or `=1` | Reading answers from the Muse app aloud off or on |
+| `>tts.vm=0` or `=1` | `voice.say` (below) off or on |
 | `>tts.key=KEY`, `>tts.voice=ID` | Your ElevenLabs API key and voice |
 | `>tts.say=TEXT` | Says TEXT, to try it |
 | `>chat.inject=TEXT` (console) | TEXT as an answer from the Muse app, to try reading them aloud |
+
+The first spoken reply logs `muse_tts: connected in N ms`. If it says
+`can't reach api.elevenlabs.io: its certificate didn't verify`, the build
+lacks the certificate bundle's cross-signed verification, which
+`CONFIG_MUSE_TTS` turns on.
 
 - **Cost.** Each spoken character uses ElevenLabs credits (Flash v2.5 takes
   half as many per character as their other models). A reply over 600
@@ -323,29 +329,53 @@ whether each is set (`"tts":{"on":true,"app":true,"key":true,"voice":true,"state
 - **Privacy.** The text of every spoken reply goes to ElevenLabs. The key sits
   in the firmware image or in NVS, where anyone holding the board can read it,
   so use a key you can revoke, and NVS encryption (below) if your board has it.
+  `>tts.key=` with nothing after it only goes back to the built-in key, and
+  NVS keeps old values in flash until their page is reused: before you lend
+  or retire a board, revoke the key at ElevenLabs and erase the flash
+  (`idf.py erase-flash`).
 - **Fallback.** With the speaker off or the volume at 0 nothing is sent. If
   ElevenLabs can't be reached or says no, the reply is captioned as before; a
   refused key or voice stops speech until you change a `tts` setting, and
-  running out of credits for 30 minutes.
+  running out of credits for 30 minutes. A reply that isn't spoken is still
+  captioned only up to the same 600 characters.
 - **Answers to what you type in the Muse app** are read aloud on the gadget as
   they arrive (`CONFIG_MUSE_TTS_APP_READOUT`, on by default with speech;
-  `>tts.app=0` turns it off): Muse's finished answers in your main chat, not
-  your own messages, side chats or another gadget's turns, and never one
-  twice. They queue up and are read one at a time, with captions, waking the
-  screen; a press stops the one being read and drops the rest. A reply to one
-  of your voice notes that arrives after the gadget stopped waiting for it is
-  read out too. Every chat event the gadget sees outside its own turns is
-  logged as `app chat: ...` (kind, short IDs and length, never the text), so
-  the serial log shows whether your app answers reach it.
+  `>tts.app=0` turns it off), as long as they could be heard: a key and a
+  voice set, the speaker on and up. They queue up and are read one at a time,
+  with captions, waking the screen; a press stops the one being read and
+  drops the rest. Only Muse's finished answers in your main chat are read:
+  not your own messages, side chats, or replies to a voice note (another
+  gadget's, your phone's, or one of yours that you stopped with a press or
+  that was sent while the gadget slept). ESP32 gadgets send no device ID, so
+  another gadget's turn is recognised by its voice note; a question typed on
+  another gadget's serial console would be read out. A reply to one of your voice
+  notes that comes after the gadget stopped waiting for it (the turn ended,
+  timed out or lost its connection) is read out too.
+- **Not twice.** The gadget remembers the last 1,024 messages it handled, and
+  the last 16 it read out across restarts. Whatever arrives in the burst
+  right after it (re)connects, until the stream has paused for 3 seconds (30
+  at most), is taken for a replay of the history and not read. Whether Muse
+  replays history at all isn't confirmed yet: every message event outside
+  the gadget's own turns is logged as `app chat: ...` (kind, short IDs,
+  length and the payload's key names, never the text), which shows both that
+  your app answers reach the gadget and what a reconnect brings. After a
+  restart, a replay that trickled in after that burst could still read out an
+  older answer, one not among the last 16 read. An answer injected with
+  `>chat.inject=` right after a reconnect counts as part of the burst; wait a
+  few seconds.
 - **Battery.** To hear those answers the gadget stays connected to Muse: on
   battery it no longer turns Wi-Fi off two minutes after the screen sleeps,
-  and it pings its chat connection every 20 seconds. That uses noticeably
-  more charge while asleep (not measured yet); turn reading app answers
-  aloud off for the longest battery life.
+  and it pings its chat connection every 20 seconds. That isn't measured
+  yet; a rough estimate is two to three times the drain while asleep, about
+  15 to 20 hours on a full charge instead of about 40. Below 20% charge it
+  naps again, and a connection that keeps dropping is retried up to 10
+  minutes apart. Turn reading app answers aloud off for the longest battery
+  life; `>power` shows the drain.
 - **`voice.say`.** Muse can call this command to say something on the gadget,
-  spoken and captioned the same way, for instance when you ask it to read an
-  answer out on your gadget. It replies once the text is queued, with
-  `"speech":"ready"` if it will be heard.
+  spoken and captioned the same way, when you ask it to. It replies once the
+  text is queued, with `"speech":"ready"` if it will be heard, and allows 20
+  calls and 5,000 characters an hour. `>tts.vm=0` turns it off without
+  muting replies.
 
 A few things worth knowing:
 
