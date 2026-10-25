@@ -130,7 +130,16 @@ static bool open_conn(void)
     int fd = -1;
     if (esp_tls_conn_new_sync(MUSE_TTS_HOST, strlen(MUSE_TTS_HOST), PORT, &cfg, tls) != 1 ||
         esp_tls_get_conn_sockfd(tls, &fd) != ESP_OK || fd < 0) {
-        ESP_LOGW(TAG, "can't reach " MUSE_TTS_HOST);
+        esp_tls_error_handle_t h = NULL;
+        int code = 0, flags = 0;
+        esp_err_t err = esp_tls_get_error_handle(tls, &h) == ESP_OK && h
+                            ? esp_tls_get_and_clear_last_error(h, &code, &flags)
+                            : ESP_FAIL;
+        if (flags) {
+            ESP_LOGW(TAG, "can't reach " MUSE_TTS_HOST ": its certificate didn't verify (flags 0x%x)", flags);
+        } else {
+            ESP_LOGW(TAG, "can't reach " MUSE_TTS_HOST ": %s (-0x%04x)", esp_err_to_name(err), (unsigned)-code);
+        }
         esp_tls_conn_destroy(tls);
         return false;
     }

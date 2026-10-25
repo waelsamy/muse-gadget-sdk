@@ -270,7 +270,8 @@ menu "Muse"
 
     config MUSE_TTS
         bool "Speak replies with ElevenLabs"
-        depends on MUSE_HATCH
+        depends on MUSE_HATCH && MBEDTLS_CERTIFICATE_BUNDLE
+        select MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY
         default n
         help
             Replies are spoken in your ElevenLabs voice instead of only
@@ -284,6 +285,11 @@ menu "Muse"
             your replies goes to ElevenLabs. About 50 KB of PSRAM, and while
             the connection to ElevenLabs is open about 3 KB of internal RAM
             (mbedTLS keeps its buffers in PSRAM).
+            It turns on the certificate bundle's cross-signed verification:
+            ElevenLabs sends GTS Root R1 cross-signed by GlobalSign Root CA,
+            which isn't in the bundle, and only that finds the bundle's own
+            GTS Root R1 instead. It takes about 700 bytes more heap while a
+            TLS handshake runs.
 
     config MUSE_TTS_KEY
         string "ElevenLabs API key"
