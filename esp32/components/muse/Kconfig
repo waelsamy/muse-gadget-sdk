@@ -268,6 +268,61 @@ menu "Muse"
             (about 220 KB), which still covers a push-to-talk turn. Board
             overlays with 2 MB of PSRAM turn it on.
 
+    config MUSE_TTS
+        bool "Speak replies with ElevenLabs"
+        depends on MUSE_HATCH
+        default n
+        help
+            Replies are spoken in your ElevenLabs voice instead of only
+            captioned: each finished reply's text goes to ElevenLabs'
+            streaming text-to-speech API with your API key, and the MP3 it
+            returns plays at the speaker volume with the captions following.
+            Muse itself never sees the key. With the speaker off or the
+            volume at 0 nothing is sent, and if ElevenLabs can't be reached
+            or refuses the request the reply is captioned as before.
+            Each spoken character uses ElevenLabs credits, and the text of
+            your replies goes to ElevenLabs. About 50 KB of PSRAM, and while
+            the connection to ElevenLabs is open about 3 KB of internal RAM
+            (mbedTLS keeps its buffers in PSRAM).
+
+    config MUSE_TTS_KEY
+        string "ElevenLabs API key"
+        depends on MUSE_TTS
+        default ""
+        help
+            Built into the firmware, readable by anyone with the board, so
+            set it only in your build directory's sdkconfig, never in a file
+            you commit. It can also be set over the serial console or BLE
+            (">tts.key=..."), which stores it in NVS in its place.
+
+    config MUSE_TTS_VOICE
+        string "ElevenLabs voice ID"
+        depends on MUSE_TTS
+        default ""
+        help
+            The voice that speaks the replies: its ID from ElevenLabs'
+            voice library (letters and digits). Set over the serial console
+            or BLE with ">tts.voice=...".
+
+    config MUSE_TTS_MODEL
+        string "ElevenLabs model"
+        depends on MUSE_TTS
+        default "eleven_flash_v2_5"
+        help
+            Flash v2.5 starts speaking soonest and costs half as many
+            credits per character as ElevenLabs' other models.
+
+    config MUSE_TTS_MAX_CHARS
+        int "Longest reply spoken, in characters"
+        depends on MUSE_TTS
+        range 100 1000
+        default 600
+        help
+            A longer reply is spoken up to the last sentence that fits,
+            followed by "The rest is in the Muse app.", and its captions
+            stop at the same place. 600 characters is about 40 seconds of
+            speech. Code blocks, links and emoji are left out.
+
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"
         depends on MUSE_ENABLED && SPIRAM && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31)

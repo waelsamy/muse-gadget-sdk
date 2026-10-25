@@ -44,6 +44,11 @@ static struct {
     char host[MUSE_HOST_MAX + 1];
     char vm[MUSE_VM_MAX + 1];
     char token[MUSE_TOKEN_MAX + 1];
+#if CONFIG_MUSE_TTS
+    bool tts_on;
+    char tts_key[MUSE_TTS_KEY_MAX + 1];
+    char tts_voice[MUSE_TTS_VOICE_MAX + 1];
+#endif
 } s = {
     .volume = CONFIG_MUSE_DEFAULT_VOLUME,
     .speaker_on = true,
@@ -52,6 +57,11 @@ static struct {
     .sleep_s = 120,
     .wifi_on = true,
     .host = DEFAULT_HOST,
+#if CONFIG_MUSE_TTS
+    .tts_on = true,
+    .tts_key = CONFIG_MUSE_TTS_KEY,
+    .tts_voice = CONFIG_MUSE_TTS_VOICE,
+#endif
 };
 
 static SemaphoreHandle_t s_lock;
@@ -132,6 +142,15 @@ esp_err_t muse_settings_init(void)
     load_str("host", s.host, sizeof(s.host));
     load_str("vm", s.vm, sizeof(s.vm));
     load_str("token", s.token, sizeof(s.token));
+#if CONFIG_MUSE_TTS
+    if (nvs_get_u8(s_nvs, "tts_on", &b) == ESP_OK) {
+        s.tts_on = b;
+    }
+    load_str("tts_key", s.tts_key, sizeof(s.tts_key));
+    load_str("tts_voice", s.tts_voice, sizeof(s.tts_voice));
+    ESP_LOGI(TAG, "speech %s, ElevenLabs key %s, voice %s", s.tts_on ? "on" : "off", s.tts_key[0] ? "set" : "not set",
+             s.tts_voice[0] ? "set" : "not set");
+#endif
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -295,3 +314,81 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
     }
     return err;
 }
+
+#if CONFIG_MUSE_TTS
+/* What a header (the key) or a URL path (the voice ID) can carry. */
+static bool tts_value_ok(const char *v, size_t max, bool voice)
+{
+    size_t n = 0;
+    for (; v[n]; n++) {
+        unsigned char c = (unsigned char)v[n];
+        bool ok = voice ? (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        : c > 0x20 && c < 0x7F;
+        if (!ok) {
+            return false;
+        }
+    }
+    return n <= max;
+}
+
+/* Saves `value`, or forgets the saved one for the built-in default when it's empty. */
+static void save_or_forget(const char *key, char *field, size_t cap, const char *value, const char *builtin)
+{
+    LOCKED({
+        if (value[0]) {
+            strlcpy(field, value, cap);
+            nvs_set_str(s_nvs, key, field);
+        } else {
+            strlcpy(field, builtin, cap);
+            nvs_erase_key(s_nvs, key);
+        }
+        nvs_commit(s_nvs);
+    });
+}
+
+bool muse_settings_tts_on(void) { return s.tts_on; }
+
+size_t muse_settings_tts_key_len(void)
+{
+    size_t n;
+    LOCKED(n = strlen(s.tts_key));
+    return n;
+}
+
+void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.tts_key, MUSE_TTS_KEY_MAX + 1));
+}
+
+void muse_settings_tts_voice(char out[MUSE_TTS_VOICE_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.tts_voice, MUSE_TTS_VOICE_MAX + 1));
+}
+
+void muse_settings_set_tts_on(bool on)
+{
+    s.tts_on = on;
+    save_u8("tts_on", on);
+    notify(MUSE_SETTING_TTS);
+}
+
+esp_err_t muse_settings_set_tts_key(const char *key)
+{
+    if (!tts_value_ok(key, MUSE_TTS_KEY_MAX, false)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    save_or_forget("tts_key", s.tts_key, sizeof(s.tts_key), key, CONFIG_MUSE_TTS_KEY);
+    notify(MUSE_SETTING_TTS);
+    return ESP_OK;
+}
+
+esp_err_t muse_settings_set_tts_voice(const char *voice)
+{
+    if (!tts_value_ok(voice, MUSE_TTS_VOICE_MAX, true)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    save_or_forget("tts_voice", s.tts_voice, sizeof(s.tts_voice), voice, CONFIG_MUSE_TTS_VOICE);
+    notify(MUSE_SETTING_TTS);
+    return ESP_OK;
+}
+#endif

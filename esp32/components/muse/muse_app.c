@@ -34,6 +34,9 @@
 #if CONFIG_MUSE_VIDEO_WIFI
 #include "muse_video_wifi.h"
 #endif
+#if CONFIG_MUSE_TTS
+#include "muse_tts.h"
+#endif
 
 static const char *TAG = "muse";
 
@@ -56,6 +59,11 @@ static void on_setting(muse_setting_t what)
     case MUSE_SETTING_HATCH:
         muse_hatch_config_changed();
         break;
+#if CONFIG_MUSE_TTS
+    case MUSE_SETTING_TTS:
+        muse_tts_settings_changed();
+        break;
+#endif
     default:
         break;   /* brightness, sleep and the speaker are polled where they're used */
     }

@@ -33,6 +33,8 @@
 #define MUSE_HOST_MAX 63
 #define MUSE_VM_MAX 63
 #define MUSE_TOKEN_MAX 1023
+#define MUSE_TTS_KEY_MAX 127
+#define MUSE_TTS_VOICE_MAX 63
 
 #define MUSE_MIC_GAIN_MAX 36      /* dB; ES7210 PGA, applied in 3 dB steps */
 
@@ -45,6 +47,7 @@ typedef enum {
     MUSE_SETTING_WIFI,          /* on/off or credentials */
     MUSE_SETTING_BLE,
     MUSE_SETTING_HATCH,
+    MUSE_SETTING_TTS,           /* speech on/off, key or voice */
 } muse_setting_t;
 
 typedef void (*muse_setting_cb_t)(muse_setting_t what);
@@ -80,3 +83,17 @@ void muse_settings_set_hatch_host(const char *host);
 void muse_settings_set_hatch_vm(const char *vm);
 /* append=true adds to the stored token (for chunked BLE writes). */
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
+
+/*
+ * Speech (CONFIG_MUSE_TTS): replies spoken by ElevenLabs, with the user's
+ * API key and voice. Either is set here or built in (CONFIG_MUSE_TTS_KEY,
+ * CONFIG_MUSE_TTS_VOICE); setting it empty goes back to the built-in one.
+ * Neither is ever logged or shown.
+ */
+bool muse_settings_tts_on(void);
+size_t muse_settings_tts_key_len(void);
+void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1]);
+void muse_settings_tts_voice(char out[MUSE_TTS_VOICE_MAX + 1]);
+void muse_settings_set_tts_on(bool on);
+esp_err_t muse_settings_set_tts_key(const char *key);
+esp_err_t muse_settings_set_tts_voice(const char *voice);

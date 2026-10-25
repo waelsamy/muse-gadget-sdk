@@ -32,6 +32,9 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_TTS
+#include "muse_tts.h"
+#endif
 
 static const char *TAG = "muse_ble";
 
@@ -89,20 +92,29 @@ static int build_status(char *out, size_t len)
     json_str(host_e, sizeof(host_e), host);
     json_str(vm_e, sizeof(vm_e), vm);
     json_str(last_e, sizeof(last_e), s_last);
+    char tts[96] = "";
+#if CONFIG_MUSE_TTS
+    /* Whether a key and voice are set, never what they are. */
+    char voice[MUSE_TTS_VOICE_MAX + 1];
+    muse_settings_tts_voice(voice);
+    snprintf(tts, sizeof(tts), "\"tts\":{\"on\":%s,\"key\":%s,\"voice\":%s,\"state\":\"%s\"},",
+             muse_settings_tts_on() ? "true" : "false", muse_settings_tts_key_len() ? "true" : "false",
+             voice[0] ? "true" : "false", muse_tts_status());
+#endif
 
     return snprintf(out, len,
                     "{\"name\":\"%s\",\"fw\":\"%s\",\"battery\":%d,"
                     "\"wifi\":{\"on\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d},"
                     "\"hatch\":{\"host\":\"%s\",\"vm\":\"%s\",\"token\":%s,\"state\":\"%s\"},"
                     "\"link\":{\"paired\":%s,\"state\":\"%s\"},"
-                    "\"volume\":%d,\"speaker\":%s,\"mic_gain\":%d,\"brightness\":%d,\"sleep\":%d,\"last\":\"%s\"}",
+                    "\"volume\":%d,\"speaker\":%s,\"mic_gain\":%d,\"brightness\":%d,\"sleep\":%d,%s\"last\":\"%s\"}",
                     s_name, esp_app_get_description()->version, p.battery_pct,
                     muse_settings_wifi_on() ? "true" : "false", wifi_state_name(w.state), ssid_e, w.ip, w.rssi,
                     host_e, vm_e, muse_settings_hatch_token_len() ? "true" : "false", muse_hatch_state_name(h.state),
                     muse_link_hatch_linked() ? "true" : "false", muse_link_state_name(muse_link_state()),
                     muse_settings_volume(), muse_settings_speaker_on() ? "true" : "false",
                     muse_settings_mic_gain(), muse_settings_brightness(),
-                    muse_settings_sleep_s(), last_e);
+                    muse_settings_sleep_s(), tts, last_e);
 }
 
 static bool parse_int(const char *v, int lo, int hi, int *out)
@@ -123,10 +135,10 @@ static char s_pending_pass[MUSE_PASS_MAX + 1];
 /* Commands whose value is logged. */
 static const char *const PUBLIC_CMDS[] = {
     "wifi.ssid", "wifi.connect", "wifi.forget", "hatch.host", "hatch.vm", "hatch.test",
-    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep",
+    "test.loopback", "volume", "speaker", "mic_gain", "brightness", "sleep", "tts",
 };
-/* Commands whose value is a secret: logged by name and length only. */
-static const char *const QUIET_CMDS[] = { "wifi.pass", "hatch.token", "hatch.token+" };
+/* Commands whose value is a secret or private: logged by name and length only. */
+static const char *const QUIET_CMDS[] = { "wifi.pass", "hatch.token", "hatch.token+", "tts.key", "tts.voice" };
 
 static bool listed(const char *cmd, const char *const *list, size_t n)
 {
@@ -189,6 +201,18 @@ static void run_command(char *cmd)
         muse_settings_set_brightness(n);
     } else if (!strcmp(cmd, "sleep") && parse_int(v, 0, 3600, &n)) {
         muse_settings_set_sleep_s(n);
+#if CONFIG_MUSE_TTS
+    } else if (!strcmp(cmd, "tts") && parse_int(v, 0, 1, &n)) {
+        muse_settings_set_tts_on(n);
+    } else if (!strcmp(cmd, "tts.key")) {
+        if (muse_settings_set_tts_key(v) != ESP_OK) {
+            res = "error: not a key";
+        }
+    } else if (!strcmp(cmd, "tts.voice")) {
+        if (muse_settings_set_tts_voice(v) != ESP_OK) {
+            res = "error: not a voice ID";
+        }
+#endif
     } else {
         res = "error: unknown command or bad value";
     }
@@ -232,10 +256,16 @@ static int on_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     (void)attr;
     (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        char buf[512];
-        int n = build_status(buf, sizeof(buf));
-        n = n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1;
-        return os_mbuf_append(ctxt->om, buf, n) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        const size_t cap = 768;   /* long names, escaped, and the speech fields */
+        char *buf = malloc(cap);
+        if (!buf) {
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        int n = build_status(buf, cap);
+        n = n < (int)cap ? n : (int)cap - 1;
+        int rc = os_mbuf_append(ctxt->om, buf, n) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        free(buf);
+        return rc;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         char *cmd = malloc(CMD_MAX + 1);

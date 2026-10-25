@@ -141,3 +141,29 @@ class SetupSecrets(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpeechSetupSecrets(SetupSecrets):
+    """The same with CONFIG_MUSE_TTS: the ElevenLabs key and voice ID are never shown."""
+
+    EXTRA_STUBS = r'''
+#define CONFIG_MUSE_TTS 1
+static void muse_settings_set_tts_on(bool on) { (void)on; }
+static esp_err_t muse_settings_set_tts_key(const char *k) { return strchr(k, ' ') ? ESP_ERR_INVALID_ARG : ESP_OK; }
+static esp_err_t muse_settings_set_tts_voice(const char *v) { return strchr(v, '_') ? ESP_ERR_INVALID_ARG : ESP_OK; }
+'''
+
+    def test_key_and_voice_never_shown(self):
+        out = self.run_lines(f'tts.key={SECRET}', 'tts.voice=PRIVATEvoice01', f'tts.key={SECRET} x',
+                             f'tts.voice={SECRET}', f'tts.key {SECRET}', f'tts.ky={SECRET}', 'tts.voice PRIVATEvoice01')
+        self.assertNotIn('SECRET', out)
+        self.assertNotIn('PRIVATEvoice01', out)
+        self.assertIn(f'cmd tts.key ({len(SECRET)} bytes) -> ok', out)
+        self.assertIn('last=tts.key: error: not a key', out)
+        self.assertIn('last=tts.voice: error: not a voice ID', out)
+        self.assertEqual(out.count('last=unknown: error: unknown command or bad value'), 3)
+
+    def test_speech_switch_is_public(self):
+        out = self.run_lines('tts=0', 'tts=2')
+        self.assertIn('cmd tts=0 -> ok', out)
+        self.assertIn('cmd tts=2 -> error: unknown command or bad value', out)
