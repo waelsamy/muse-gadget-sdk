@@ -403,7 +403,8 @@ message on. The exit status says what kind of failure it was:
 
 Don't commit anything in `components/muse/avatar/`. To see what the board
 says, run `python3 tools/muse/chat.py --status`. To ask their Muse something,
-run `python3 tools/muse/chat.py "question"`.
+run `python3 tools/muse/chat.py "question"`; with spoken replies on, add
+`--quiet` unless the board should say the answer out loud.
 
 The default avatar is in `avatar/`: its renderer (`muse_pixel.c`) and
 its animation (`jollybot.gif`, and `happy_anim.c/.h` made from it by

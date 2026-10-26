@@ -147,18 +147,21 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
 /* ---- Typed turns from the serial console (CONFIG_MUSE_HATCH only) ---- */
 
 /*
- * Sends typed text to the chat. The reply isn't spoken or captioned: it goes to
- * the console as it streams in, however long it is, one line per piece:
+ * Sends typed text to the chat. The reply goes to the console as it streams
+ * in, however long it is, one line per piece:
  *   @chat {"seq":N,"type":TYPE,...}
  * TYPE is "sent" (bytes), "busy" (on: the agent is working), "text" (msg, text),
  * "message_done" (msg, bytes), "done" (messages, complete) or "error" (text).
- * tools/muse/chat.py reads them. Takes `text` (malloc'd) and frees it. A voice
- * press ends a typed turn; a typed turn is refused while a voice turn runs.
- * While the gadget speaks outside a turn (CONFIG_MUSE_TTS), it waits for the
- * message being spoken to end, then goes; a press or muse_hatch_text_cancel()
- * drops it meanwhile ("error": INTERRUPTED or CANCELLED).
+ * tools/muse/chat.py reads them. With CONFIG_MUSE_TTS and speech on, the reply
+ * is also spoken once the turn is over, if it would be heard (muse_tts_ready,
+ * the speaker on and up), unless `quiet`; it's never only captioned. Takes
+ * `text` (malloc'd) and frees it. A voice press ends a typed turn; a typed
+ * turn is refused while a voice turn runs. While the gadget speaks outside a
+ * turn, it waits for the message being spoken to end, then goes; a press or
+ * muse_hatch_text_cancel() drops it meanwhile ("error": INTERRUPTED or
+ * CANCELLED).
  */
-void muse_hatch_text_turn(char *text);
+void muse_hatch_text_turn(char *text, bool quiet);
 void muse_hatch_text_cancel(void);
 
 /*

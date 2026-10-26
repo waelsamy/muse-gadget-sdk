@@ -37,9 +37,10 @@
  * a stream buffer of reply audio. A generation number tags each turn so that
  * events and audio of a cancelled turn are dropped.
  *
- * A typed turn (muse_hatch_text_turn, from the serial console) skips steps 1
- * and 3: the text goes to /chat/stream and the reply streams back to the
- * console as "@chat" lines instead of to the voice task.
+ * A typed turn (muse_hatch_text_turn, from the serial console) skips step 1:
+ * the text goes to /chat/stream and the reply streams back to the console as
+ * "@chat" lines instead of to the voice task, and with CONFIG_MUSE_TTS it's
+ * spoken once the turn is over, if it would be heard and wasn't sent quietly.
  *
  * With CONFIG_MUSE_TTS, text spoken outside a turn (a typed turn's reply,
  * voice.say, an answer from the Muse app) waits in a queue until the voice
@@ -180,6 +181,7 @@ struct cmd_t {
     cmd_type_t type;
     uint32_t gen;
     char *text;              /* CMD_TEXT, CMD_SAY, CMD_EVENT: malloc'd, freed by the session task */
+    bool quiet;              /* CMD_TEXT: its reply isn't spoken */
 };
 
 struct ev_t {
@@ -258,7 +260,8 @@ struct resampler_t {
 struct turn_t {
     phase_t phase;
     uint32_t gen;
-    bool text;               /* typed at the console: the reply goes there, unspoken */
+    bool text;               /* typed at the console: the reply goes there (and is spoken, unless quiet) */
+    bool quiet;              /* a typed turn whose reply isn't spoken (chat.quiet) */
     bool end_requested, end_sent, chat_posted, acked;
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
@@ -325,6 +328,7 @@ static int s_speech_head, s_speech_count;
 static unsigned s_speech_seq;
 static std::atomic<bool> s_speech_ready{false};   /* something waits and no turn runs */
 static char *s_text_held;    /* a typed turn waiting for the speaking turn to end (text_hold) */
+static bool s_text_held_quiet;
 static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
 static uint32_t s_tts_seq;
 EXT_RAM_BSS_ATTR static muse_ro_t s_ro;   /* answers from the Muse app */
@@ -1059,8 +1063,8 @@ static void turn_finish(void)
         muse_tts_cancel(s_turn.tts_job);
     }
     if (s_turn.phase != P_SPEAK) {
-        /* A later reply to this turn is read out as a late one, unless the turn was stopped. */
-        void (*keep)(muse_ro_t *, const char *) = s_turn.stopped ? muse_ro_mute : muse_ro_own;
+        /* A later reply to this turn is read out as a late one, unless the turn was stopped or quiet. */
+        void (*keep)(muse_ro_t *, const char *) = s_turn.stopped || s_turn.quiet ? muse_ro_mute : muse_ro_own;
         keep(&s_ro, s_turn.user_ids[0]);
         keep(&s_ro, s_turn.user_ids[1]);
         for (int i = 0; i < s_turn.nmsgs; i++) {
@@ -1372,12 +1376,13 @@ static void post_chat(const char *text)
 }
 
 /* A typed turn: the text goes straight to the chat. */
-static void text_begin(const char *text)
+static void text_begin(const char *text, bool quiet)
 {
     if (!turn_start(0, true)) {
         return;
     }
-    ESP_LOGI(TAG, "typed turn: %u bytes", (unsigned)strlen(text));
+    s_turn.quiet = quiet;
+    ESP_LOGI(TAG, "typed turn: %u bytes%s", (unsigned)strlen(text), quiet ? ", its reply not to be spoken" : "");
     send_chat(text, "text");
     if (s_turn.phase == P_WAIT_REPLY) {
         mark(M_SENT);
@@ -1540,8 +1545,9 @@ static void message_done(int i, const char *final_text)
         muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
 #if CONFIG_MUSE_TTS
-        /* Spoken once the typed turn is over, if speech is on. */
-        if (s_turn.texts && muse_settings_tts_on() && muse_settings_speaker_on() && muse_settings_volume()) {
+        /* Spoken once the typed turn is over, unless it was sent quietly or wouldn't be
+         * heard: it's on the console either way, so it's never only captioned. */
+        if (s_turn.texts && !s_turn.quiet && muse_settings_tts_on() && speech_audible() && muse_tts_ready()) {
             const char *said = final_text && final_text[0] ? final_text : s_turn.texts + i * TEXT_MAX;
             speech_push("typed", said, final_text && final_text[0] ? strlen(final_text) : m.len);
         }
@@ -2204,10 +2210,11 @@ static void text_drop(const char *why)
  * said follows it. A newer one takes its place, as it would end a running
  * typed turn; a press or chat.cancel drops it. Takes `text`.
  */
-static void text_hold(char *text)
+static void text_hold(char *text, bool quiet)
 {
     text_drop("INTERRUPTED");
     s_text_held = text;
+    s_text_held_quiet = quiet;
     ESP_LOGI(TAG, "typed turn: %u bytes, waiting for the speech to end", (unsigned)strlen(text));
 }
 
@@ -2219,7 +2226,7 @@ static void text_resume(void)
     }
     char *text = s_text_held;
     s_text_held = nullptr;
-    text_begin(text);
+    text_begin(text, s_text_held_quiet);
     free(text);
 }
 
@@ -2538,14 +2545,14 @@ static void handle(const cmd_t &cmd)
     case CMD_TEXT:
 #if CONFIG_MUSE_TTS
         if (s_turn.phase == P_SPEAK) {
-            text_hold(cmd.text);   /* takes it */
+            text_hold(cmd.text, cmd.quiet);   /* takes it */
             break;
         }
 #endif
         if (s_turn.phase != P_IDLE && !s_turn.text) {
             muse_hatch_console("error", "BUSY WITH A VOICE TURN", nullptr);
         } else {
-            text_begin(cmd.text);
+            text_begin(cmd.text, cmd.quiet);
         }
         free(cmd.text);
         break;
@@ -2713,7 +2720,7 @@ static void hatch_task(void *arg)
 static void post(cmd_type_t type, uint32_t gen)
 {
     if (s_cmds) {
-        cmd_t cmd{ type, gen, nullptr };
+        cmd_t cmd{ type, gen, nullptr, false };
         xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(100));
     }
 }
@@ -2840,9 +2847,9 @@ extern "C" void muse_hatch_set_resting(bool resting)
     }
 }
 
-extern "C" void muse_hatch_text_turn(char *text)
+extern "C" void muse_hatch_text_turn(char *text, bool quiet)
 {
-    cmd_t cmd{ CMD_TEXT, 0, text };
+    cmd_t cmd{ CMD_TEXT, 0, text, quiet };
     if (!s_cmds || !muse_hatch_configured()) {
         muse_hatch_console("error", "MUSE NOT SET UP", nullptr);
         free(text);
@@ -2888,7 +2895,7 @@ extern "C" const char *muse_hatch_inject(const char *line, bool raw)
     if (!json) {
         return "out of memory";
     }
-    cmd_t cmd{ CMD_EVENT, 0, json };
+    cmd_t cmd{ CMD_EVENT, 0, json, false };
     if (xQueueSend(s_cmds, &cmd, 0) != pdTRUE) {
         free(json);
         return "busy";
@@ -2948,7 +2955,7 @@ extern "C" const char *muse_hatch_say(const char *text)
     }
     memcpy(copy, text, len);
     copy[len] = '\0';
-    cmd_t cmd{ CMD_SAY, 0, copy };
+    cmd_t cmd{ CMD_SAY, 0, copy, false };
     if (xQueueSend(s_cmds, &cmd, 0) != pdTRUE) {
         free(copy);
         return "busy";

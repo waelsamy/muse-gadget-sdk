@@ -18,6 +18,7 @@ the host's (tools/muse/chat.py), and how tools/muse/avatar.py reads Muse's reply
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import shlex
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,6 +164,59 @@ class ReplyTest(unittest.TestCase):
         r.feed({"type": "text", "msg": 0, "text": "Hel"})
         r.feed({"type": "message_done", "msg": 0, "bytes": 5})
         self.assertFalse(r.intact())
+
+
+class QuietTest(unittest.TestCase):
+    """--quiet: "chat.quiet" goes ahead of the message, so the board doesn't say the reply."""
+
+    class Ser:
+        """Answers a sent message the way the board does."""
+        baudrate = 115200
+
+        def __init__(self):
+            self.writes, self.out = [], b""
+
+        @property
+        def in_waiting(self):
+            return len(self.out)
+
+        def write(self, data):
+            self.writes.append(bytes(data))
+            if data == b">chat.quiet\n":
+                self.out += b"@chat.quiet ok\n"
+            elif data.startswith(b">chat="):
+                n = len(data) - len(b">chat=\n")
+                self.out += (b'@chat {"seq":1,"type":"ack","bytes":%d}\n@chat {"seq":2,"type":"sent","bytes":%d}\n'
+                             b'@chat {"seq":3,"type":"text","msg":0,"text":"Hi."}\n'
+                             b'@chat {"seq":4,"type":"message_done","msg":0,"bytes":3}\n'
+                             b'@chat {"seq":5,"type":"done","messages":1,"complete":true}\n' % (n, n))
+            return len(data)
+
+        def flush(self):
+            pass
+
+        def read(self, n):
+            data, self.out = self.out[:n], self.out[n:]
+            if not data:
+                time.sleep(0.01)
+            return data
+
+    def board(self):
+        b = chat.Board.__new__(chat.Board)
+        b.ser, b.paced, b.buf, b.log, b.last_seq, b.lost_lines = self.Ser(), False, b"", collections.deque(maxlen=30), None, 0
+        return b
+
+    def test_quiet_message(self) -> None:
+        b = self.board()
+        reply = b.chat("hi", quiet=True)
+        self.assertEqual(b.ser.writes, [b">chat.quiet\n", b">chat=hi\n"])
+        self.assertEqual(reply.text, "Hi.")
+        self.assertTrue(reply.complete and reply.intact())
+
+    def test_spoken_by_default(self) -> None:
+        b = self.board()
+        self.assertEqual(b.chat("hi").text, "Hi.")
+        self.assertEqual(b.ser.writes, [b">chat=hi\n"])
 
 
 class ExtractTest(unittest.TestCase):

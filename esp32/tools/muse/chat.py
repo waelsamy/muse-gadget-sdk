@@ -16,12 +16,15 @@
 """Chat with your Muse through a board on USB.
 
     python3 tools/muse/chat.py [--port PORT] "message"     print the reply as it arrives
+    python3 tools/muse/chat.py [--port PORT] --quiet "message"   ... and don't have the board say it
     python3 tools/muse/chat.py [--port PORT] --file FILE    send a file's text
     python3 tools/muse/chat.py [--port PORT] --status       the board's state, as JSON
 
 The board posts the text to your Muse as a typed turn and streams the reply
 back over its console (muse_hatch_text_turn in components/muse/muse_chat.h),
-so this machine needs no token or network setup. Boards with PSRAM (s3,
+so this machine needs no token or network setup. With spoken replies on
+(CONFIG_MUSE_TTS), the board also says the reply once it's in, unless the
+message was sent --quiet. Boards with PSRAM (s3,
 s3-216, aipi, sticks3, stopwatch, cores3, watcher, plus2, jc3248w535, lcd7) can
 do it; the C6 can't. The Watcher needs firmware with MUSE_CONSOLE_UART, and its
 CH342 drops bytes from whole packets, so writes to it are paced.
@@ -253,9 +256,11 @@ class Board:
             if f.get("type") == "error":
                 raise BoardError("Muse: " + f.get("text", "error"))
 
-    def _send(self, text):
+    def _send(self, text, quiet=False):
         """Types `text` into the board a line at a time, each acknowledged. False to start over."""
         self.wake()
+        if quiet:
+            self.write_line("chat.quiet")   # the reply isn't spoken; firmware without it ignores it
         for line, total in split_message(text):
             self.write(line)
             f = self._expect(("ack",), ACK_S)
@@ -263,11 +268,12 @@ class Board:
                 return False
         return self._expect(("sent",), SEND_S) is not None
 
-    def chat(self, text, progress=None):
-        """Sends `text` as a typed turn and returns its Reply. progress(frame) sees every line as it comes."""
+    def chat(self, text, progress=None, quiet=False):
+        """Sends `text` as a typed turn and returns its Reply. progress(frame) sees every line as it comes.
+        quiet: the board doesn't say the reply (it does with spoken replies on)."""
         self.drain(0.2)
         for attempt in range(3):
-            if self._send(text):
+            if self._send(text, quiet):
                 break
             self.cancel()
         else:
@@ -303,6 +309,8 @@ def main():
     ap.add_argument("--file", help="send this file's text (after the message, if any)")
     ap.add_argument("--status", action="store_true", help="print the board's state and stop")
     ap.add_argument("--out", help="also write the reply here")
+    ap.add_argument("--quiet", action="store_true",
+                    help="don't have the board say the reply (it does with spoken replies on)")
     args = ap.parse_args()
     try:
         with Board(args.port or pick_port()) as board:
@@ -329,7 +337,7 @@ def main():
                     print("[working]" if f.get("on") else "[idle]", file=sys.stderr)
 
             try:
-                reply = board.chat(text, progress)
+                reply = board.chat(text, progress, quiet=args.quiet)
             except KeyboardInterrupt:
                 board.cancel()
                 raise

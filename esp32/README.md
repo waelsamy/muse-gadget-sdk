@@ -315,6 +315,7 @@ whether each is set (`"tts":{"on":true,"app":true,"vm":true,"key":true,"voice":t
 | `>tts.key=KEY`, `>tts.voice=ID` | Your ElevenLabs API key and voice |
 | `>tts.say=TEXT` | Says TEXT, to try it |
 | `>chat.inject=TEXT` (console) | TEXT as an answer from the Muse app, to try reading them aloud |
+| `>chat.quiet` (console) | The reply to the message being typed (`>chat=`) isn't spoken |
 
 The first spoken reply logs `muse_tts: connected in N ms`. `can't reach
 api.elevenlabs.io: its certificate didn't verify` means TLS verification
@@ -351,6 +352,13 @@ bundle's cross-signed verification (ElevenLabs' chain needs it).
   another gadget's serial console would be read out. A reply to one of your voice
   notes that comes after the gadget stopped waiting for it (the turn ended,
   timed out or lost its connection) is read out too.
+- **What you type at the serial console** (`>chat=`, `tools/muse/chat.py`)
+  is answered there, and the reply is also spoken once it's in, with
+  captions, when it could be heard (never as captions alone).
+  `chat.py --quiet` (`>chat.quiet` before the message) keeps it from being
+  spoken, and `tools/muse/avatar.py` always sends its messages that way. A
+  message typed while the gadget is speaking waits for the reply being said
+  to end, then goes, and whatever else waits to be said follows it.
 - **Not twice.** The gadget remembers the last 1,024 messages it handled, and
   the last 16 it read out across restarts. Whatever arrives in the burst
   right after it (re)connects, until the stream has paused for 3 seconds (30

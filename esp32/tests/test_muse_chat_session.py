@@ -420,8 +420,9 @@ static bool muse_settings_tts_on() { return true; }
 static bool muse_settings_speaker_on() { return true; }
 static int muse_settings_volume() { return 50; }
 static bool readout_on() { return readout; }
-static bool audible = true;
+static bool audible = true, tts_ready = true;
 static bool speech_audible() { return audible; }
+static bool muse_tts_ready() { return tts_ready; }
 static int warms;
 static void muse_tts_warm() { warms++; }
 static bool speech_push(const char *tag, const char *text, size_t len) {
@@ -435,11 +436,39 @@ static void feed(const char *json) {
     on_event(j);
     cJSON_Delete(j);
 }
+/* A typed turn's reply: queued to be spoken once the turn is over, unless the
+ * message was sent quietly or the speech couldn't be heard. */
+static void typed() {
+    static char turn_texts[MAX_MSGS * TEXT_MAX];
+    const struct { bool quiet, audible, ready; } cases[] = {
+        { false, true, true }, { true, true, true }, { false, false, true }, { false, true, false },
+    };
+    for (const auto &c : cases) {
+        s_turn = turn_t{};
+        s_turn.texts = turn_texts;
+        s_turn.tts_msg = -1;
+        s_turn.phase = P_WAIT_REPLY;
+        s_turn.text = true;
+        s_turn.quiet = c.quiet;
+        s_turn.acked = true;
+        strlcpy(s_turn.user_ids[0], "typed-q", sizeof(s_turn.user_ids[0]));
+        audible = c.audible;
+        tts_ready = c.ready;
+        feed("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"t-1\","
+             "\"reply_to_message_id\":\"typed-q\",\"display_text\":\"Four.\"}}");
+        queued += "|";
+    }
+    printf("%s", queued.c_str());
+}
 int main(int argc, char **argv) {
     static char texts[MUSE_RO_PENDING * MUSE_RO_TEXT_MAX];
     static char turn_texts[MAX_MSGS * TEXT_MAX];
     muse_ro_init(&s_ro, texts);
     muse_ro_subscribed(&s_ro, 0);
+    if (argc > 1 && !strcmp(argv[1], "typed")) {
+        typed();
+        return 0;
+    }
     s_turn.texts = turn_texts;
     s_turn.tts_msg = -1;
     readout = argc < 2 || strcmp(argv[1], "off");
@@ -523,6 +552,11 @@ int main(int argc, char **argv) {
         self.assertEqual(queued, [])
         self.assertEqual(self.warms, 0)
         self.assertIn('not read (read app answers aloud is off)', logs)
+
+    def test_a_typed_turns_reply_is_queued_unless_quiet_or_it_could_not_be_heard(self):
+        result = subprocess.run([str(self.binary), 'typed'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'typed:Four.:5\n||||')
 
     def test_answers_that_could_not_be_heard_are_not_queued(self):
         _, queued, logs = self.run_app('mute')
@@ -617,7 +651,9 @@ static std::string console, typed;
 void muse_hatch_console(const char *type, const char *text, const char *, ...) {
     console += std::string(type) + ":" + (text ? text : "") + "\n";
 }
-static void text_begin(const char *text) { typed += std::string(text) + "\n"; s_turn.phase = P_WAIT_REPLY; }
+static void text_begin(const char *text, bool quiet) {
+    typed += std::string(quiet ? "quiet:" : "") + text + "\n"; s_turn.phase = P_WAIT_REPLY;
+}
 static std::string shown;
 static void show_reply_start(const msg_t &m) { shown = m.id; }
 struct ev_t { muse_hatch_ev_t type; uint32_t gen; char text[EV_TEXT]; };
@@ -809,7 +845,7 @@ static void typed_turn_waits_for_speech() {
     speak_step();
     CHECK(s_turn.phase == P_SPEAK && s_turn.nmsgs == 1 && s_turn.tts_msg == 0 && s_speech_count == 1);
     /* A typed turn while the first is said: it waits, it isn't refused. */
-    text_hold(strdup("What time is it?"));
+    text_hold(strdup("What time is it?"), false);
     CHECK(s_text_held && console.empty() && typed.empty());
     /* The message being said ends: no other is taken, and once it's quiet the speaking turn ends. */
     s_turn.msgs[0].tts = TTS_FINISHED;
@@ -838,15 +874,20 @@ static void typed_turn_waits_for_speech() {
     CHECK(s_turn.phase == P_SPEAK && s_turn.nmsgs == 1 && !strcmp(texts, "Second answer.") && !s_speech_count);
     /* Not while the voice task speaks it: text_resume waits, a newer typed turn takes the
      * place of one waiting, chat.cancel or a press drops it, each told on the console. */
-    text_hold(strdup("One"));
+    text_hold(strdup("One"), false);
     text_resume();
     CHECK(typed == "What time is it?\n" && s_text_held);
-    text_hold(strdup("Two"));
+    text_hold(strdup("Two"), true);
     CHECK(console == "error:INTERRUPTED\n" && !strcmp(s_text_held, "Two"));
     text_drop("CANCELLED");
     CHECK(console == "error:INTERRUPTED\nerror:CANCELLED\n" && !s_text_held);
     text_drop("INTERRUPTED");
     CHECK(console == "error:INTERRUPTED\nerror:CANCELLED\n");   /* nothing waited */
+    /* A quiet one stays quiet once it goes. */
+    text_hold(strdup("Three"), true);
+    s_turn.phase = P_IDLE;
+    text_resume();
+    CHECK(typed == "What time is it?\nquiet:Three\n" && !s_text_held);
 }
 int main(int argc, char **argv) {
     CHECK(argc == 2);

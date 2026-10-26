@@ -170,7 +170,7 @@ def ask(board, text, what):
             say("  Muse is working on it")
 
     try:
-        reply = board.chat(text, progress)
+        reply = board.chat(text, progress, quiet=True)   # code, not for reading aloud
     except KeyboardInterrupt:
         board.cancel()
         raise

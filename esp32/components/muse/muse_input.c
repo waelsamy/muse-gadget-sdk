@@ -637,9 +637,12 @@ static bool read_line(char *buf, size_t cap)
  * "chat+=TEXT" adds a piece of a message and "chat=TEXT" adds the last piece
  * and sends it (TEXT escaped: \n \r \t \\). Every line is acknowledged, and the
  * host waits for that before the next: the driver drops what it has no room for.
+ * "chat.quiet" before the last piece keeps that message's reply from being
+ * spoken (for scripts; replies are spoken with CONFIG_MUSE_TTS and speech on).
  */
 static char *s_chat;        /* the message so far */
 static size_t s_chat_len;
+static bool s_chat_quiet;
 
 static void chat_line(char *piece, bool last, bool whole)
 {
@@ -652,6 +655,7 @@ static void chat_line(char *piece, bool last, bool whole)
     if (err) {
         free(s_chat);
         s_chat = NULL;
+        s_chat_quiet = false;
         muse_hatch_console("error", err, NULL);
         return;
     }
@@ -660,8 +664,9 @@ static void chat_line(char *piece, bool last, bool whole)
     s_chat[s_chat_len] = '\0';
     muse_hatch_console("ack", NULL, "\"bytes\":%u", (unsigned)s_chat_len);
     if (last) {
-        muse_hatch_text_turn(s_chat);   /* frees it */
+        muse_hatch_text_turn(s_chat, s_chat_quiet);   /* frees it */
         s_chat = NULL;
+        s_chat_quiet = false;
     }
 }
 
@@ -670,6 +675,7 @@ static void chat_cancel(void)
 {
     free(s_chat);
     s_chat = NULL;
+    s_chat_quiet = false;
     muse_hatch_text_cancel();
 }
 #else
@@ -792,6 +798,12 @@ static bool console_command(char *line, bool whole)
 #if CONFIG_MUSE_HATCH
     if (!strcmp(line, "chat.cancel")) {
         chat_cancel();
+        return true;
+    }
+    if (!strcmp(line, "chat.quiet")) {
+        s_chat_quiet = true;   /* the message being typed */
+        printf("@chat.quiet ok\n");
+        fflush(stdout);
         return true;
     }
 #if CONFIG_MUSE_TTS
