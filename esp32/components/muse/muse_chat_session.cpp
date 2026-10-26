@@ -320,6 +320,7 @@ static int64_t s_last_seq;
 /* Text to speak outside a turn, oldest first. */
 struct speech_t {
     char tag[8];             /* where it came from, for the log */
+    char src[12];            /* the short ID of the message it came from, or "" */
     size_t len;              /* its whole length; text keeps up to TEXT_MAX - 1 bytes */
     char *text;              /* TEXT_MAX */
 };
@@ -337,7 +338,7 @@ static portMUX_TYPE s_spoken_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_spoken_ids[MUSE_RO_SPOKEN];   /* to save; under s_spoken_lock */
 static esp_timer_handle_t s_spoken_timer;
 
-static bool speech_push(const char *tag, const char *text, size_t len);
+static bool speech_push(const char *tag, const char *src, const char *text, size_t len);
 
 /* "Read app answers aloud" is on. */
 static bool readout_on(void)
@@ -1527,6 +1528,19 @@ static void show_reply_start(const msg_t &m)
     }
 }
 
+#if CONFIG_MUSE_TTS
+/* An ID's last characters, for the log. */
+static const char *short_id(const char *id, char out[12])
+{
+    if (!id || !id[0]) {
+        return "-";
+    }
+    size_t n = strlen(id);
+    snprintf(out, 12, "%s%s", n > 8 ? "~" : "", id + (n > 8 ? n - 8 : 0));
+    return out;
+}
+#endif
+
 static void message_done(int i, const char *final_text)
 {
     msg_t &m = s_turn.msgs[i];
@@ -1549,7 +1563,8 @@ static void message_done(int i, const char *final_text)
          * heard: it's on the console either way, so it's never only captioned. */
         if (s_turn.texts && !s_turn.quiet && muse_settings_tts_on() && speech_audible() && muse_tts_ready()) {
             const char *said = final_text && final_text[0] ? final_text : s_turn.texts + i * TEXT_MAX;
-            speech_push("typed", said, final_text && final_text[0] ? strlen(final_text) : m.len);
+            char src[12];
+            speech_push("typed", short_id(m.id, src), said, final_text && final_text[0] ? strlen(final_text) : m.len);
         }
 #endif
         return;
@@ -1579,17 +1594,6 @@ static const char *msg_id(cJSON *payload, cJSON *event)
 static const char *json_str(cJSON *obj, const char *key)
 {
     return cJSON_GetStringValue(cJSON_GetObjectItem(obj, key));
-}
-
-/* An ID's last characters, for the log. */
-static const char *short_id(const char *id, char out[12])
-{
-    if (!id || !id[0]) {
-        return "-";
-    }
-    size_t n = strlen(id);
-    snprintf(out, 12, "%s%s", n > 8 ? "~" : "", id + (n > 8 ? n - 8 : 0));
-    return out;
 }
 
 /* An object's key names, for the log: what the server sends, never the values. */
@@ -1671,7 +1675,7 @@ static void app_event(cJSON *line)
              !ev.device ? "-" : muse_ro_gadget(ev.device) ? "gadget" : "other", (unsigned)r.len, r.pieces,
              key_names(payload, keys, sizeof(keys)), r.verdict == MUSE_RO_SKIP ? "skipped, " : "", what);
     if (speak && read) {
-        if (speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", r.text, r.len)) {
+        if (speech_push(r.verdict == MUSE_RO_SPEAK_LATE ? "late" : "app", short_id(ev.id, a), r.text, r.len)) {
             muse_ro_spoke(&s_ro, ev.id);
             spoken_changed();
         }
@@ -2140,28 +2144,43 @@ static void check_turn(void)
 /* ---- Speech outside a turn ---- */
 
 #if CONFIG_MUSE_TTS
-/* Queues text to speak once no turn runs; copies up to TEXT_MAX - 1 bytes of it. len is its whole length. */
-static bool speech_push(const char *tag, const char *text, size_t len)
+/* Queues text to speak once no turn runs; copies up to TEXT_MAX - 1 bytes of it. len is its whole
+ * length; src the short ID of the message it came from, for the log ("" if none). */
+static bool speech_push(const char *tag, const char *src, const char *text, size_t len)
 {
     if (!len || !text[0] || !s_speech[0].text) {
         return false;
     }
+    const char *gap = src[0] ? " " : "";
     if (s_speech_count == SPEECH_MAX) {
-        ESP_LOGW(TAG, "speech: %d waiting, dropped a %s message (%u chars)", s_speech_count, tag, (unsigned)len);
+        ESP_LOGW(TAG, "speech: %d waiting, dropped a %s message%s%s (%u chars)", s_speech_count, tag, gap, src,
+                 (unsigned)len);
         return false;
     }
     speech_t &sp = s_speech[(s_speech_head + s_speech_count++) % SPEECH_MAX];
     strlcpy(sp.tag, tag, sizeof(sp.tag));
+    strlcpy(sp.src, src, sizeof(sp.src));
     strlcpy(sp.text, text, TEXT_MAX);
     sp.len = len;
-    ESP_LOGI(TAG, "speech: %s message queued (%u chars, %d waiting)", tag, (unsigned)len, s_speech_count);
+    ESP_LOGI(TAG, "speech: %s message%s%s queued (%u chars, %d waiting)", tag, gap, src, (unsigned)len,
+             s_speech_count);
     return true;
 }
 
+/* Drops what waits to be said, logging each message the speaking turn won't say (IDs and lengths). */
 static void speech_drop(const char *why)
 {
-    if (s_speech_count) {
-        ESP_LOGI(TAG, "speech: %s, dropped %d waiting", why, s_speech_count);
+    for (int i = 0; s_turn.phase == P_SPEAK && i < s_turn.nmsgs; i++) {
+        const msg_t &m = s_turn.msgs[i];
+        if (m.tts != TTS_FINISHED) {
+            ESP_LOGI(TAG, "speech: %s: %s %s (%u chars)", why, m.id, m.tts == TTS_ACTIVE ? "cut off" : "not said",
+                     (unsigned)m.len);
+        }
+    }
+    for (int k = 0; k < s_speech_count; k++) {
+        const speech_t &sp = s_speech[(s_speech_head + k) % SPEECH_MAX];
+        ESP_LOGI(TAG, "speech: %s: a waiting %s message%s%s not said (%u chars)", why, sp.tag, sp.src[0] ? " " : "",
+                 sp.src, (unsigned)sp.len);
     }
     s_speech_head = s_speech_count = 0;
 }
@@ -2185,7 +2204,7 @@ static void speech_pull(void)
     int i = s_turn.nmsgs++;
     msg_t &m = s_turn.msgs[i];
     m = msg_t{};
-    snprintf(m.id, sizeof(m.id), "%s-%u", sp.tag, ++s_speech_seq);
+    snprintf(m.id, sizeof(m.id), "%s-%u%s%s", sp.tag, ++s_speech_seq, sp.src[0] ? " " : "", sp.src);
     strlcpy(s_turn.texts + i * TEXT_MAX, sp.text, TEXT_MAX);
     muse_hatch_tail_words(sp.text, m.tail, sizeof(m.tail));
     m.len = sp.len;
@@ -2579,7 +2598,7 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_SAY:
 #if CONFIG_MUSE_TTS
-        speech_push("say", cmd.text, strlen(cmd.text));
+        speech_push("say", "", cmd.text, strlen(cmd.text));
 #endif
         free(cmd.text);
         break;

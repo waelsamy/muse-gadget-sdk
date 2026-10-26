@@ -425,8 +425,8 @@ static bool speech_audible() { return audible; }
 static bool muse_tts_ready() { return tts_ready; }
 static int warms;
 static void muse_tts_warm() { warms++; }
-static bool speech_push(const char *tag, const char *text, size_t len) {
-    queued += std::string(tag) + ":" + text + ":" + std::to_string(len) + "\n";
+static bool speech_push(const char *tag, const char *src, const char *text, size_t len) {
+    queued += std::string(tag) + ":" + src + ":" + text + ":" + std::to_string(len) + "\n";
     return true;
 }
 ''' + handlers + r'''
@@ -527,7 +527,7 @@ int main(int argc, char **argv) {
     def test_final_answers_outside_the_turn_are_queued_once(self):
         nmsgs, queued, logs = self.run_app()
         self.assertEqual(nmsgs, 1)   # the turn's own reply bound to the turn
-        self.assertEqual(queued, ['app:SECRETWORD one. Two.:20', 'app:SECRETWORD app answer:21'])
+        self.assertEqual(queued, ['app:m-0001:SECRETWORD one. Two.:20', 'app:a-2:SECRETWORD app answer:21'])
         self.assertEqual(logs.count('subscribed: type,session_id (session ~ession-1)'), 1)
         self.assertIn('app chat: message.assistant id=m-old role=- sess=- parent=- dev=- len=14 pieces=0 '
                       'keys=message_id,content: skipped, from before the connection', logs)
@@ -556,7 +556,7 @@ int main(int argc, char **argv) {
     def test_a_typed_turns_reply_is_queued_unless_quiet_or_it_could_not_be_heard(self):
         result = subprocess.run([str(self.binary), 'typed'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, 'typed:Four.:5\n||||')
+        self.assertEqual(result.stdout, 'typed:t-1:Four.:5\n||||')
 
     def test_answers_that_could_not_be_heard_are_not_queued(self):
         _, queued, logs = self.run_app('mute')
@@ -592,6 +592,7 @@ class Speech(unittest.TestCase):
 #define EXT_RAM_BSS_ATTR
 #define pdMS_TO_TICKS(ms) (ms)
 #include <atomic>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -601,8 +602,19 @@ class Speech(unittest.TestCase):
 #include "minimp3.h"
 #include "muse_chat_priv.h"
 #include "muse_tts_proto.h"
-#define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
+static std::string logs;
+__attribute__((format(printf, 1, 2))) static void log_line(const char *fmt, ...) {
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    logs += line;
+    logs += "\n";
+}
+#define ESP_LOGI(tag, ...) ((void)(tag), log_line(__VA_ARGS__))
+#define ESP_LOGW(tag, ...) ((void)(tag), log_line(__VA_ARGS__))
+static const char *TAG = "t";
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(3); } } while (0)
 typedef enum { MUSE_TTS_RUNNING, MUSE_TTS_DONE, MUSE_TTS_FAILED } muse_tts_state_t;   /* muse_tts.h */
 typedef int portMUX_TYPE;
@@ -795,7 +807,7 @@ static void queue_outside_a_turn() {
     s_turn.phase = P_IDLE;
     std::string longtext(1500, 'x');
     for (int i = 0; i < 5; i++) {
-        bool ok = speech_push("app", i == 4 ? "dropped" : i == 3 ? longtext.c_str() : "Hello.", i == 3 ? 1500 : 6);
+        bool ok = speech_push("app", "", i == 4 ? "dropped" : i == 3 ? longtext.c_str() : "Hello.", i == 3 ? 1500 : 6);
         CHECK(ok == (i < 4));
     }
     speech_flag();
@@ -832,16 +844,16 @@ static void queue_outside_a_turn() {
     check_speak();
     CHECK(dones == d + 1 && s_turn.phase == P_IDLE);
     /* A press drops what waits. */
-    speech_push("say", "One.", 4);
-    speech_push("say", "Two.", 4);
+    speech_push("say", "", "One.", 4);
+    speech_push("say", "", "Two.", 4);
     speech_drop("stopped by a press");
     CHECK(!s_speech_count);
 }
 static void typed_turn_waits_for_speech() {
     setup();
     s_turn.phase = P_IDLE;
-    speech_push("app", "First answer.", 13);
-    speech_push("app", "Second answer.", 14);
+    speech_push("app", "", "First answer.", 13);
+    speech_push("app", "", "Second answer.", 14);
     speak_begin(9);
     speak_step();
     CHECK(s_turn.phase == P_SPEAK && s_turn.nmsgs == 1 && s_turn.tts_msg == 0 && s_speech_count == 1);
@@ -890,6 +902,34 @@ static void typed_turn_waits_for_speech() {
     text_resume();
     CHECK(typed == "What time is it?\nquiet:Three\n" && !s_text_held);
 }
+static void a_press_logs_what_it_drops() {
+    setup();
+    s_turn.phase = P_IDLE;
+    speech_push("app", "~b65efded", "SECRETWORD first.", 17);
+    speech_push("say", "", "SECRETWORD second.", 18);
+    speech_push("late", "~d67cf228", "SECRETWORD third.", 17);
+    speak_begin(5);
+    speak_step();
+    CHECK(s_turn.tts_msg == 0 && !strcmp(s_turn.msgs[0].id, "app-1 ~b65efded"));
+    logs.clear();
+    speech_drop("stopped by a press");
+    CHECK(logs == "speech: stopped by a press: app-1 ~b65efded cut off (17 chars)\n"
+                  "speech: stopped by a press: a waiting say message not said (18 chars)\n"
+                  "speech: stopped by a press: a waiting late message ~d67cf228 not said (17 chars)\n");
+    CHECK(!s_speech_count);
+    /* Taken but not started yet: "not said"; one that was said isn't listed. */
+    s_turn.phase = P_SPEAK;
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    s_turn.msgs[1] = msg_t{};
+    strlcpy(s_turn.msgs[1].id, "app-4", sizeof(s_turn.msgs[1].id));
+    s_turn.msgs[1].len = 5;
+    s_turn.msgs[1].tts = TTS_QUEUED;
+    s_turn.nmsgs = 2;
+    logs.clear();
+    speech_drop("time cap");
+    CHECK(logs == "speech: time cap: app-4 not said (5 chars)\n");
+    CHECK(logs.find("SECRETWORD") == std::string::npos);
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     switch (atoi(argv[1])) {
@@ -898,6 +938,7 @@ int main(int argc, char **argv) {
     case 2: fallbacks(); break;
     case 3: queue_outside_a_turn(); break;
     case 4: typed_turn_waits_for_speech(); break;
+    case 5: a_press_logs_what_it_drops(); break;
     default: return 2;
     }
 }
@@ -936,3 +977,6 @@ int main(int argc, char **argv) {
 
     def test_a_typed_turn_during_speech_waits_for_the_message_being_said(self):
         self.run_case(4)
+
+    def test_what_a_press_stops_from_being_said_is_logged_by_id_and_length(self):
+        self.run_case(5)
