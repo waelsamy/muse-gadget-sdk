@@ -615,7 +615,7 @@ static turn_t s_turn;
 static int64_t clock_us = 1000000;
 static int64_t now_us() { return clock_us; }
 static bool speaker = true, ready = true, busy = false;
-static int volume = 70, nudges, dones, done_gen, begins, cancels;
+static int volume = 70, nudges, pokes, dones, done_gen, begins, cancels;
 static std::string begun_text;
 static uint32_t job_now;
 static muse_tts_state_t tts_state = MUSE_TTS_RUNNING;
@@ -646,6 +646,7 @@ muse_tts_state_t muse_tts_poll(uint32_t job) {
 void muse_tts_cancel(uint32_t) { cancels++; }
 void mp3dec_init(mp3dec_t *) {}
 void muse_state_nudge() { nudges++; }
+void muse_state_poke() { pokes++; }
 void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
 static std::string console, typed;
 void muse_hatch_console(const char *type, const char *text, const char *, ...) {
@@ -799,7 +800,7 @@ static void queue_outside_a_turn() {
     }
     speech_flag();
     speech_flag();
-    CHECK(s_speech_ready && nudges == 1);
+    CHECK(s_speech_ready && nudges == 1 && pokes == 1);   /* about to speak: activity, once */
     /* A turn running: the voice task is told to come back later. */
     s_turn.phase = P_WAIT_REPLY;
     speech_flag();

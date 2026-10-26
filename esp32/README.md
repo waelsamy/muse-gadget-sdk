@@ -343,8 +343,9 @@ bundle's cross-signed verification (ElevenLabs' chain needs it).
   they arrive (`CONFIG_MUSE_TTS_APP_READOUT`, on by default with speech;
   `>tts.app=0` turns it off), as long as they could be heard: a key and a
   voice set, the speaker on and up. They queue up and are read one at a time,
-  with captions, waking the screen; a press stops the one being read and
-  drops the rest. Only Muse's finished answers in your main chat are read:
+  with captions, waking the screen, which then stays on for its sleep
+  timeout as after a press; a press stops the one being read and drops the
+  rest. Only Muse's finished answers in your main chat are read:
   not your own messages, side chats, or replies to a voice note (another
   gadget's, your phone's, or one of yours that you stopped with a press or
   that was sent while the gadget slept). ESP32 gadgets send no device ID, so

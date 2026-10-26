@@ -2276,11 +2276,14 @@ static void check_speak(void)
     turn_done(true);
 }
 
-/* Lets the voice task know when there's something to say and nothing in the way. */
+/* Lets the voice task know when there's something to say and nothing in the
+ * way. Speech about to start counts as activity, so the screen doesn't sleep
+ * just as an answer arrives near its timeout. */
 static void speech_flag(void)
 {
     bool ready = s_speech_count && s_turn.phase == P_IDLE && !s_text_held;
     if (ready && !s_speech_ready.exchange(ready)) {
+        muse_state_poke();
         muse_state_nudge();   /* out of the voice task's resting wait */
     } else if (!ready) {
         s_speech_ready = false;

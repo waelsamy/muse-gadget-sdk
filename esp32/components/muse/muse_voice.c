@@ -418,6 +418,9 @@ static bool hatch_reply(bool *delivered, const char *waiting)
             muse_state_set_level(0);
             muse_audio_write(silence, MUSE_AUDIO_CHUNK);
         }
+        if (speaking) {
+            muse_state_poke();   /* speech counts as activity: the screen doesn't sleep under its captions */
+        }
         /* The page being said, or before the speech the reply's opening page. */
         if ((speaking || replied) && muse_hatch_turn_caption(played, page, sizeof(page))) {
             muse_state_set_caption("%s", page);
@@ -430,6 +433,9 @@ static bool hatch_reply(bool *delivered, const char *waiting)
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
         vTaskDelay(pdMS_TO_TICKS(2500));
     }
+    /* So does reading it: the screen's sleep timeout counts from here, also
+     * after speech no press asked for (an app answer, voice.say). */
+    muse_state_poke();
     return false;
 }
 
