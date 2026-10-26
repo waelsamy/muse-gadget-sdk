@@ -613,6 +613,11 @@ void muse_tts_cancel(uint32_t) { cancels++; }
 void mp3dec_init(mp3dec_t *) {}
 void muse_state_nudge() { nudges++; }
 void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+static std::string console, typed;
+void muse_hatch_console(const char *type, const char *text, const char *, ...) {
+    console += std::string(type) + ":" + (text ? text : "") + "\n";
+}
+static void text_begin(const char *text) { typed += std::string(text) + "\n"; s_turn.phase = P_WAIT_REPLY; }
 static std::string shown;
 static void show_reply_start(const msg_t &m) { shown = m.id; }
 struct ev_t { muse_hatch_ev_t type; uint32_t gen; char text[EV_TEXT]; };
@@ -768,17 +773,23 @@ static void queue_outside_a_turn() {
     CHECK(dones == d + 1 && done_gen == 7 && s_speech_count == 4);
     s_turn.phase = P_IDLE;
     speak_begin(8);
-    CHECK(s_turn.phase == P_SPEAK && s_turn.gen == 8 && s_turn.nmsgs == 4 && !s_speech_count);
-    CHECK(!strncmp(s_turn.msgs[0].id, "app-", 4) && s_turn.msgs[3].len == 1500 && strlen(texts + 3 * TEXT_MAX) == TEXT_MAX - 1);
-    /* Spoken one at a time; the turn ends once all are said and it has been quiet a moment. */
-    speak_step();
-    CHECK(s_turn.tts_msg == 0);
-    check_speak();
-    CHECK(s_turn.phase == P_SPEAK);
-    for (int i = 0; i < 4; i++) s_turn.msgs[i].tts = TTS_FINISHED;
-    s_turn.tts_msg = -1;
-    check_speak();
-    CHECK(s_turn.phase == P_SPEAK);
+    CHECK(s_turn.phase == P_SPEAK && s_turn.gen == 8 && s_turn.nmsgs == 1 && s_speech_count == 3);
+    CHECK(!strncmp(s_turn.msgs[0].id, "app-", 4));
+    /* Spoken one at a time, each taken from the queue once the last is said;
+     * the turn ends once all are said and it has been quiet a moment. */
+    for (int i = 0; i < 4; i++) {
+        if (i) speech_pull();   /* speak_begin took the first */
+        CHECK(s_turn.nmsgs == i + 1 && s_speech_count == 3 - i);
+        if (i == 3) CHECK(s_turn.msgs[3].len == 1500 && strlen(texts + 3 * TEXT_MAX) == TEXT_MAX - 1);
+        speak_step();
+        CHECK(s_turn.nmsgs == i + 1 && s_turn.tts_msg == i);   /* no other taken while one is said */
+        check_speak();
+        CHECK(s_turn.phase == P_SPEAK);
+        s_turn.msgs[i].tts = TTS_FINISHED;
+        s_turn.tts_msg = -1;
+        check_speak();
+        CHECK(s_turn.phase == P_SPEAK);
+    }
     clock_us += SPEAK_SETTLE_US + 1;
     d = dones;
     check_speak();
@@ -789,6 +800,54 @@ static void queue_outside_a_turn() {
     speech_drop("stopped by a press");
     CHECK(!s_speech_count);
 }
+static void typed_turn_waits_for_speech() {
+    setup();
+    s_turn.phase = P_IDLE;
+    speech_push("app", "First answer.", 13);
+    speech_push("app", "Second answer.", 14);
+    speak_begin(9);
+    speak_step();
+    CHECK(s_turn.phase == P_SPEAK && s_turn.nmsgs == 1 && s_turn.tts_msg == 0 && s_speech_count == 1);
+    /* A typed turn while the first is said: it waits, it isn't refused. */
+    text_hold(strdup("What time is it?"));
+    CHECK(s_text_held && console.empty() && typed.empty());
+    /* The message being said ends: no other is taken, and once it's quiet the speaking turn ends. */
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    speak_step();
+    check_speak();
+    CHECK(s_turn.nmsgs == 1 && s_speech_count == 1 && s_turn.phase == P_SPEAK);
+    clock_us += SPEAK_SETTLE_US + 1;
+    check_speak();
+    CHECK(s_turn.phase == P_IDLE);
+    /* Then the typed turn goes, ahead of the answer still waiting. */
+    speech_flag();
+    CHECK(!s_speech_ready);
+    int d = dones;
+    speak_begin(10);   /* the voice task asking: the typed turn comes first */
+    CHECK(dones == d + 1 && done_gen == 10 && s_turn.phase == P_IDLE);
+    text_resume();
+    CHECK(typed == "What time is it?\n" && !s_text_held && s_turn.phase == P_WAIT_REPLY && console.empty());
+    speech_flag();
+    CHECK(!s_speech_ready);
+    /* Once it's over, the rest is said. */
+    s_turn.phase = P_IDLE;
+    speech_flag();
+    CHECK(s_speech_ready);
+    speak_begin(11);
+    CHECK(s_turn.phase == P_SPEAK && s_turn.nmsgs == 1 && !strcmp(texts, "Second answer.") && !s_speech_count);
+    /* Not while the voice task speaks it: text_resume waits, a newer typed turn takes the
+     * place of one waiting, chat.cancel or a press drops it, each told on the console. */
+    text_hold(strdup("One"));
+    text_resume();
+    CHECK(typed == "What time is it?\n" && s_text_held);
+    text_hold(strdup("Two"));
+    CHECK(console == "error:INTERRUPTED\n" && !strcmp(s_text_held, "Two"));
+    text_drop("CANCELLED");
+    CHECK(console == "error:INTERRUPTED\nerror:CANCELLED\n" && !s_text_held);
+    text_drop("INTERRUPTED");
+    CHECK(console == "error:INTERRUPTED\nerror:CANCELLED\n");   /* nothing waited */
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     switch (atoi(argv[1])) {
@@ -796,6 +855,7 @@ int main(int argc, char **argv) {
     case 1: long_reply_is_cut_with_its_captions(); break;
     case 2: fallbacks(); break;
     case 3: queue_outside_a_turn(); break;
+    case 4: typed_turn_waits_for_speech(); break;
     default: return 2;
     }
 }
@@ -831,3 +891,6 @@ int main(int argc, char **argv) {
 
     def test_text_outside_a_turn_waits_and_is_spoken_in_order(self):
         self.run_case(3)
+
+    def test_a_typed_turn_during_speech_waits_for_the_message_being_said(self):
+        self.run_case(4)

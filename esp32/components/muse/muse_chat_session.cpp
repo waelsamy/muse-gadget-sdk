@@ -44,7 +44,10 @@
  * With CONFIG_MUSE_TTS, text spoken outside a turn (a typed turn's reply,
  * voice.say, an answer from the Muse app) waits in a queue until the voice
  * task, idle, asks for it (muse_hatch_speak_begin): a turn of its own,
- * P_SPEAK, that only speaks and needs no connection to the VM.
+ * P_SPEAK, that only speaks and needs no connection to the VM. It takes one
+ * message from the queue at a time; a typed turn that comes meanwhile waits
+ * for the one being spoken to end (text_hold), then goes, and the rest of
+ * the queue is spoken after it.
  *
  * Answers from the Muse app: the subscription carries the main chat's events
  * whoever wrote in it. Outside a turn, or rejected by one, they go to
@@ -321,6 +324,7 @@ static speech_t s_speech[SPEECH_MAX];
 static int s_speech_head, s_speech_count;
 static unsigned s_speech_seq;
 static std::atomic<bool> s_speech_ready{false};   /* something waits and no turn runs */
+static char *s_text_held;    /* a typed turn waiting for the speaking turn to end (text_hold) */
 static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
 static uint32_t s_tts_seq;
 EXT_RAM_BSS_ATTR static muse_ro_t s_ro;   /* answers from the Muse app */
@@ -2156,29 +2160,73 @@ static void speech_drop(const char *why)
     s_speech_head = s_speech_count = 0;
 }
 
-/* Moves waiting text into the speaking turn's messages, which start_tts() speaks in order. */
+/* Moves the next waiting text into the speaking turn's messages once those
+ * it has are said, so that a typed turn coming meanwhile (text_hold) waits
+ * for one message at most. start_tts() speaks it. */
 static void speech_pull(void)
 {
-    while (s_speech_count && s_turn.nmsgs < MAX_MSGS) {
-        speech_t &sp = s_speech[s_speech_head];
-        s_speech_head = (s_speech_head + 1) % SPEECH_MAX;
-        s_speech_count--;
-        int i = s_turn.nmsgs++;
-        msg_t &m = s_turn.msgs[i];
-        m = msg_t{};
-        snprintf(m.id, sizeof(m.id), "%s-%u", sp.tag, ++s_speech_seq);
-        strlcpy(s_turn.texts + i * TEXT_MAX, sp.text, TEXT_MAX);
-        muse_hatch_tail_words(sp.text, m.tail, sizeof(m.tail));
-        m.len = sp.len;
-        m.done = true;
-        m.tts = TTS_QUEUED;
+    if (!s_speech_count || s_text_held || s_turn.nmsgs == MAX_MSGS) {
+        return;
     }
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].tts != TTS_FINISHED) {
+            return;
+        }
+    }
+    speech_t &sp = s_speech[s_speech_head];
+    s_speech_head = (s_speech_head + 1) % SPEECH_MAX;
+    s_speech_count--;
+    int i = s_turn.nmsgs++;
+    msg_t &m = s_turn.msgs[i];
+    m = msg_t{};
+    snprintf(m.id, sizeof(m.id), "%s-%u", sp.tag, ++s_speech_seq);
+    strlcpy(s_turn.texts + i * TEXT_MAX, sp.text, TEXT_MAX);
+    muse_hatch_tail_words(sp.text, m.tail, sizeof(m.tail));
+    m.len = sp.len;
+    m.done = true;
+    m.tts = TTS_QUEUED;
+}
+
+static void text_drop(const char *why)
+{
+    if (!s_text_held) {
+        return;
+    }
+    ESP_LOGI(TAG, "typed turn: dropped before it went (%s)", why);
+    muse_hatch_console("error", why, nullptr);
+    free(s_text_held);
+    s_text_held = nullptr;
+}
+
+/*
+ * CMD_TEXT while the gadget speaks: the typed turn waits for the message
+ * being spoken to end, then goes (text_resume), and what else waits to be
+ * said follows it. A newer one takes its place, as it would end a running
+ * typed turn; a press or chat.cancel drops it. Takes `text`.
+ */
+static void text_hold(char *text)
+{
+    text_drop("INTERRUPTED");
+    s_text_held = text;
+    ESP_LOGI(TAG, "typed turn: %u bytes, waiting for the speech to end", (unsigned)strlen(text));
+}
+
+/* Starts the typed turn that waited, once nothing is speaking. */
+static void text_resume(void)
+{
+    if (!s_text_held || s_turn.phase != P_IDLE) {
+        return;
+    }
+    char *text = s_text_held;
+    s_text_held = nullptr;
+    text_begin(text);
+    free(text);
 }
 
 /* CMD_SPEAK: the voice task is ready to speak what's waiting. */
 static void speak_begin(uint32_t gen)
 {
-    if (s_turn.phase != P_IDLE || !s_speech_count || !s_turn.texts) {
+    if (s_turn.phase != P_IDLE || s_text_held || !s_speech_count || !s_turn.texts) {
         ev_t ev = {};
         ev.type = MUSE_HATCH_EV_DONE;   /* a turn got there first: the voice task tries again later */
         ev.gen = gen;
@@ -2199,7 +2247,7 @@ static void speak_step(void)
     decode();
 }
 
-/* Ends the speaking turn once everything is said. */
+/* Ends the speaking turn once everything is said, or what it has once a typed turn waits. */
 static void check_speak(void)
 {
     int64_t t = now_us();
@@ -2215,7 +2263,7 @@ static void check_speak(void)
             return;
         }
     }
-    if ((s_speech_count && s_turn.nmsgs < MAX_MSGS) || t - s_turn.last_event_us < SPEAK_SETTLE_US) {
+    if ((s_speech_count && s_turn.nmsgs < MAX_MSGS && !s_text_held) || t - s_turn.last_event_us < SPEAK_SETTLE_US) {
         return;
     }
     turn_done(true);
@@ -2224,7 +2272,7 @@ static void check_speak(void)
 /* Lets the voice task know when there's something to say and nothing in the way. */
 static void speech_flag(void)
 {
-    bool ready = s_speech_count && s_turn.phase == P_IDLE;
+    bool ready = s_speech_count && s_turn.phase == P_IDLE && !s_text_held;
     if (ready && !s_speech_ready.exchange(ready)) {
         muse_state_nudge();   /* out of the voice task's resting wait */
     } else if (!ready) {
@@ -2463,6 +2511,9 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_BEGIN:
         if (cmd.gen == s_gen.load()) {
+#if CONFIG_MUSE_TTS
+            text_drop("INTERRUPTED");   /* a press ends a typed turn, waiting or not */
+#endif
             turn_begin(cmd.gen);
         }
         break;
@@ -2478,12 +2529,19 @@ static void handle(const cmd_t &cmd)
 #if CONFIG_MUSE_TTS
             if (s_turn.phase == P_SPEAK) {
                 speech_drop("stopped by a press");
+                text_drop("INTERRUPTED");
             }
 #endif
             turn_finish();
         }
         break;
     case CMD_TEXT:
+#if CONFIG_MUSE_TTS
+        if (s_turn.phase == P_SPEAK) {
+            text_hold(cmd.text);   /* takes it */
+            break;
+        }
+#endif
         if (s_turn.phase != P_IDLE && !s_turn.text) {
             muse_hatch_console("error", "BUSY WITH A VOICE TURN", nullptr);
         } else {
@@ -2492,6 +2550,9 @@ static void handle(const cmd_t &cmd)
         free(cmd.text);
         break;
     case CMD_TEXT_CANCEL:
+#if CONFIG_MUSE_TTS
+        text_drop("CANCELLED");
+#endif
         if (s_turn.text && s_turn.phase != P_IDLE) {
             s_turn.stopped = true;
             turn_fail("CANCELLED");
@@ -2545,6 +2606,7 @@ static void hatch_task(void *arg)
     (void)arg;
     for (;;) {
 #if CONFIG_MUSE_TTS
+        text_resume();   /* before speech_flag(): the typed turn goes before what else waits */
         speech_flag();
 #endif
         cmd_t cmd;
