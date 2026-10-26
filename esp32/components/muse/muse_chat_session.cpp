@@ -333,7 +333,7 @@ static bool s_text_held_quiet;
 static char *s_spoken;       /* SPOKEN_CAP: the message going to ElevenLabs */
 static uint32_t s_tts_seq;
 EXT_RAM_BSS_ATTR static muse_ro_t s_ro;   /* answers from the Muse app */
-static bool s_sub_logged;
+static bool s_sub_first, s_sub_other;   /* sub_line() logged them for this subscription */
 static portMUX_TYPE s_spoken_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_spoken_ids[MUSE_RO_SPOKEN];   /* to save; under s_spoken_lock */
 static esp_timer_handle_t s_spoken_timer;
@@ -895,7 +895,7 @@ static bool open_subscription(void)
     s_last_seq = 0;
 #if CONFIG_MUSE_TTS
     muse_ro_subscribed(&s_ro, now_us());
-    s_sub_logged = false;
+    s_sub_first = s_sub_other = false;
 #endif
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
@@ -1684,29 +1684,42 @@ static void app_event(cJSON *line)
     }
 }
 
-/* The subscription's first line: logged once, to see what it names. */
-static void subscription_ack(cJSON *line)
+/*
+ * For the log: a subscription's first line, whatever it is (one right after
+ * connecting would be the history replayed), and the first that isn't an
+ * event, by type, event and key names. Muse acknowledges a subscription with
+ * its HTTP response alone ("subscribed:", on_frame), and only events have
+ * been seen after it.
+ */
+static void sub_line(cJSON *line, const char *type, bool event)
 {
-    if (s_sub_logged) {
+    if (s_sub_first && (event || s_sub_other)) {
         return;
     }
-    s_sub_logged = true;
-    char keys[96], a[12];
-    ESP_LOGI(TAG, "subscribed: %s (session %s)", key_names(line, keys, sizeof(keys)),
-             short_id(json_str(line, "session_id"), a));
+    char keys[96];
+    key_names(line, keys, sizeof(keys));
+    if (!s_sub_first) {
+        ESP_LOGI(TAG, "subscription: first line after %d ms: %.16s %.32s (keys %s)",
+                 (int)((now_us() - s_conn.since_us) / 1000), type[0] ? type : "-",
+                 event ? json_str(line, "event") ?: "-" : "", keys);
+    } else {
+        ESP_LOGI(TAG, "subscription: a line that isn't an event: %.16s (keys %s)", type[0] ? type : "-", keys);
+    }
+    s_sub_first = true;
+    s_sub_other = s_sub_other || !event;
 }
 #endif
 
 static void on_event(cJSON *line)
 {
+    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "";
+    bool is_event = !strcmp(type, "event");
 #if CONFIG_MUSE_TTS
     muse_ro_line(&s_ro, now_us());
+    sub_line(line, type, is_event);
 #endif
-    if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
-#if CONFIG_MUSE_TTS
-        subscription_ack(line);
-#endif
-        return;   /* the subscription ack */
+    if (!is_event) {
+        return;   /* none seen: Muse acknowledges the subscription with its HTTP response */
     }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
     if (cJSON_IsNumber(seq)) {
@@ -2428,6 +2441,11 @@ static bool on_frame(const DecodedServiceFrame &f)
     switch (f.kind) {
     case ServiceFrameKind::Response:
         s->status = f.response.status;
+        if (s->kind == K_SUB && f.response.status < 300) {
+            /* Muse's acknowledgement: no line of its own follows it. */
+            ESP_LOGI(TAG, "subscribed: HTTP %d after %d ms", (int)f.response.status,
+                     (int)((now_us() - s_conn.since_us) / 1000));
+        }
         if (f.response.status >= 400) {
             return on_http_error(s, f.response);
         }

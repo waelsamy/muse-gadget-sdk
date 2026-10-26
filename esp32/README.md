@@ -367,7 +367,10 @@ bundle's cross-signed verification (ElevenLabs' chain needs it).
   replays history at all isn't confirmed yet: every message event outside
   the gadget's own turns is logged as `app chat: ...` (kind, short IDs,
   length and the payload's key names, never the text), which shows both that
-  your app answers reach the gadget and what a reconnect brings. After a
+  your app answers reach the gadget and what a reconnect brings.
+  `subscribed: HTTP 200 after N ms` marks each (re)connection (Muse's
+  acknowledgement is that response; no line of its own follows), and
+  `subscription: first line after N ms` names what came first. After a
   restart, a replay that trickled in after that burst could still read out an
   older answer, one not among the last 16 read. An answer injected with
   `>chat.inject=` right after a reconnect counts as part of the burst; wait a

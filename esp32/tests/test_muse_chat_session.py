@@ -404,7 +404,8 @@ typedef void *esp_timer_handle_t;
 static portMUX_TYPE s_spoken_lock;
 static uint64_t s_spoken_ids[MUSE_RO_SPOKEN];
 static esp_timer_handle_t s_spoken_timer = &s_spoken_lock;
-static bool s_sub_logged;
+static bool s_sub_first, s_sub_other;
+static struct { int64_t since_us; } s_conn = { 9000000 };   /* subscribed 1 s before the clock starts */
 static int timer_starts;
 static bool esp_timer_is_active(esp_timer_handle_t) { return false; }
 static int esp_timer_start_once(esp_timer_handle_t, uint64_t) { timer_starts++; return 0; }
@@ -469,6 +470,14 @@ int main(int argc, char **argv) {
         typed();
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "lines")) {
+        feed("{\"type\":\"event\",\"seq\":1,\"event\":\"agent.status\",\"payload\":{\"activity_code\":\"online\"}}");
+        feed("{\"type\":\"event\",\"seq\":2,\"event\":\"agent.status\",\"payload\":{\"activity_code\":\"idle\"}}");
+        feed("{\"type\":\"ping\",\"t\":1}");
+        feed("{\"type\":\"ping\",\"t\":2}");
+        printf("%s", logs.c_str());
+        return 0;
+    }
     s_turn.texts = turn_texts;
     s_turn.tts_msg = -1;
     readout = argc < 2 || strcmp(argv[1], "off");
@@ -528,7 +537,10 @@ int main(int argc, char **argv) {
         nmsgs, queued, logs = self.run_app()
         self.assertEqual(nmsgs, 1)   # the turn's own reply bound to the turn
         self.assertEqual(queued, ['app:m-0001:SECRETWORD one. Two.:20', 'app:a-2:SECRETWORD app answer:21'])
-        self.assertEqual(logs.count('subscribed: type,session_id (session ~ession-1)'), 1)
+        # The first line, and the first that isn't an event: each once, by its key names.
+        self.assertEqual(logs.count('subscription: first line after 1000 ms: subscribed  (keys type,session_id)'), 1)
+        self.assertEqual(logs.count('subscription: '), 1)
+        self.assertNotIn('main-session-1', logs)
         self.assertIn('app chat: message.assistant id=m-old role=- sess=- parent=- dev=- len=14 pieces=0 '
                       'keys=message_id,content: skipped, from before the connection', logs)
         self.assertIn('app chat: delta.message_start id=m-0001 role=assistant sess=~ession-1 parent=- '
@@ -541,6 +553,13 @@ int main(int argc, char **argv) {
         self.assertNotIn('agent.status', logs)   # the turn's own status
         self.assertEqual(self.warms, 1)   # the answer's start opened the connection to ElevenLabs
         self.assertEqual(self.saves, 2)   # each answer read out has its ID saved
+
+    def test_a_subscriptions_first_line_and_first_non_event_are_logged_once(self):
+        result = subprocess.run([str(self.binary), 'lines'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         'subscription: first line after 1000 ms: event agent.status (keys type,seq,event,payload)\n'
+                         'subscription: a line that isn\'t an event: ping (keys type,t)\n')
 
     def test_the_log_never_holds_message_text(self):
         for mode in ('on', 'off'):
